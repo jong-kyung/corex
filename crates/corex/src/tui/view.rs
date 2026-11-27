@@ -94,7 +94,8 @@ fn draw_top_bar(frame: &mut Frame, app: &App, area: Rect) {
     let label = format!("  ·  {}", app.label);
     let left = format!(
         " {}{label}",
-        keep_end(&root, room.saturating_sub(width(&label) + 1))
+        // Room for the leading space and one before the style.
+        keep_end(&root, room.saturating_sub(width(&label) + 2))
     );
     let line = Line::from(vec![
         Span::raw(fit(&left, room)),
