@@ -29,6 +29,5 @@ fn keeps_multi_word_targets_in_order() {
 #[test]
 fn rejects_conflicting_walkthrough_sources() {
     assert!(parse(&["-w", "--walkthrough-file", "w.json"]).is_err());
-    assert!(parse(&["--walkthrough-guide", "HEAD"]).is_err());
     assert!(parse(&["--agent", "codex"]).is_err());
 }

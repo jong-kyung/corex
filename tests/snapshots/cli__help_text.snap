@@ -12,7 +12,6 @@ Arguments:
 Options:
   -w, --walkthrough              Start an LLM walkthrough; use HEAD when there are no local changes
       --walkthrough-file <PATH>  Open a pre-authored narrative walkthrough JSON file
-      --walkthrough-guide        Print the narrative walkthrough authoring guide and schema, then exit
       --agent <AGENT>            Override the agent backend for this session [possible values: claude, pi]
       --model <MODEL>            Override the model for the selected agent backend
   -h, --help                     Print help
