@@ -49,6 +49,46 @@ pub fn fit(text: &str, width: usize) -> String {
     out
 }
 
+/// Breaks `text` into lines of at most `cells` cells at spaces. Each line of `text`
+/// starts a new paragraph, and a word longer than a line is cut.
+pub fn wrap(text: &str, cells: usize) -> Vec<String> {
+    let cells = cells.max(1);
+    let mut lines = Vec::new();
+    for paragraph in text.lines() {
+        let first = lines.len();
+        let mut line = String::new();
+        for word in paragraph.split_whitespace() {
+            let word = sanitize(word);
+            let needed = if line.is_empty() {
+                width(&word)
+            } else {
+                width(&line) + 1 + width(&word)
+            };
+            if needed > cells && !line.is_empty() {
+                lines.push(std::mem::take(&mut line));
+            }
+            if !line.is_empty() {
+                line.push(' ');
+            }
+            line.push_str(&word);
+            while width(&line) > cells {
+                let mut cut = fit(&line, cells).trim_end().len();
+                // A character wider than the whole line still takes a line of its own.
+                if cut == 0 {
+                    cut = line.chars().next().map_or(line.len(), char::len_utf8);
+                }
+                lines.push(line[..cut].to_owned());
+                line = line[cut..].to_owned();
+            }
+        }
+        // An empty paragraph keeps its blank line, but a cut that ended a line adds none.
+        if !line.is_empty() || lines.len() == first {
+            lines.push(line);
+        }
+    }
+    lines
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -56,6 +96,14 @@ mod tests {
     #[test]
     fn fits_and_measures_by_cells() {
         assert_eq!(fit("가나다", 5), "가나 ");
+        assert_eq!(wrap("one two three four", 9), ["one two", "three", "four"]);
+        assert_eq!(wrap("first\n\nsecond", 20), ["first", "", "second"]);
+        assert_eq!(wrap("abcdefghij", 4), ["abcd", "efgh", "ij"]);
+        assert_eq!(
+            wrap("가나", 1),
+            ["가", "나"],
+            "a character wider than the line still moves on"
+        );
         assert_eq!(width(&sanitize("\tx\u{1b}")), 6);
     }
 }

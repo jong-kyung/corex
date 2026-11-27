@@ -266,7 +266,7 @@ fn help_opens_and_ctrl_c_quits_from_it() {
     let mut session = Session::start(&repo, &[], None);
     session.wait_for("fn top() {}");
     session.send(b"?");
-    session.wait_for("quit, always");
+    session.wait_for(" Keys ");
     session.send(b"\x03");
     assert!(session.wait_exit().success());
 }
@@ -286,6 +286,40 @@ fn a_clean_repository_shows_that_there_is_nothing_to_review() {
     repo.commit_all("base");
     let mut session = Session::start(&repo, &[], None);
     session.wait_for("No changes to review.");
+    session.send(b"q");
+    assert!(session.wait_exit().success());
+}
+
+#[test]
+fn a_walkthrough_file_opens_the_walkthrough_view() {
+    let repo = review();
+    // Outside the repository so the file isn't itself a change.
+    let outside = TempDir::new().unwrap();
+    let file = outside.path().join("walkthrough.json");
+    let walkthrough = r#"{
+        "title": "Tidy app", "focus": "Check the renamed functions.",
+        "chapters": [
+            { "id": "edges", "title": "Edges", "stops": [
+                { "id": "top", "title": "Name the top", "prose": "Adds `top`.", "hunkIds": ["src/app.rs:unstaged:h1"] },
+                { "id": "bottom", "title": "Name the bottom", "prose": "Adds `bottom`.", "hunkIds": ["src/app.rs:unstaged:h3"] }
+            ] }
+        ]
+    }"#;
+    std::fs::write(&file, walkthrough).unwrap();
+
+    let mut session = Session::start(&repo, &["--walkthrough-file", file.to_str().unwrap()], None);
+    let first = session.wait_for("Next: Name the bottom");
+    assert!(first.contains("EDGES") && first.contains("1  Name the top"));
+
+    session.send(b"n");
+    session.wait_for("Next: Support");
+    session.send(b"w");
+    session.wait_until("the file tree", |frame| {
+        frame
+            .lines()
+            .next()
+            .is_some_and(|top| top.contains("tree ·"))
+    });
     session.send(b"q");
     assert!(session.wait_exit().success());
 }

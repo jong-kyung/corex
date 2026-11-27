@@ -26,6 +26,8 @@ fn review() -> Repo {
 
 fn corex(repo: &Repo, args: &[&str]) -> (bool, String, String) {
     let output = Command::new(env!("CARGO_BIN_EXE_corex"))
+        // A config home that doesn't exist, so the user's config can't affect the test.
+        .env("XDG_CONFIG_HOME", "/nonexistent/corex-test-config")
         .args(args)
         .current_dir(repo.path())
         .output()
@@ -39,7 +41,7 @@ fn corex(repo: &Repo, args: &[&str]) -> (bool, String, String) {
 }
 
 #[test]
-fn cli_checks_walkthrough_files() {
+fn cli_rejects_walkthrough_files_that_do_not_apply() {
     let repo = review();
 
     // Outside the repository so the file isn't itself a change.
@@ -49,14 +51,6 @@ fn cli_checks_walkthrough_files() {
     let document = |hunk_id: &str| {
         json!({ "title": "T", "chapters": [{ "id": "c", "stops": [{ "hunkIds": [hunk_id], "prose": "p" }] }] }).to_string()
     };
-    std::fs::write(&file, document("b.txt:unstaged:h1")).unwrap();
-    let (ok, stdout, _) = corex(&repo, &["--walkthrough-file", path]);
-    assert!(ok);
-    assert_eq!(
-        stdout,
-        "Walkthrough \"T\" applies to this diff: 1 chapters, 1 stops, 3 support items.\n"
-    );
-
     std::fs::write(&file, document("bogus:staged:h9")).unwrap();
     let (ok, _, stderr) = corex(&repo, &["--walkthrough-file", path]);
     assert!(!ok);

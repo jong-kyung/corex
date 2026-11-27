@@ -92,6 +92,7 @@ fn app(style: DiffStyle) -> App {
         style,
         Keymap::default(),
         Mode::Dark,
+        None,
     )
 }
 
@@ -138,6 +139,7 @@ fn empty_review() {
         DiffStyle::Split,
         Keymap::default(),
         Mode::Dark,
+        None,
     );
     let screen = render(&mut app, 60, 6);
     assert!(screen.contains("No changes to review."));
@@ -151,7 +153,7 @@ fn empty_review() {
 fn keys_move_between_files_and_hunks() {
     let mut app = app(DiffStyle::Unified);
     render(&mut app, 110, 12);
-    let starts = app.rows.file_starts.clone();
+    let starts = app.rows.item_starts.clone();
 
     press(&mut app, KeyCode::Char('n'));
     assert_eq!((app.scroll, app.selected), (starts[1], 1));
@@ -196,7 +198,7 @@ fn mouse_selects_files_and_scrolls() {
     app.handle_mouse(click(5));
     assert_eq!(
         (app.selected, app.focus, app.scroll),
-        (2, Focus::Files, app.rows.file_starts[2])
+        (2, Focus::Files, app.rows.item_starts[2])
     );
 
     let wheel = MouseEvent {
@@ -206,7 +208,7 @@ fn mouse_selects_files_and_scrolls() {
         modifiers: KeyModifiers::NONE,
     };
     app.handle_mouse(wheel);
-    assert_eq!(app.scroll, app.rows.file_starts[2] - 3);
+    assert_eq!(app.scroll, app.rows.item_starts[2] - 3);
 }
 
 #[test]
@@ -265,6 +267,7 @@ fn committed_sections_are_labeled_apart_from_local_ones() {
             DiffStyle::Unified,
             Keymap::default(),
             Mode::Dark,
+            None,
         ),
         80,
         12,
@@ -295,6 +298,7 @@ fn long_lines_scroll_sideways_to_their_end() {
         DiffStyle::Unified,
         Keymap::default(),
         Mode::Dark,
+        None,
     );
     let screen = render(&mut app, 80, 10);
     assert!(
@@ -337,6 +341,7 @@ fn configured_keys_drive_actions_and_hints() {
         DiffStyle::Unified,
         keymap,
         Mode::Dark,
+        None,
     );
     let screen = render(&mut app, 110, 12);
     assert!(
@@ -376,7 +381,11 @@ fn help_scrolls_in_short_terminals() {
         app.show_help && screen.contains("quit, always"),
         "scrolling reaches the last line"
     );
-    assert_eq!(app.help_scroll, 20 - 12, "scrolling stops at the last line");
+    assert_eq!(
+        app.help_scroll,
+        super::keys::Action::ALL.len() + 1 - 12,
+        "scrolling stops at the last line"
+    );
 
     press(&mut app, KeyCode::Char('x'));
     assert!(!app.show_help, "other keys close the help");
@@ -402,6 +411,7 @@ fn changed_lines_get_syntax_colors_and_marked_words() {
         DiffStyle::Unified,
         Keymap::default(),
         Mode::Light,
+        None,
     );
     let mut terminal = Terminal::new(TestBackend::new(90, 8)).unwrap();
     terminal.draw(|frame| view::draw(frame, &mut app)).unwrap();
@@ -457,4 +467,170 @@ fn context_lines_keep_each_sides_syntax_colors() {
     let old = context.old_colors.as_ref().expect("the old side differs");
     assert_eq!(old.len(), 1, "the old side is one comment color");
     assert!(context.colors.len() > 1, "the new side colors the code");
+}
+
+/// Three stops in two chapters over [`review`]. The second hunk of `src/main.rs` and the
+/// binary are left out, so they land in support.
+fn walkthrough_app() -> App {
+    let state = review();
+    let input = serde_json::json!({
+        "title": "Greet and tidy",
+        "focus": "Check that the greeting and the module swap agree.",
+        "chapters": [
+            { "id": "core", "title": "Core", "stops": [
+                {
+                    "id": "greet", "title": "Greet louder", "importance": "critical",
+                    "prose": "Changes the greeting and calls `run` once the greeting is printed, so the program keeps going.",
+                    "hunkIds": ["src/main.rs:unstaged:h1"],
+                    "notes": [{ "hunkId": "src/main.rs:unstaged:h1", "body": "The new greeting." }]
+                },
+                {
+                    "id": "swap", "title": "Swap modules", "prose": "Moves from `a` to `c` in two steps.",
+                    "hunkIds": ["src/lib.rs:staged:h1", "src/lib.rs:unstaged:h1"]
+                }
+            ] },
+            { "id": "docs", "title": "Docs", "stops": [
+                { "id": "readme", "title": "Explain", "importance": "context", "prose": "Adds a README.", "hunkIds": ["README.md:unstaged:h1"] }
+            ] }
+        ]
+    });
+    let walkthrough = corex_core::walkthrough::normalize(&input, &state.files).unwrap();
+    App::new(
+        state,
+        "Local changes".into(),
+        DiffStyle::Unified,
+        Keymap::default(),
+        Mode::Dark,
+        Some(walkthrough),
+    )
+}
+
+#[test]
+fn walkthrough_view() {
+    insta::assert_snapshot!(render(&mut walkthrough_app(), 110, 34));
+}
+
+#[test]
+fn walkthrough_keys_move_by_stop_and_chapter_and_switch_views() {
+    let mut app = walkthrough_app();
+    render(&mut app, 110, 12);
+    assert_eq!(
+        (app.selected, app.visited.clone()),
+        (0, vec![true, false, false, false])
+    );
+
+    press(&mut app, KeyCode::Char('n'));
+    assert_eq!(app.selected, 1);
+    press(&mut app, KeyCode::Char('}'));
+    assert_eq!(app.selected, 2, "the next chapter starts at the third stop");
+    press(&mut app, KeyCode::Char('}'));
+    assert_eq!(app.selected, 3, "support comes last");
+    assert_eq!(app.visited, vec![true, true, true, true]);
+    press(&mut app, KeyCode::Char('{'));
+    assert_eq!(app.selected, 2);
+    press(&mut app, KeyCode::Char('{'));
+    assert_eq!(
+        app.selected, 0,
+        "the previous chapter starts at the first stop"
+    );
+
+    press(&mut app, KeyCode::Char('n'));
+    press(&mut app, KeyCode::Char('w'));
+    assert_eq!((app.view, app.selected), (super::app::View::Tree, 0));
+    press(&mut app, KeyCode::Char('n'));
+    press(&mut app, KeyCode::Char('w'));
+    assert_eq!(
+        (app.view, app.selected),
+        (super::app::View::Walkthrough, 1),
+        "each view keeps its place"
+    );
+    let screen = render(&mut app, 110, 12);
+    assert!(screen.contains("Swap modules"));
+}
+
+#[test]
+fn clicking_a_stop_in_the_outline_selects_it() {
+    let mut app = walkthrough_app();
+    let screen = render(&mut app, 110, 34);
+    let row = screen
+        .lines()
+        .position(|line| line.contains("3 Explain"))
+        .unwrap() as u16;
+    app.handle_mouse(MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: 3,
+        row,
+        modifiers: KeyModifiers::NONE,
+    });
+    assert_eq!((app.selected, app.focus), (2, Focus::Files));
+}
+
+#[test]
+fn long_walkthrough_notes_wrap_instead_of_being_cut() {
+    let state = review();
+    let note = "This note explains the greeting in enough words that it cannot fit on one line of a narrow pane, so it ends with FINALWORD.";
+    let input = serde_json::json!({ "chapters": [{ "id": "c", "stops": [{
+        "hunkIds": ["src/main.rs:unstaged:h1"], "prose": "p",
+        "notes": [{ "hunkId": "src/main.rs:unstaged:h1", "body": note }]
+    }] }] });
+    let walkthrough = corex_core::walkthrough::normalize(&input, &state.files).unwrap();
+    let mut app = App::new(
+        state,
+        "Local changes".into(),
+        DiffStyle::Unified,
+        Keymap::default(),
+        Mode::Dark,
+        Some(walkthrough),
+    );
+    let screen = render(&mut app, 80, 30);
+    assert!(
+        screen.contains("FINALWORD."),
+        "the end of the note shows:\n{screen}"
+    );
+}
+
+#[test]
+fn switching_style_in_one_view_keeps_the_other_views_place() {
+    let mut app = walkthrough_app();
+    render(&mut app, 110, 12);
+    press(&mut app, KeyCode::Char('s'));
+    press(&mut app, KeyCode::Char('n'));
+    press(&mut app, KeyCode::Char('j'));
+    assert_eq!(app.selected, 1);
+
+    press(&mut app, KeyCode::Char('w'));
+    press(&mut app, KeyCode::Char('s'));
+    press(&mut app, KeyCode::Char('w'));
+    render(&mut app, 110, 12);
+    let (start, end) = (app.rows.item_starts[1], app.rows.item_starts[2]);
+    assert_eq!(app.selected, 1);
+    assert!(
+        (start..end).contains(&app.scroll),
+        "row {} is inside the second stop, rows {start}..{end}",
+        app.scroll
+    );
+    assert_eq!(app.scroll, start + 1, "the offset into the stop survives");
+}
+
+#[test]
+fn prose_wraps_to_narrow_panes_without_losing_characters() {
+    let state = review();
+    let input = serde_json::json!({ "chapters": [{ "id": "c", "stops": [{
+        "hunkIds": ["src/main.rs:unstaged:h1"], "prose": "ABCDEFGHIJKLMNOPQRST"
+    }] }] });
+    let walkthrough = corex_core::walkthrough::normalize(&input, &state.files).unwrap();
+    let mut app = App::new(
+        state,
+        "Local changes".into(),
+        DiffStyle::Unified,
+        Keymap::default(),
+        Mode::Dark,
+        Some(walkthrough),
+    );
+    // A 30-column terminal leaves a 20-cell main pane, less the prose indent.
+    let screen = render(&mut app, 30, 20);
+    assert!(
+        screen.contains("RST"),
+        "the end of the word wraps instead of being cut:\n{screen}"
+    );
 }
