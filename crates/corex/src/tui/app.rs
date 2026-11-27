@@ -57,6 +57,8 @@ pub struct App {
     pub outline_width: u16,
     /// Which walkthrough items, stops then support, have been shown.
     pub visited: Vec<bool>,
+    /// The first file each stop shows, worked out once for the next-stop footer.
+    pub first_files: Vec<String>,
     /// The first item of each chapter, then the support item.
     chapter_starts: Vec<usize>,
     pub tree: Vec<Entry>,
@@ -122,6 +124,9 @@ impl App {
             totals[3] += *count;
         }
         let tree_rows = rows::build(&state.files, &code, style);
+        let first_files = walkthrough.as_ref().map_or_else(Vec::new, |walkthrough| {
+            narrative::first_files(&state.files, walkthrough)
+        });
         let (view, rows, stash, visited, chapter_starts) = match &walkthrough {
             Some(walkthrough) => {
                 // Built for a guessed width; the first frame rebuilds it for the real one.
@@ -157,6 +162,7 @@ impl App {
             outline: Vec::new(),
             outline_width: 0,
             visited,
+            first_files,
             chapter_starts,
             code,
             palette: Palette::new(mode),

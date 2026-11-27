@@ -71,13 +71,14 @@ pub fn build(
         wrap_width,
         ..Rows::default()
     };
-    let prose_width = usize::from(wrap_width).saturating_sub(4).max(20);
+    // Prose rows start with three spaces and notes with two, so each wraps to what is left.
+    let prose_width = usize::from(wrap_width).saturating_sub(3).max(1);
     let mut builder = Builder {
         code,
         places: &places,
         style,
         largest: 0,
-        note_width: prose_width,
+        note_width: usize::from(wrap_width).saturating_sub(2).max(1),
     };
 
     for (index, (_, stop)) in stops(walkthrough).into_iter().enumerate() {
@@ -228,24 +229,21 @@ impl Outline {
     }
 }
 
-/// The names of the files a stop shows, each once, in the order it shows them.
-pub fn outline_files(files: &[ChangedFile], stop: &Stop) -> Vec<String> {
+/// The name of the first file each stop shows, in stop order, for the next-stop footer.
+pub fn first_files(files: &[ChangedFile], walkthrough: &Walkthrough) -> Vec<String> {
     let places = places(files);
-    let mut shown: Vec<usize> = Vec::new();
-    for place in stop.group.hunk_ids.iter().filter_map(|id| places.get(id)) {
-        if !shown.contains(&place.file) {
-            shown.push(place.file);
-        }
-    }
-    shown
+    stops(walkthrough)
         .into_iter()
-        .map(|file| {
-            files[file]
-                .path
-                .rsplit('/')
-                .next()
-                .unwrap_or_default()
-                .to_owned()
+        .map(|(_, stop)| {
+            let first = stop.group.hunk_ids.iter().find_map(|id| places.get(id));
+            first.map_or_else(String::new, |place| {
+                files[place.file]
+                    .path
+                    .rsplit('/')
+                    .next()
+                    .unwrap_or_default()
+                    .to_owned()
+            })
         })
         .collect()
 }

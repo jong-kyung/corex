@@ -611,3 +611,26 @@ fn switching_style_in_one_view_keeps_the_other_views_place() {
     );
     assert_eq!(app.scroll, start + 1, "the offset into the stop survives");
 }
+
+#[test]
+fn prose_wraps_to_narrow_panes_without_losing_characters() {
+    let state = review();
+    let input = serde_json::json!({ "chapters": [{ "id": "c", "stops": [{
+        "hunkIds": ["src/main.rs:unstaged:h1"], "prose": "ABCDEFGHIJKLMNOPQRST"
+    }] }] });
+    let walkthrough = corex_core::walkthrough::normalize(&input, &state.files).unwrap();
+    let mut app = App::new(
+        state,
+        "Local changes".into(),
+        DiffStyle::Unified,
+        Keymap::default(),
+        Mode::Dark,
+        Some(walkthrough),
+    );
+    // A 30-column terminal leaves a 20-cell main pane, less the prose indent.
+    let screen = render(&mut app, 30, 20);
+    assert!(
+        screen.contains("RST"),
+        "the end of the word wraps instead of being cut:\n{screen}"
+    );
+}

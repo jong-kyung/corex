@@ -434,10 +434,7 @@ fn draw_next(frame: &mut Frame, app: &App, area: Rect) {
                 .title
                 .clone()
                 .unwrap_or_else(|| stop.group.id.clone());
-            let file = narrative::outline_files(&app.state.files, stop)
-                .into_iter()
-                .next()
-                .unwrap_or_default();
+            let file = app.first_files.get(next).cloned().unwrap_or_default();
             (format!(" Next: {title}"), file)
         }
         None if next == stops.len() && !walkthrough.support.is_empty() => {
