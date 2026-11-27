@@ -39,6 +39,8 @@ pub struct App {
     pub selected: usize,
     pub focus: Focus,
     pub show_help: bool,
+    /// The first help line on screen, for terminals too short to show all of it.
+    pub help_scroll: usize,
     pub quit: bool,
     /// Where the last frame put the sidebar list and the diff, for scrolling and clicks.
     pub files_area: Rect,
@@ -77,6 +79,7 @@ impl App {
             selected: 0,
             focus: Focus::Diff,
             show_help: false,
+            help_scroll: 0,
             quit: false,
             files_area: Rect::default(),
             diff_area: Rect::default(),
@@ -174,13 +177,18 @@ impl App {
     }
 
     pub fn handle_key(&mut self, key: KeyEvent) {
-        if self.show_help {
-            self.show_help = false;
-            return;
-        }
         // Raw mode turns off the interrupt signal, so Ctrl-C always quits whatever the keymap says.
         if key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL) {
             self.quit = true;
+            return;
+        }
+        if self.show_help {
+            // The scrolling keys move through a help too tall for the screen; others close it.
+            match self.keymap.action(key) {
+                Some(Action::ScrollDown) => self.help_scroll += 1,
+                Some(Action::ScrollUp) => self.help_scroll = self.help_scroll.saturating_sub(1),
+                _ => self.show_help = false,
+            }
             return;
         }
         let Some(action) = self.keymap.action(key) else {
@@ -189,7 +197,10 @@ impl App {
         let half_page = (self.page() / 2) as isize;
         match action {
             Action::Quit => self.quit = true,
-            Action::Help => self.show_help = true,
+            Action::Help => {
+                self.show_help = true;
+                self.help_scroll = 0;
+            }
             Action::ToggleFocus => {
                 self.focus = if self.focus == Focus::Diff {
                     Focus::Files

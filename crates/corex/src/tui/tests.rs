@@ -340,3 +340,31 @@ fn configured_keys_drive_actions_and_hints() {
     app.handle_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL));
     assert!(app.quit);
 }
+
+#[test]
+fn help_scrolls_in_short_terminals() {
+    let mut app = app(DiffStyle::Split);
+    press(&mut app, KeyCode::Char('?'));
+    let screen = render(&mut app, 110, 14);
+    assert!(screen.contains("Keys · j/k to scroll"));
+    assert!(
+        !screen.contains("quit, always"),
+        "the last line starts below the screen"
+    );
+
+    for _ in 0..30 {
+        press(&mut app, KeyCode::Char('j'));
+    }
+    let screen = render(&mut app, 110, 14);
+    assert!(
+        app.show_help && screen.contains("quit, always"),
+        "scrolling reaches the last line"
+    );
+    assert_eq!(app.help_scroll, 20 - 12, "scrolling stops at the last line");
+
+    press(&mut app, KeyCode::Char('x'));
+    assert!(!app.show_help, "other keys close the help");
+    press(&mut app, KeyCode::Char('?'));
+    app.handle_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL));
+    assert!(app.quit, "Ctrl-C quits even with the help open");
+}

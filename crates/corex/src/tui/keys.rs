@@ -281,6 +281,15 @@ pub fn parse_key(text: &str) -> Result<Key, String> {
             None => return Err(format!("{text:?} is not a key")),
         },
     };
+    // Which symbol Shift types depends on the layout, so ask for that symbol instead.
+    if let KeyCode::Char(character) = code
+        && !character.is_alphabetic()
+        && modifiers.contains(KeyModifiers::SHIFT)
+    {
+        return Err(format!(
+            "{text:?} adds Shift to {character:?}; write the character Shift types, such as \"?\" for shift+/"
+        ));
+    }
     Ok(normalize((code, modifiers)))
 }
 
@@ -335,6 +344,9 @@ mod tests {
         assert_eq!(parse_key("f5"), Ok((KeyCode::F(5), none)));
         assert_eq!(parse_key("f"), Ok((KeyCode::Char('f'), none)));
         for bad in [
+            "shift+1",
+            "ctrl+shift+/",
+            "shift+space",
             "prefix+h",
             "ctrl+alt+shift+1..9",
             "ctrl+",

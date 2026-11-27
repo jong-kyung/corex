@@ -10,7 +10,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Clear, Paragraph};
 
 use super::app::{App, Focus};
-use super::keys::{Action, Keymap};
+use super::keys::Action;
 use super::rows::{DiffStyle, Row};
 use super::text::{fit, sanitize, skip_cells};
 use super::tree::Entry;
@@ -46,7 +46,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     draw_diff(frame, app, diff);
     draw_hints(frame, app, bottom);
     if app.show_help {
-        draw_help(frame, &app.keymap);
+        draw_help(frame, app);
     }
 }
 
@@ -314,7 +314,8 @@ fn draw_hints(frame: &mut Frame, app: &App, area: Rect) {
     );
 }
 
-fn draw_help(frame: &mut Frame, keymap: &Keymap) {
+fn draw_help(frame: &mut Frame, app: &mut App) {
+    let keymap = &app.keymap;
     let mut lines: Vec<Line> = Action::ALL
         .iter()
         .map(|action| {
@@ -334,8 +335,20 @@ fn draw_help(frame: &mut Frame, keymap: &Keymap) {
         Span::raw(format!(" {} ", fit("ctrl+c", 20))).bold(),
         Span::raw("quit, always"),
     ]));
-    let height = lines.len() as u16 + 2;
+
     let area = frame.area();
+    let height = (lines.len() as u16 + 2).min(area.height);
+    let visible = usize::from(height.saturating_sub(2));
+    app.help_scroll = app.help_scroll.min(lines.len().saturating_sub(visible));
+    let title = if visible < lines.len() {
+        let keys: Vec<&str> = [Action::ScrollDown, Action::ScrollUp]
+            .iter()
+            .filter_map(|action| keymap.labels(*action).first().map(String::as_str))
+            .collect();
+        format!(" Keys · {} to scroll ", keys.join("/"))
+    } else {
+        " Keys ".to_owned()
+    };
     let [_, middle, _] = Layout::vertical([
         Constraint::Fill(1),
         Constraint::Length(height),
@@ -349,8 +362,8 @@ fn draw_help(frame: &mut Frame, keymap: &Keymap) {
     ])
     .areas(middle);
     frame.render_widget(Clear, popup);
-    frame.render_widget(
-        Paragraph::new(lines).block(Block::bordered().title(" Keys ")),
-        popup,
-    );
+    let help = Paragraph::new(lines)
+        .block(Block::bordered().title(title))
+        .scroll((app.help_scroll as u16, 0));
+    frame.render_widget(help, popup);
 }
