@@ -44,6 +44,10 @@ help = ""
 
 A key is a character or a key name such as `enter`, `tab`, `down`, `pagedown`, or `f5`, with optional `ctrl`, `alt`, `shift`, or `cmd` modifiers joined by `+`. A capital letter means Shift. Ctrl-C always quits. Press `?` in corex to see every action and its keys.
 
+## Asking the agent
+
+Press `a` to ask the agent about the first code line on screen, or click a line of code to ask about that line, on the side you clicked in a split diff. Type the question and press Enter. The agent answers from the file's patch and the list of changed files, as Codiff's Ask does, and the answer opens in a popup that Esc closes and `A` opens again. corex keeps no comments for local reviews, so only the last question and its answer stay.
+
 ## Refreshing
 
 When you review local changes, alone or on a branch, corex checks the working tree every few seconds and says when it has changed. Press `r` to read the changes again. A walkthrough follows the new diff: an agent updates the one it wrote, starting from it, and a walkthrough file is read again on every refresh, even when the diff is the same, so its author can update it, with a message when it no longer fits.

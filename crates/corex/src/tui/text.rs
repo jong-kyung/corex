@@ -89,9 +89,44 @@ pub fn wrap(text: &str, cells: usize) -> Vec<String> {
     lines
 }
 
+/// Like [`wrap`], but each line keeps its indentation, as code in an agent's answer needs.
+pub fn wrap_indented(text: &str, cells: usize) -> Vec<String> {
+    let mut lines = Vec::new();
+    for line in text.lines() {
+        let body = line.trim_start();
+        if body.is_empty() {
+            lines.push(String::new());
+            continue;
+        }
+        let indent = line[..line.len() - body.len()].replace('\t', "    ");
+        let room = cells.saturating_sub(width(&indent)).max(1);
+        lines.extend(
+            wrap(body, room)
+                .into_iter()
+                .map(|part| format!("{indent}{part}")),
+        );
+    }
+    lines
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wrapping_keeps_indentation() {
+        assert_eq!(
+            wrap_indented("if x:\n    raise ValueError(\"too big\")\n\n\tdone", 16),
+            [
+                "if x:",
+                "    raise",
+                "    ValueError(\"",
+                "    too big\")",
+                "",
+                "    done"
+            ]
+        );
+    }
 
     #[test]
     fn fits_and_measures_by_cells() {

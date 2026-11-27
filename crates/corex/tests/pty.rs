@@ -727,3 +727,29 @@ fn a_refresh_that_works_again_clears_its_error() {
     session.send(b"q");
     assert!(session.wait_exit().success());
 }
+
+#[test]
+fn a_question_about_a_line_gets_the_agents_answer() {
+    let repo = review();
+    let claude = fake_claude(
+        r#"echo '{"type":"result","is_error":false,"result":"","structured_output":{"version":1,"reply":"This change names the top function."}}'"#,
+    );
+    let program = claude.path().join("claude");
+    let env = [("COREX_CLAUDE_PATH", program.to_str().unwrap())];
+    let mut session = Session::start_with(&repo, &[], None, &TempDir::new().unwrap(), &env);
+    session.wait_for("fn top() {}");
+    session.send(b"a");
+    session.wait_for("Ask claude sonnet about src/app.rs:1");
+    session.send("왜 바꿨나요?\r".as_bytes());
+    session.wait_for("This change names the top function.");
+    let prompt = std::fs::read_to_string(claude.path().join("prompt")).unwrap();
+    assert!(prompt.contains("\"body\": \"왜 바꿨나요?\"") && prompt.contains("\"lineNumber\": 1"));
+    let args = std::fs::read_to_string(claude.path().join("args")).unwrap();
+    assert!(args.contains("\"reply\""), "the answer schema: {args}");
+    session.send(b"\x1b");
+    session.wait_until("the answer closed", |frame| {
+        !frame.contains("This change names")
+    });
+    session.send(b"q");
+    assert!(session.wait_exit().success());
+}

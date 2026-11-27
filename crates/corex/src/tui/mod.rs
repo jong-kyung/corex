@@ -29,7 +29,8 @@ use ratatui::crossterm::terminal::{BeginSynchronizedUpdate, EndSynchronizedUpdat
 pub use rows::DiffStyle;
 
 use self::app::App;
-use crate::agent::Progress;
+use crate::agent::{Progress, Settings};
+use crate::ask::Asking;
 use crate::config::Config;
 use crate::generation::{Generation, Generator, Update};
 use crate::watcher::Watcher;
@@ -65,6 +66,7 @@ pub fn run(
     narrative: Narrative,
     viewed: viewed::Viewed,
     watcher: Option<Watcher>,
+    settings: Settings,
 ) -> Result<()> {
     let Review {
         state,
@@ -86,6 +88,10 @@ pub fn run(
         .and_then(|()| {
             let mut app = App::new(state, label, style, keymap, mode, None, viewed);
             app.can_regenerate = matches!(narrative, Narrative::Agent(_));
+            app.agent = match &settings.model {
+                Some(model) => format!("{} {model}", settings.agent.name()),
+                None => settings.agent.name().to_owned(),
+            };
             let mut session = Session {
                 watcher,
                 source,
@@ -94,6 +100,8 @@ pub fn run(
                 },
                 narrative,
                 generation: None,
+                settings,
+                asking: None,
             };
             session.narrate(&mut app, None);
             event_loop(&mut terminal, app, session)
@@ -111,6 +119,9 @@ struct Session {
     narrative: Narrative,
     generation: Option<Generation>,
     watcher: Option<Watcher>,
+    /// The agent that answers questions, and the question it is answering.
+    settings: Settings,
+    asking: Option<Asking>,
 }
 
 impl Session {
@@ -205,6 +216,23 @@ fn event_loop(terminal: &mut DefaultTerminal, mut app: App, mut session: Session
             }
             app.update(update);
         }
+        if let Some(answer) = session.asking.as_ref().and_then(Asking::poll) {
+            session.asking = None;
+            app.answer(answer);
+        }
+        if std::mem::take(&mut app.ask)
+            && let Some(asked) = &app.asked
+        {
+            // A new question replaces one still waiting, which stops its agent.
+            session.asking = None;
+            session.asking = Some(Asking::start(
+                &session.settings,
+                &app.state,
+                session.source.as_ref(),
+                &asked.target,
+                &asked.question,
+            ));
+        }
         if session.watcher.as_ref().is_some_and(Watcher::changed) {
             app.changed = true;
         }
@@ -224,7 +252,9 @@ fn event_loop(terminal: &mut DefaultTerminal, mut app: App, mut session: Session
         drawn?;
         // Wake up for an agent's progress, the time passing, or the watcher's news.
         // An agent at work counts even when a refresh error has replaced its status.
-        let waiting = session.generation.is_some() || (session.watcher.is_some() && !app.changed);
+        let waiting = session.generation.is_some()
+            || session.asking.is_some()
+            || (session.watcher.is_some() && !app.changed);
         if waiting && !event::poll(Duration::from_millis(250))? {
             continue;
         }

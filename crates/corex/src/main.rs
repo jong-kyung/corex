@@ -1,4 +1,5 @@
 mod agent;
+mod ask;
 mod cli;
 mod config;
 mod generation;
@@ -51,26 +52,22 @@ fn run(cli: Cli) -> Result<()> {
     // unnoticed; take the baseline first if that bites.
     let watcher =
         tui::watched(source.as_ref()).then(|| watcher::Watcher::start(state.root.clone()));
-    let generator = match cli.walkthrough {
-        true => {
-            let settings = config
-                .agent_settings(cli.agent, cli.model, cli.effort)
-                .with_context(|| match &location {
-                    Some(path) => format!(
-                        "invalid agent settings in {} or the command line",
-                        path.display()
-                    ),
-                    None => "invalid agent settings".to_owned(),
-                })?;
-            Some(generation::Generator {
-                source: source.clone(),
-                settings,
-                custom_prompt: config.walkthrough_prompt.clone(),
-                cache: generation::default_cache(),
-            })
-        }
-        false => None,
-    };
+    // The agent writes walkthroughs with -w and answers questions either way.
+    let settings = config
+        .agent_settings(cli.agent, cli.model, cli.effort)
+        .with_context(|| match &location {
+            Some(path) => format!(
+                "invalid agent settings in {} or the command line",
+                path.display()
+            ),
+            None => "invalid agent settings".to_owned(),
+        })?;
+    let generator = cli.walkthrough.then(|| generation::Generator {
+        source: source.clone(),
+        settings: settings.clone(),
+        custom_prompt: config.walkthrough_prompt.clone(),
+        cache: generation::default_cache(),
+    });
 
     // A walkthrough file must fit the diff it opens with, which the review then checks
     // again after each refresh.
@@ -89,7 +86,9 @@ fn run(cli: Cli) -> Result<()> {
         source,
         label,
     };
-    tui::run(review, &config, keymap, narrative, viewed, watcher)
+    tui::run(
+        review, &config, keymap, narrative, viewed, watcher, settings,
+    )
 }
 
 /// Names the review source for the top bar.

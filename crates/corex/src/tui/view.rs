@@ -5,7 +5,7 @@ use corex_core::repo::{FileStatus, SectionKind};
 use corex_core::summary::LineCount;
 use corex_core::walkthrough::Importance;
 use ratatui::Frame;
-use ratatui::layout::{Constraint, Layout, Rect};
+use ratatui::layout::{Constraint, Layout, Position, Rect};
 use ratatui::style::{Color, Style, Stylize};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Clear, Paragraph};
@@ -18,7 +18,7 @@ use unicode_width::UnicodeWidthChar;
 
 use super::highlight::Palette;
 use super::rows::{CodeLine, DiffStyle, Row};
-use super::text::{fit, shown, width};
+use super::text::{fit, shown, width, wrap, wrap_indented};
 use super::tree::Entry;
 
 const SIDEBAR_WIDTH: u16 = 34;
@@ -64,6 +64,99 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     if app.show_help {
         draw_help(frame, app);
     }
+    if app.composer.is_some() {
+        draw_composer(frame, app, bottom);
+    }
+    if app.show_answer {
+        draw_answer(frame, app);
+    }
+}
+
+/// The question being written, in a box over the bottom of the screen.
+fn draw_composer(frame: &mut Frame, app: &App, bottom: Rect) {
+    let Some(composer) = &app.composer else {
+        return;
+    };
+    let area = Rect {
+        y: bottom.y.saturating_sub(2),
+        height: 3,
+        ..bottom
+    };
+    let title = format!(
+        " Ask {} about {} · enter asks · esc cancels ",
+        app.agent,
+        composer.target.label()
+    );
+    let room = usize::from(area.width.saturating_sub(3));
+    let text = keep_end(&composer.text, room);
+    frame.render_widget(Clear, area);
+    frame.render_widget(
+        Paragraph::new(text.clone()).block(Block::bordered().title(title)),
+        area,
+    );
+    let cursor = area.x + 1 + u16::try_from(width(&text)).unwrap_or(u16::MAX);
+    frame.set_cursor_position(Position::new(
+        cursor.min(area.right().saturating_sub(2)),
+        area.y + 1,
+    ));
+}
+
+/// The last question and its answer, or how long the agent has been at it.
+fn draw_answer(frame: &mut Frame, app: &mut App) {
+    let Some(asked) = &app.asked else {
+        return;
+    };
+    let area = frame.area();
+    let popup_width = area.width.saturating_sub(4).min(84);
+    let text_width = usize::from(popup_width.saturating_sub(4)).max(1);
+    let mut lines: Vec<Line> = wrap(&asked.question, text_width)
+        .into_iter()
+        .map(|line| Line::from(format!(" {line}")).bold())
+        .collect();
+    lines.push(Line::default());
+    let answer: Vec<Line> = match &asked.answer {
+        None => vec![
+            Line::from(format!(
+                " Waiting for {}, {}s",
+                app.agent,
+                asked.started.elapsed().as_secs()
+            ))
+            .yellow(),
+        ],
+        Some(Ok(reply)) => wrap_indented(reply, text_width)
+            .into_iter()
+            .map(|line| Line::from(format!(" {line}")))
+            .collect(),
+        Some(Err(error)) => wrap(error, text_width)
+            .into_iter()
+            .map(|line| Line::from(format!(" {line}")).red())
+            .collect(),
+    };
+    lines.extend(answer);
+
+    let height = (lines.len() as u16 + 2).min(area.height);
+    let visible = usize::from(height.saturating_sub(2));
+    app.answer_scroll = app.answer_scroll.min(lines.len().saturating_sub(visible));
+    let title = format!(" {} · {} ", app.agent, asked.target.label());
+    let [_, middle, _] = Layout::vertical([
+        Constraint::Fill(1),
+        Constraint::Length(height),
+        Constraint::Fill(1),
+    ])
+    .areas(area);
+    let [_, popup, _] = Layout::horizontal([
+        Constraint::Fill(1),
+        Constraint::Length(popup_width),
+        Constraint::Fill(1),
+    ])
+    .areas(middle);
+    frame.render_widget(Clear, popup);
+    frame.render_widget(
+        Paragraph::new(lines)
+            .block(Block::bordered().title(title))
+            .scroll((app.answer_scroll as u16, 0)),
+        popup,
+    );
 }
 
 fn draw_top_bar(frame: &mut Frame, app: &App, area: Rect) {
@@ -714,6 +807,12 @@ fn draw_hints(frame: &mut Frame, app: &App, area: Rect) {
         let room = width.saturating_sub(line.width());
         line.push_span(Span::raw(clip(&notice, room)).yellow());
     }
+    if let Some(asked) = app.asked.as_ref().filter(|asked| asked.answer.is_none()) {
+        let seconds = asked.started.elapsed().as_secs();
+        let status = format!(" Asking {}: {seconds}s ", app.agent);
+        let room = width.saturating_sub(line.width());
+        line.push_span(Span::raw(clip(&status, room)).yellow());
+    }
     if let Some(error) = &app.refresh_error {
         let room = width.saturating_sub(line.width());
         line.push_span(Span::raw(clip(&format!(" {error} "), room)).red());
@@ -747,10 +846,14 @@ fn draw_hints(frame: &mut Frame, app: &App, area: Rect) {
     // Each hint shows the first key of its actions, and drops out when one is unbound.
     let mut text = String::new();
     // Writing the walkthrough again goes before help, while no agent is at work.
-    let regenerate: &[(&[Action], &str)] = &[(&[Action::Regenerate], "regenerate")];
-    let regenerate = match app.may_regenerate() && app.focus == Focus::Diff {
-        true => regenerate,
-        false => &[],
+    let regenerate: &[(&[Action], &str)] = &[
+        (&[Action::Ask], "ask"),
+        (&[Action::Regenerate], "regenerate"),
+    ];
+    let regenerate = match (app.focus == Focus::Diff, app.may_regenerate()) {
+        (true, true) => regenerate,
+        (true, false) => &regenerate[..1],
+        (false, _) => &[],
     };
     let (before, after) = hints.split_at(hints.len().saturating_sub(2));
     for (actions, name) in before.iter().chain(regenerate).chain(after) {

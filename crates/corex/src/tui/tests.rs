@@ -821,3 +821,58 @@ fn a_long_failure_leaves_room_for_the_change_notice() {
         "{bottom}"
     );
 }
+
+#[test]
+fn asking_about_the_first_code_line_shown() {
+    let mut app = app(DiffStyle::Unified);
+    app.agent = "claude".into();
+    render(&mut app, 110, 30);
+    press(&mut app, KeyCode::Char('n'));
+    press(&mut app, KeyCode::Char('a'));
+    let target = &app.composer.as_ref().expect("a opens the composer").target;
+    assert_eq!(target.label(), "src/lib.rs:1 (old)", "the staged deletion");
+    assert_eq!(target.section, 0);
+
+    for character in "왜 a를 지웠나요?".chars() {
+        press(&mut app, KeyCode::Char(character));
+    }
+    press(&mut app, KeyCode::Backspace);
+    let screen = render(&mut app, 110, 30);
+    assert!(
+        screen.contains("Ask claude about src/lib.rs:1 (old)")
+            && screen.contains("왜 a를 지웠나요")
+    );
+    press(&mut app, KeyCode::Enter);
+    assert!(app.ask && app.show_answer && app.composer.is_none());
+    assert_eq!(app.asked.as_ref().unwrap().question, "왜 a를 지웠나요");
+    assert!(render(&mut app, 110, 30).contains("Waiting for claude"));
+
+    app.answer(Ok("This change replaces module a with b.".into()));
+    assert!(render(&mut app, 110, 30).contains("This change replaces module a with b."));
+    press(&mut app, KeyCode::Esc);
+    assert!(!app.show_answer);
+    press(&mut app, KeyCode::Char('A'));
+    assert!(app.show_answer, "A shows the last answer again");
+}
+
+#[test]
+fn clicking_code_asks_about_that_side_of_the_line() {
+    let mut app = app(DiffStyle::Split);
+    let screen = render(&mut app, 120, 30);
+    let row = screen
+        .lines()
+        .position(|line| line.contains("pub mod a;"))
+        .unwrap() as u16;
+    let click = |app: &mut App, column: u16| {
+        app.handle_mouse(MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column,
+            row,
+            modifiers: KeyModifiers::NONE,
+        });
+        app.composer.take().map(|composer| composer.target.label())
+    };
+    let (left, right) = (app.diff_area.x + 4, app.diff_area.right() - 4);
+    assert_eq!(click(&mut app, left).as_deref(), Some("src/lib.rs:1 (old)"));
+    assert_eq!(click(&mut app, right).as_deref(), Some("src/lib.rs:1"));
+}

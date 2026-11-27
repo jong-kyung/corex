@@ -29,6 +29,8 @@ pub enum Action {
     ToggleViewed,
     Regenerate,
     Refresh,
+    Ask,
+    ShowAnswer,
     ToggleDiffStyle,
     ToggleFocus,
     Select,
@@ -37,7 +39,7 @@ pub enum Action {
 }
 
 impl Action {
-    pub const ALL: [Action; 25] = [
+    pub const ALL: [Action; 27] = [
         Action::ScrollDown,
         Action::ScrollUp,
         Action::ScrollLeft,
@@ -58,6 +60,8 @@ impl Action {
         Action::ToggleViewed,
         Action::Regenerate,
         Action::Refresh,
+        Action::Ask,
+        Action::ShowAnswer,
         Action::ToggleDiffStyle,
         Action::ToggleFocus,
         Action::Select,
@@ -100,6 +104,12 @@ impl Action {
             ),
             Action::Regenerate => ("regenerate", &["R"], "write the walkthrough again"),
             Action::Refresh => ("refresh", &["r"], "read the changes again"),
+            Action::Ask => (
+                "ask",
+                &["a"],
+                "ask the agent about the first code line shown",
+            ),
+            Action::ShowAnswer => ("show_answer", &["A"], "show the last answer again"),
             Action::ToggleDiffStyle => ("toggle_diff_style", &["s"], "switch split and unified"),
             Action::ToggleFocus => (
                 "toggle_focus",

@@ -2,6 +2,7 @@
 
 use std::time::Instant;
 
+use corex_core::hunks::LineKind;
 use corex_core::repo::ReviewState;
 use corex_core::summary::{Category, LineCount, category, line_count};
 use corex_core::walkthrough::Walkthrough;
@@ -17,6 +18,7 @@ use super::rows::{self, Code, DiffStyle, Row, Rows};
 use super::tree::{self, Entry};
 use super::viewed::{self, Marks, Viewed};
 use crate::agent::Progress;
+use crate::ask::Target;
 use crate::generation::Update;
 
 /// Cells per sideways scroll step.
@@ -44,6 +46,21 @@ pub enum Status {
     },
     /// What went wrong, in a sentence.
     Failed(String),
+}
+
+/// A question being written, and the line it is about.
+pub struct Composer {
+    pub target: Target,
+    pub text: String,
+}
+
+/// The last question asked, and its answer once it comes.
+pub struct Asked {
+    pub target: Target,
+    pub question: String,
+    /// The reply, or why there is none.
+    pub answer: Option<Result<String, String>>,
+    pub started: Instant,
 }
 
 /// The rows and positions of the view that isn't showing, kept for switching back.
@@ -116,6 +133,14 @@ pub struct App {
     /// Why the last refresh failed, kept apart from the agent's status so neither hides
     /// the other and a refresh that works again clears it.
     pub refresh_error: Option<String>,
+    /// The agent and model that answer questions, such as `claude sonnet`.
+    pub agent: String,
+    pub composer: Option<Composer>,
+    pub asked: Option<Asked>,
+    /// Whether the user asked a question that no agent has taken yet.
+    pub ask: bool,
+    pub show_answer: bool,
+    pub answer_scroll: usize,
     mode: Mode,
 }
 
@@ -199,6 +224,12 @@ impl App {
             changed: false,
             refresh: false,
             refresh_error: None,
+            agent: String::new(),
+            composer: None,
+            asked: None,
+            ask: false,
+            show_answer: false,
+            answer_scroll: 0,
             mode,
         };
         if let Some(walkthrough) = walkthrough {
@@ -226,6 +257,9 @@ impl App {
         let mut next = App::new(state, label, self.style, keymap, self.mode, None, viewed);
         next.focus = self.focus;
         next.can_regenerate = self.can_regenerate;
+        // The last question stays, since its answer may still be on its way.
+        next.agent = std::mem::take(&mut self.agent);
+        next.asked = self.asked.take();
         next.diff_area = self.diff_area;
         if let Some(index) =
             selected.and_then(|path| next.state.files.iter().position(|file| file.path == path))
@@ -286,6 +320,91 @@ impl App {
     /// changes to write about, and it isn't already at work.
     pub fn may_regenerate(&self) -> bool {
         self.can_regenerate && !self.state.files.is_empty() && !self.generating()
+    }
+
+    fn open_composer(&mut self, target: Target) {
+        self.composer = Some(Composer {
+            target,
+            text: String::new(),
+        });
+    }
+
+    /// Takes a key while a question is being written.
+    fn compose(&mut self, key: KeyEvent) {
+        let Some(composer) = &mut self.composer else {
+            return;
+        };
+        match key.code {
+            KeyCode::Esc => self.composer = None,
+            KeyCode::Enter if !composer.text.trim().is_empty() => {
+                let Composer { target, text } = self.composer.take().expect("composing");
+                self.asked = Some(Asked {
+                    target,
+                    question: text.trim().to_owned(),
+                    answer: None,
+                    started: Instant::now(),
+                });
+                self.ask = true;
+                self.show_answer = true;
+                self.answer_scroll = 0;
+            }
+            KeyCode::Backspace => {
+                composer.text.pop();
+            }
+            KeyCode::Char(character)
+                if !key.modifiers.intersects(
+                    KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SUPER,
+                ) =>
+            {
+                composer.text.push(character);
+            }
+            _ => {}
+        }
+    }
+
+    /// Takes the answer to the last question.
+    pub fn answer(&mut self, answer: Result<String, String>) {
+        if let Some(asked) = &mut self.asked {
+            asked.answer = Some(answer);
+        }
+    }
+
+    /// The code line in `row`, preferring the old side of a split pair when `old` is
+    /// set, with the file and section named by the nearest header above it.
+    pub fn target_at(&self, row: usize, old: bool) -> Option<Target> {
+        let line = match self.rows.rows.get(row)? {
+            Row::Line(code) => &code.line,
+            Row::Pair(Some(left), _) if old => &left.line,
+            Row::Pair(_, Some(right)) => &right.line,
+            Row::Pair(Some(left), None) => &left.line,
+            _ => return None,
+        };
+        let old_side = line.kind == LineKind::Deleted;
+        let number = if old_side { line.old? } else { line.new? };
+        let target = |file: usize, section: usize| Target {
+            path: self.state.files[file].path.clone(),
+            section,
+            line: number,
+            old_side,
+        };
+        let mut kind = None;
+        for above in self.rows.rows[..row].iter().rev() {
+            match above {
+                Row::Card { file, section, .. } => return Some(target(*file, *section)),
+                Row::Section(section_kind) => {
+                    kind.get_or_insert(*section_kind);
+                }
+                Row::File(file) => {
+                    let sections = &self.state.files[*file].sections;
+                    let section = kind
+                        .and_then(|kind| sections.iter().position(|section| section.kind == kind))
+                        .unwrap_or(0);
+                    return Some(target(*file, section));
+                }
+                _ => {}
+            }
+        }
+        None
     }
 
     pub fn generating(&self) -> bool {
@@ -582,6 +701,18 @@ impl App {
             self.quit = true;
             return;
         }
+        if self.composer.is_some() {
+            self.compose(key);
+            return;
+        }
+        if self.show_answer {
+            match self.keymap.action(key) {
+                Some(Action::ScrollDown) => self.answer_scroll += 1,
+                Some(Action::ScrollUp) => self.answer_scroll = self.answer_scroll.saturating_sub(1),
+                _ => self.show_answer = false,
+            }
+            return;
+        }
         if self.show_help {
             // The scrolling keys move through a help too tall for the screen; others close it.
             match self.keymap.action(key) {
@@ -619,6 +750,17 @@ impl App {
             Action::ToggleViewed => self.toggle_viewed(),
             Action::Regenerate => self.regenerate = self.may_regenerate(),
             Action::Refresh => self.refresh = true,
+            Action::Ask => {
+                // The first code line on screen, as there is no cursor to point with.
+                let top = self.scroll..self.scroll + self.page();
+                if let Some(target) = top.into_iter().find_map(|row| self.target_at(row, false)) {
+                    self.open_composer(target);
+                }
+            }
+            Action::ShowAnswer => {
+                self.show_answer = self.asked.is_some();
+                self.answer_scroll = 0;
+            }
             _ if self.focus == Focus::Files => self.handle_files_action(action),
             Action::ScrollDown => self.scroll_by(1),
             Action::ScrollUp => self.scroll_by(-1),
@@ -692,7 +834,14 @@ impl App {
             }
             MouseEventKind::Down(MouseButton::Left) if self.diff_area.contains(position) => {
                 self.focus = Focus::Diff;
-                self.click_header(self.scroll + usize::from(mouse.row - self.diff_area.y));
+                let row = self.scroll + usize::from(mouse.row - self.diff_area.y);
+                self.click_header(row);
+                // A click on code asks about that line, on the side clicked in a split diff.
+                let old = self.style == DiffStyle::Split
+                    && mouse.column < self.diff_area.x + self.diff_area.width / 2;
+                if let Some(target) = self.target_at(row, old) {
+                    self.open_composer(target);
+                }
             }
             _ => {}
         }
