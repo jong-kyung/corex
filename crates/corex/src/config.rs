@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result};
 use serde::Deserialize;
 
+use crate::agent::{Agent, Settings};
 use crate::tui::DiffStyle;
 use crate::tui::highlight::Mode;
 use crate::tui::keys::Binding;
@@ -20,6 +21,14 @@ pub struct Config {
     /// the hunk ids a walkthrough refers to.
     pub show_whitespace: bool,
     pub theme: Theme,
+    /// The agent that writes walkthroughs, and the model and effort each one uses.
+    pub agent: Agent,
+    pub claude_model: Option<String>,
+    pub claude_effort: Option<String>,
+    pub pi_model: Option<String>,
+    pub pi_thinking: Option<String>,
+    /// Extra instructions for walkthroughs, such as the language to write in.
+    pub walkthrough_prompt: Option<String>,
     /// Action names mapped to keys, in herdr's format.
     pub keys: HashMap<String, Binding>,
 }
@@ -42,6 +51,45 @@ impl Theme {
             Theme::Dark => Some(Mode::Dark),
             Theme::Light => Some(Mode::Light),
         }
+    }
+}
+
+impl Config {
+    /// The agent settings, with the command line's choices over the config's. Claude
+    /// uses Sonnet unless told otherwise, as Codiff does.
+    pub fn agent_settings(
+        &self,
+        agent: Option<Agent>,
+        model: Option<String>,
+        effort: Option<String>,
+    ) -> Result<Settings> {
+        let agent = agent.unwrap_or(self.agent);
+        let (model, effort) = match agent {
+            Agent::Claude => (
+                model
+                    .or_else(|| self.claude_model.clone())
+                    .or(Some("sonnet".into())),
+                effort.or_else(|| self.claude_effort.clone()),
+            ),
+            Agent::Pi => (
+                model.or_else(|| self.pi_model.clone()),
+                effort.or_else(|| self.pi_thinking.clone()),
+            ),
+        };
+        if let Some(effort) = &effort
+            && !agent.efforts().contains(&effort.as_str())
+        {
+            anyhow::bail!(
+                "{} does not take the effort \"{effort}\"; use one of {}",
+                agent.name(),
+                agent.efforts().join(", ")
+            );
+        }
+        Ok(Settings {
+            agent,
+            model,
+            effort,
+        })
     }
 }
 
@@ -145,5 +193,40 @@ mod tests {
 
         let error = format!("{:#}", parse("theme = \"blue\"\n").unwrap_err());
         assert!(error.contains("unknown variant `blue`"), "{error}");
+    }
+
+    #[test]
+    fn the_command_line_overrides_agent_settings() {
+        let config = parse(
+            "agent = \"pi\"\npi_model = \"gpt\"\npi_thinking = \"low\"\nclaude_effort = \"high\"\n",
+        )
+        .unwrap();
+        let settings = |agent, model: Option<&str>, effort: Option<&str>| {
+            config.agent_settings(agent, model.map(Into::into), effort.map(Into::into))
+        };
+        let pi = settings(None, None, None).unwrap();
+        assert_eq!(
+            (pi.agent, pi.model.as_deref(), pi.effort.as_deref()),
+            (Agent::Pi, Some("gpt"), Some("low"))
+        );
+        let pi = settings(None, Some("other"), Some("off")).unwrap();
+        assert_eq!(
+            (pi.model.as_deref(), pi.effort.as_deref()),
+            (Some("other"), Some("off"))
+        );
+        let claude = settings(Some(Agent::Claude), None, None).unwrap();
+        assert_eq!(
+            (claude.model.as_deref(), claude.effort.as_deref()),
+            (Some("sonnet"), Some("high"))
+        );
+
+        let error = settings(Some(Agent::Claude), None, Some("off"))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("claude does not take the effort \"off\""),
+            "{error}"
+        );
+        assert!(parse("agent = \"codex\"\n").is_err());
     }
 }

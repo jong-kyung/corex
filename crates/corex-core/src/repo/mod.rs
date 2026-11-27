@@ -101,29 +101,31 @@ pub fn read_state(repo: &Path, source: Option<&Source>, options: Options) -> Res
 }
 
 /// Like [`read_state`], but an implicit source reviews local changes when there are
-/// any and otherwise the HEAD commit, as `codiff -w` does.
+/// any and otherwise the HEAD commit, as `codiff -w` does. Returns the source it read.
 pub fn read_walkthrough_state(
     repo: &Path,
     source: Option<&Source>,
     options: Options,
-) -> Result<ReviewState> {
+) -> Result<(ReviewState, Option<Source>)> {
     if source.is_some() {
-        return read_state(repo, source, options);
+        return Ok((read_state(repo, source, options)?, source.cloned()));
     }
     let root = repo_root(repo)?;
     if !git(&root, &["status", "--porcelain=v1", "-z", "-uall"])?.is_empty() {
-        return read_state(&root, None, options);
+        return Ok((read_state(&root, None, options)?, None));
     }
     match git(&root, &["rev-parse", "--verify", "HEAD^{commit}"]) {
-        Ok(head) => read_state(
-            &root,
-            Some(&Source::Commit(head.trim().to_owned())),
-            options,
-        ),
-        Err(_) => Ok(ReviewState {
-            root,
-            files: Vec::new(),
-        }),
+        Ok(head) => {
+            let head = Source::Commit(head.trim().to_owned());
+            Ok((read_state(&root, Some(&head), options)?, Some(head)))
+        }
+        Err(_) => Ok((
+            ReviewState {
+                root,
+                files: Vec::new(),
+            },
+            None,
+        )),
     }
 }
 

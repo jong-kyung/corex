@@ -1,7 +1,8 @@
 mod support;
 
+use corex_core::prompt;
 use corex_core::repo::{ChangedFile, Options, read_state};
-use corex_core::walkthrough::{check_hunk_ids, normalize};
+use corex_core::walkthrough::{check_hunk_ids, normalize, normalize_with_aliases};
 use serde_json::json;
 use support::{Repo, lines, replace_line};
 
@@ -108,4 +109,47 @@ fn hunk_ids_keep_whitespace_inside_file_paths() {
     let stop = &normalize(&input, &files).unwrap().chapters[0].stops[0];
     assert_eq!(stop.group.hunk_ids, ["a  b.txt:unstaged:h1"]);
     assert_eq!(stop.group.notes[0].body, "Spaced path.");
+}
+
+#[test]
+fn generated_documents_name_hunks_by_prompt_aliases() {
+    let (repo, files) = review();
+    let state = read_state(repo.path(), None, Options::default()).unwrap();
+    let request = prompt::request(&state, None, None);
+    let alias = |id: &str| {
+        request
+            .aliases
+            .iter()
+            .find(|(_, real)| *real == id)
+            .unwrap()
+            .0
+            .clone()
+    };
+    let input = json!({
+        "version": 4, "kind": "narrative", "title": "T", "focus": "F",
+        "chapters": [{
+            "id": "c", "title": "Core", "icon": "path", "blurb": "",
+            "stops": [{
+                "id": "s1", "title": "Ends", "importance": "normal", "prose": "Both ends.",
+                "hunkIds": [alias("a.txt:unstaged:h2"), "a.txt:unstaged:h1"],
+                "notes": [{ "hunkId": alias("a.txt:unstaged:h2"), "body": "Bottom." }]
+            }]
+        }]
+    });
+    let walkthrough = normalize_with_aliases(&input, &files, &request.aliases).unwrap();
+    let stop = &walkthrough.chapters[0].stops[0].group;
+    assert_eq!(stop.hunk_ids, ["a.txt:unstaged:h2", "a.txt:unstaged:h1"]);
+    assert_eq!(stop.notes[0].hunk_id, "a.txt:unstaged:h2");
+    assert!(
+        walkthrough.support.iter().all(|item| !item
+            .group
+            .hunk_ids
+            .iter()
+            .any(|id| id.starts_with("a.txt"))),
+        "aliased hunks count as covered"
+    );
+    assert!(
+        normalize(&input, &files).is_err(),
+        "aliases only resolve with the map"
+    );
 }

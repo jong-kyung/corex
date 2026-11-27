@@ -1,6 +1,8 @@
 use std::path::PathBuf;
 
-use clap::{Parser, ValueEnum};
+use clap::Parser;
+
+use crate::agent::Agent;
 
 /// Review Git changes with narrative LLM walkthroughs inside Rex.
 #[derive(Debug, Parser)]
@@ -26,12 +28,10 @@ pub struct Cli {
     /// Override the model for the selected agent backend.
     #[arg(long)]
     pub model: Option<String>,
-}
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
-pub enum Agent {
-    Claude,
-    Pi,
+    /// Override the effort: Claude's --effort or Pi's --thinking level.
+    #[arg(long)]
+    pub effort: Option<String>,
 }
 
 #[cfg(test)]

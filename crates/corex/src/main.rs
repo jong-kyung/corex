@@ -1,12 +1,14 @@
+mod agent;
 mod cli;
 mod config;
+mod generation;
 mod tui;
 
 use std::process::ExitCode;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use clap::Parser;
-use corex_core::repo::{Options, read_state};
+use corex_core::repo::{Options, read_state, read_walkthrough_state};
 use corex_core::source::{Source, parse_target};
 use corex_core::walkthrough;
 
@@ -24,9 +26,6 @@ fn main() -> ExitCode {
 
 fn run(cli: Cli) -> Result<()> {
     let target = parse_target(&cli.target, &std::env::current_dir()?)?;
-    if cli.walkthrough {
-        bail!("generating walkthroughs is not implemented yet");
-    }
     let location = config::location();
     let config = location
         .as_deref()
@@ -40,7 +39,34 @@ fn run(cli: Cli) -> Result<()> {
     let options = Options {
         show_whitespace: config.show_whitespace,
     };
-    let state = read_state(&target.repo, target.source.as_ref(), options)?;
+    let (state, source) = if cli.walkthrough {
+        read_walkthrough_state(&target.repo, target.source.as_ref(), options)?
+    } else {
+        (
+            read_state(&target.repo, target.source.as_ref(), options)?,
+            target.source,
+        )
+    };
+    let generation = match cli.walkthrough && !state.files.is_empty() {
+        true => {
+            let settings = config
+                .agent_settings(cli.agent, cli.model, cli.effort)
+                .with_context(|| match &location {
+                    Some(path) => format!(
+                        "invalid agent settings in {} or the command line",
+                        path.display()
+                    ),
+                    None => "invalid agent settings".to_owned(),
+                })?;
+            Some(generation::Generation::start(
+                &state,
+                source.as_ref(),
+                settings,
+                config.walkthrough_prompt.as_deref(),
+            ))
+        }
+        false => None,
+    };
 
     let walkthrough = match &cli.walkthrough_file {
         Some(path) => {
@@ -57,12 +83,12 @@ fn run(cli: Cli) -> Result<()> {
     let viewed = tui::viewed::Viewed::load(tui::viewed::Viewed::default_store(), &state.root);
     tui::run(
         state,
-        describe(target.source.as_ref()),
-        config.diff_style,
+        describe(source.as_ref()),
+        &config,
         keymap,
         walkthrough,
         viewed,
-        config.theme.mode(),
+        generation,
     )
 }
 

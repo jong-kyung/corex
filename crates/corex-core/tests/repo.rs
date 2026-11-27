@@ -129,12 +129,14 @@ fn walkthrough_falls_back_to_head_when_clean() {
     repo.write("a.txt", "two\n");
     let head = repo.commit_all("two");
 
-    let clean = read_walkthrough_state(repo.path(), None, Options::default()).unwrap();
+    let (clean, source) = read_walkthrough_state(repo.path(), None, Options::default()).unwrap();
     assert_eq!(clean.files[0].sections[0].id, format!("a.txt:{head}"));
+    assert_eq!(source, Some(Source::Commit(head)));
 
     repo.write("a.txt", "three\n");
-    let dirty = read_walkthrough_state(repo.path(), None, Options::default()).unwrap();
+    let (dirty, source) = read_walkthrough_state(repo.path(), None, Options::default()).unwrap();
     assert_eq!(dirty.files[0].sections[0].id, "a.txt:unstaged");
+    assert_eq!(source, None);
 }
 
 #[test]

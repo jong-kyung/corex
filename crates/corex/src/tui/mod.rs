@@ -11,6 +11,7 @@ mod view;
 pub mod viewed;
 
 use std::io::stdout;
+use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use corex_core::repo::ReviewState;
@@ -24,19 +25,23 @@ use ratatui::crossterm::terminal::{BeginSynchronizedUpdate, EndSynchronizedUpdat
 pub use rows::DiffStyle;
 
 use self::app::App;
+use crate::agent::Progress;
+use crate::config::Config;
+use crate::generation::Generation;
 
 /// Shows the review until the user quits.
 pub fn run(
     state: ReviewState,
     label: String,
-    style: DiffStyle,
+    config: &Config,
     keymap: keys::Keymap,
     walkthrough: Option<corex_core::walkthrough::Walkthrough>,
     viewed: viewed::Viewed,
-    mode: Option<highlight::Mode>,
+    generation: Option<Generation>,
 ) -> Result<()> {
+    let style = config.diff_style;
     // Ask before raw mode starts, so the terminal's answer isn't read as keys.
-    let mode = mode.unwrap_or_else(highlight::Mode::detect);
+    let mode = config.theme.mode().unwrap_or_else(highlight::Mode::detect);
     let mut terminal = ratatui::try_init()?;
     // ratatui's panic hook restores the screen but not mouse reporting.
     let hook = std::panic::take_hook();
@@ -47,23 +52,40 @@ pub fn run(
     let result = execute!(stdout(), EnableMouseCapture)
         .map_err(Into::into)
         .and_then(|()| {
-            event_loop(
-                &mut terminal,
-                App::new(state, label, style, keymap, mode, walkthrough, viewed),
-            )
+            let mut app = App::new(state, label, style, keymap, mode, walkthrough, viewed);
+            if let Some(generation) = &generation {
+                app.status = Some(app::Status::Generating {
+                    agent: generation.label.clone(),
+                    progress: Progress::Waiting,
+                    started: Instant::now(),
+                });
+            }
+            event_loop(&mut terminal, app, generation)
         });
     let _ = execute!(stdout(), DisableMouseCapture);
     ratatui::restore();
     result
 }
 
-fn event_loop(terminal: &mut DefaultTerminal, mut app: App) -> Result<()> {
+fn event_loop(
+    terminal: &mut DefaultTerminal,
+    mut app: App,
+    generation: Option<Generation>,
+) -> Result<()> {
     while !app.quit {
+        while let Some(update) = generation.as_ref().and_then(Generation::poll) {
+            app.update(update);
+        }
         // Synchronized output shows each frame at once instead of line by line.
         execute!(stdout(), BeginSynchronizedUpdate)?;
         let drawn = terminal.draw(|frame| view::draw(frame, &mut app));
         execute!(stdout(), EndSynchronizedUpdate)?;
         drawn?;
+        // While an agent works, wake up to show its progress and the time passing.
+        let generating = matches!(app.status, Some(app::Status::Generating { .. }));
+        if generating && !event::poll(Duration::from_millis(250))? {
+            continue;
+        }
         match event::read()? {
             Event::Key(key) if key.kind == KeyEventKind::Press => app.handle_key(key),
             Event::Mouse(mouse) => app.handle_mouse(mouse),

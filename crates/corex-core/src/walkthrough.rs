@@ -92,7 +92,8 @@ struct HunkIndex {
 }
 
 impl HunkIndex {
-    fn new(files: &[ChangedFile]) -> Self {
+    /// Indexes the hunks of `files`, which `aliases` may also name.
+    fn new(files: &[ChangedFile], aliases: &HashMap<String, String>) -> Self {
         let mut index = Self {
             hunks: Vec::new(),
             by_id: HashMap::new(),
@@ -109,6 +110,11 @@ impl HunkIndex {
                 }
             }
         }
+        for (alias, id) in aliases {
+            if let Some(&position) = index.by_id.get(id) {
+                index.by_id.insert(alias.clone(), position);
+            }
+        }
         index
     }
 
@@ -120,7 +126,7 @@ impl HunkIndex {
 /// Fails when the document names a hunk id outside the diff. Normalization would drop
 /// those stops silently, so this lists the unknown ids next to the diff's real ids.
 pub fn check_hunk_ids(input: &Value, files: &[ChangedFile]) -> Result<()> {
-    let index = HunkIndex::new(files);
+    let index = HunkIndex::new(files, &HashMap::new());
     let stops = items(input.get("chapters"))
         .iter()
         .flat_map(|chapter| items(chapter.get("stops")));
@@ -153,6 +159,16 @@ fn list_ids(ids: &[String]) -> String {
 /// Turns a version 4 document into a walkthrough over `files`, dropping what doesn't
 /// resolve and moving every hunk no stop covers into support, as Codiff does.
 pub fn normalize(input: &Value, files: &[ChangedFile]) -> Result<Walkthrough> {
+    normalize_with_aliases(input, files, &HashMap::new())
+}
+
+/// Like [`normalize`], for a generated document whose hunk ids may be the short aliases
+/// its prompt used. The result names hunks by their real ids.
+pub fn normalize_with_aliases(
+    input: &Value,
+    files: &[ChangedFile],
+    aliases: &HashMap<String, String>,
+) -> Result<Walkthrough> {
     if !input.is_object() {
         bail!("Narrative walkthrough is not an object.");
     }
@@ -162,7 +178,7 @@ pub fn normalize(input: &Value, files: &[ChangedFile]) -> Result<Walkthrough> {
         );
     }
 
-    let index = HunkIndex::new(files);
+    let index = HunkIndex::new(files, aliases);
     let mut covered: HashSet<String> = HashSet::new();
     let mut item_ids: HashSet<String> = HashSet::new();
     let chapters = normalize_chapters(input, &index, &mut covered, &mut item_ids);
@@ -382,10 +398,14 @@ fn normalize_group(item: &Value, fallback_id: String, index: &HunkIndex) -> Opti
         .iter()
         .map(|hunk_id| index.get(hunk_id))
         .collect::<Option<_>>()?;
+    let hunk_ids: Vec<String> = hunks.iter().map(|hunk| hunk.id.clone()).collect();
 
     let mut notes: Vec<HunkNote> = Vec::new();
     for note in items(item.get("notes")) {
-        let hunk_id = read_hunk_id(note.get("hunkId"));
+        let requested = read_hunk_id(note.get("hunkId"));
+        let hunk_id = index
+            .get(&requested)
+            .map_or(requested, |hunk| hunk.id.clone());
         let body = clean_text(note.get("body"), "");
         let noted = notes.iter().any(|existing| existing.hunk_id == hunk_id);
         if !body.is_empty() && hunk_ids.contains(&hunk_id) && !noted {

@@ -10,9 +10,10 @@ use ratatui::style::{Color, Style, Stylize};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Clear, Paragraph};
 
-use super::app::{App, Focus, View};
+use super::app::{App, Focus, Status, View};
 use super::keys::Action;
 use super::narrative::{self, Outline};
+use crate::agent::Progress;
 use unicode_width::UnicodeWidthChar;
 
 use super::highlight::Palette;
@@ -693,6 +694,30 @@ fn draw_hints(frame: &mut Frame, app: &App, area: Rect) {
             (&[Action::Quit], "quit"),
         ],
     };
+    // The agent's status comes first, and the hints take what room is left.
+    let width = usize::from(area.width);
+    let mut line = Line::default();
+    match &app.status {
+        Some(Status::Generating {
+            agent,
+            progress,
+            started,
+        }) => {
+            let doing = match progress {
+                Progress::Waiting => "starting",
+                Progress::Thinking => "thinking",
+                Progress::Writing => "writing",
+            };
+            let seconds = started.elapsed().as_secs();
+            let status = format!(" Writing a walkthrough with {agent}: {doing}, {seconds}s ");
+            line.push_span(Span::raw(fit(&status, width)).yellow());
+        }
+        Some(Status::Failed(error)) => {
+            let status = format!(" Walkthrough failed: {error} ");
+            line.push_span(Span::raw(fit(&status, width)).red());
+        }
+        None => {}
+    }
     // Each hint shows the first key of its actions, and drops out when one is unbound.
     let mut text = String::new();
     for (actions, name) in hints {
@@ -704,10 +729,9 @@ fn draw_hints(frame: &mut Frame, app: &App, area: Rect) {
             text.push_str(&format!(" {} {name} ", keys.join("/")));
         }
     }
-    frame.render_widget(
-        Paragraph::new(fit(&text, usize::from(area.width))).dim(),
-        area,
-    );
+    let room = width.saturating_sub(line.width());
+    line.push_span(Span::raw(fit(&text, room)).dim());
+    frame.render_widget(Paragraph::new(line), area);
 }
 
 fn draw_help(frame: &mut Frame, app: &mut App) {
