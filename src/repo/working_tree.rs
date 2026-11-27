@@ -186,12 +186,22 @@ fn list_untracked(root: &Path) -> Result<Vec<StatusItem>> {
         directory_args.extend([name.to_owned(), format!(":(glob)**/{name}/")]);
     }
 
+    // Git marks a collapsed directory with a trailing slash. The directory scan also returns
+    // files, such as a file named `build` or `build/out.js` beside a tracked `build/.gitkeep`,
+    // so they join the file list before the limit applies.
     let raw_files = git(root, &file_args)?;
-    let mut paths: Vec<&str> = raw_files
-        .split('\0')
-        .filter(|path| !path.is_empty())
-        .collect();
+    let raw_directory_scan = git(root, &directory_args)?;
+    let mut directories = Vec::new();
+    let mut paths: Vec<&str> = raw_files.split('\0').collect();
+    for path in raw_directory_scan.split('\0') {
+        match path.strip_suffix('/') {
+            Some(directory) => directories.push(directory),
+            None => paths.push(path),
+        }
+    }
+    paths.retain(|path| !path.is_empty());
     paths.sort_unstable();
+    paths.dedup();
 
     let untracked = |path: &str, directory: bool| StatusItem {
         path: path.to_owned(),
@@ -213,23 +223,12 @@ fn list_untracked(root: &Path) -> Result<Vec<StatusItem>> {
         placeholder.placeholder = Some(format!("{omitted} untracked files are not shown."));
         items.push(placeholder);
     }
-    // Git marks a collapsed directory with a trailing slash. Other results are files, such
-    // as a file named `build` or `build/out.js` beside a tracked `build/.gitkeep`.
-    for path in git(root, &directory_args)?
-        .split('\0')
-        .filter(|path| !path.is_empty())
-    {
-        match path.strip_suffix('/') {
-            Some(directory) => items.push(untracked(directory, true)),
-            None => items.push(untracked(path, false)),
-        }
-    }
-
-    let mut unique: HashMap<String, StatusItem> = HashMap::new();
-    for item in items {
-        unique.insert(item.path.clone(), item);
-    }
-    Ok(unique.into_values().collect())
+    items.extend(
+        directories
+            .into_iter()
+            .map(|directory| untracked(directory, true)),
+    );
+    Ok(items)
 }
 
 fn whitespace_args(options: Options) -> &'static [&'static str] {

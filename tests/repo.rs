@@ -411,3 +411,19 @@ fn file_replaced_by_symlink_matches_codiff_hunk_ids() {
         f:<sha>:h2 Patch +1 -0
     ");
 }
+
+#[test]
+fn untracked_limit_covers_files_from_partly_tracked_build_directories() {
+    let repo = Repo::new();
+    repo.write("build/.gitkeep", "");
+    repo.commit_all("base");
+    for index in 0..1001 {
+        repo.write(&format!("build/out-{index:04}.js"), "x\n");
+    }
+
+    let state = read_state(repo.path(), None, Options::default()).unwrap();
+    let paths: Vec<&str> = state.files.iter().map(|file| file.path.as_str()).collect();
+    assert_eq!(paths.len(), 1001);
+    assert!(paths.contains(&"Untracked files not shown (1 more)"));
+    assert!(!paths.contains(&"build/out-1000.js"));
+}
