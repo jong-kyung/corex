@@ -33,7 +33,11 @@ pub enum Row {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CodeLine {
     pub line: DiffLine,
+    /// Colors on the new side, or on the old side for a deleted line.
     pub colors: LineColors,
+    /// Colors of a context line on the old side when they differ, such as a line the
+    /// change moved out of a block comment.
+    pub old_colors: Option<LineColors>,
     /// Byte ranges of `line.text` that differ from the paired line.
     pub changed: Vec<Range<usize>>,
 }
@@ -90,17 +94,18 @@ fn code_lines(path: &str, lines: Vec<DiffLine>, highlighter: &Highlighter) -> Ve
     let mut code: Vec<CodeLine> = lines
         .into_iter()
         .map(|line| {
-            let colors = match line.kind {
-                LineKind::Deleted => old_colors.next(),
-                LineKind::Added => new_colors.next(),
+            let (colors, old) = match line.kind {
+                LineKind::Deleted => (old_colors.next(), None),
+                LineKind::Added => (new_colors.next(), None),
                 LineKind::Context => {
-                    old_colors.next();
-                    new_colors.next()
+                    let (old, new) = (old_colors.next(), new_colors.next());
+                    (new.clone(), old.filter(|old| Some(old) != new.as_ref()))
                 }
             };
             CodeLine {
                 line,
                 colors: colors.unwrap_or_default(),
+                old_colors: old,
                 changed: Vec::new(),
             }
         })

@@ -9,13 +9,21 @@ pub fn sanitize(text: &str) -> String {
     let text = text.strip_suffix('\r').unwrap_or(text);
     let mut out = String::with_capacity(text.len());
     for character in text.chars() {
-        match character {
-            '\t' => out.push_str("    "),
-            character if character.is_control() => out.push('·'),
-            character => out.push(character),
-        }
+        let (shown, count) = shown(character);
+        out.extend(&shown[..count]);
     }
     out
+}
+
+/// What one character of file content looks like on screen: a tab becomes four
+/// spaces and any other control character, including a carriage return inside a
+/// line, becomes `·`.
+pub fn shown(character: char) -> ([char; 4], usize) {
+    match character {
+        '\t' => ([' '; 4], 4),
+        character if character.is_control() => (['·'; 4], 1),
+        character => ([character; 4], 1),
+    }
 }
 
 /// The number of terminal cells `text` takes.

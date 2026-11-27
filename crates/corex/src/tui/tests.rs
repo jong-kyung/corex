@@ -442,3 +442,19 @@ fn changed_lines_get_syntax_colors_and_marked_words() {
         (palette.deleted_word, palette.deleted_line)
     );
 }
+
+#[test]
+fn context_lines_keep_each_sides_syntax_colors() {
+    // Deleting the comment markers turns the unchanged line from comment into code.
+    let patch = "@@ -1,3 +1 @@\n-/*\n let a = 1;\n-*/\n";
+    let files = vec![file(
+        "a.rs",
+        FileStatus::Modified,
+        vec![section("a.rs:unstaged", SectionKind::Unstaged, patch)],
+    )];
+    let code = super::rows::highlight(&files, &super::highlight::Highlighter::new(Mode::Dark));
+    let context = &code[0][0][0].lines[1];
+    let old = context.old_colors.as_ref().expect("the old side differs");
+    assert_eq!(old.len(), 1, "the old side is one comment color");
+    assert!(context.colors.len() > 1, "the new side colors the code");
+}

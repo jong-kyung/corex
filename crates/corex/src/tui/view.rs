@@ -15,7 +15,7 @@ use unicode_width::UnicodeWidthChar;
 
 use super::highlight::Palette;
 use super::rows::{CodeLine, DiffStyle, Row};
-use super::text::{fit, sanitize};
+use super::text::{fit, shown};
 use super::tree::Entry;
 
 const SIDEBAR_WIDTH: u16 = 34;
@@ -213,9 +213,11 @@ fn number(value: Option<u32>, width: usize) -> String {
 
 /// The sign and code of a line in exactly `width` cells. Syntax colors sit on the
 /// line's background, changed words on a stronger one, and the code is shifted left
-/// by `scroll_x` cells. File content is sanitized as in [`sanitize`].
+/// by `scroll_x` cells. `old_side` picks a context line's old-side colors. The work
+/// stops at the right edge, so a very long line costs only what fits on screen.
 fn code_spans(
     code: &CodeLine,
+    old_side: bool,
     palette: &Palette,
     width: usize,
     scroll_x: usize,
@@ -235,48 +237,72 @@ fn code_spans(
         ),
         LineKind::Context => (' ', None, None, None),
     };
+    let colors = match (&code.old_colors, old_side) {
+        (Some(old), true) => old,
+        _ => &code.colors,
+    };
     let base = line.map_or(Style::new(), |color| Style::new().bg(color));
-    let mut cells: Vec<(char, Style)> =
-        vec![(sign, sign_color.map_or(base, |color| base.fg(color)))];
-    let mut skipped = 0;
-    let text = code.line.text.strip_suffix('\r').unwrap_or(&code.line.text);
-    for (at, character) in text.char_indices() {
-        let mut style = base;
-        if let Some((_, color)) = code.colors.iter().find(|(range, _)| range.contains(&at)) {
-            style = style.fg(*color);
-        }
-        if let Some(color) = word
-            && code.changed.iter().any(|range| range.contains(&at))
-        {
-            style = style.bg(color);
-        }
-        for shown in sanitize(character.encode_utf8(&mut [0; 4])).chars() {
-            let cells_wide = shown.width().unwrap_or(0);
-            if skipped < scroll_x {
-                skipped += cells_wide;
-                // A wide character cut in half leaves a space for its visible half.
-                if skipped > scroll_x {
-                    cells.push((' ', style));
-                }
-                continue;
-            }
-            cells.push((shown, style));
-        }
-    }
-
     let mut spans: Vec<Span<'static>> = Vec::new();
-    let mut used = 0;
     let mut push = |character: char, style: Style| match spans.last_mut() {
         Some(span) if span.style == style => span.content.to_mut().push(character),
         _ => spans.push(Span::styled(character.to_string(), style)),
     };
-    for (character, style) in cells {
-        let cells_wide = character.width().unwrap_or(0);
-        if used + cells_wide > width {
-            break;
+    let mut used = 0;
+    if width > 0 {
+        push(sign, sign_color.map_or(base, |color| base.fg(color)));
+        used = 1;
+    }
+
+    // Both range lists are sorted, so each advances once across the line.
+    let (mut color_at, mut changed_at) = (0, 0);
+    let mut skipped = 0;
+    let text = code.line.text.strip_suffix('\r').unwrap_or(&code.line.text);
+    'line: for (at, character) in text.char_indices() {
+        while colors
+            .get(color_at)
+            .is_some_and(|(range, _)| range.end <= at)
+        {
+            color_at += 1;
         }
-        push(character, style);
-        used += cells_wide;
+        while code
+            .changed
+            .get(changed_at)
+            .is_some_and(|range| range.end <= at)
+        {
+            changed_at += 1;
+        }
+        let mut style = base;
+        if let Some((range, color)) = colors.get(color_at)
+            && range.contains(&at)
+        {
+            style = style.fg(*color);
+        }
+        if let Some(color) = word
+            && code
+                .changed
+                .get(changed_at)
+                .is_some_and(|range| range.contains(&at))
+        {
+            style = style.bg(color);
+        }
+        let (shown, count) = shown(character);
+        for shown in &shown[..count] {
+            let cells_wide = shown.width().unwrap_or(0);
+            if skipped < scroll_x {
+                skipped += cells_wide;
+                // A wide character cut in half leaves a space for its visible half.
+                if skipped > scroll_x && used < width {
+                    push(' ', style);
+                    used += 1;
+                }
+                continue;
+            }
+            if used + cells_wide > width {
+                break 'line;
+            }
+            push(*shown, style);
+            used += cells_wide;
+        }
     }
     for _ in used..width {
         push(' ', base);
@@ -298,7 +324,7 @@ fn unified_line(
     );
     let room = width.saturating_sub(gutter.len());
     let mut spans = vec![Span::raw(gutter).dim()];
-    spans.extend(code_spans(code, palette, room, scroll_x));
+    spans.extend(code_spans(code, false, palette, room, scroll_x));
     Line::from(spans)
 }
 
@@ -323,7 +349,7 @@ fn split_side(
     );
     let room = width.saturating_sub(gutter.len());
     let mut spans = vec![Span::raw(gutter).dim()];
-    spans.extend(code_spans(code, palette, room, scroll_x));
+    spans.extend(code_spans(code, old, palette, room, scroll_x));
     spans
 }
 
@@ -436,4 +462,76 @@ fn draw_help(frame: &mut Frame, app: &mut App) {
         .block(Block::bordered().title(title))
         .scroll((app.help_scroll as u16, 0));
     frame.render_widget(help, popup);
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Instant;
+
+    use corex_core::hunks::DiffLine;
+    use ratatui::style::Color;
+
+    use super::*;
+    use crate::tui::highlight::Mode;
+
+    fn code_line(kind: LineKind, text: &str) -> CodeLine {
+        CodeLine {
+            line: DiffLine {
+                kind,
+                old: Some(1),
+                new: Some(1),
+                text: text.to_owned(),
+            },
+            colors: Vec::new(),
+            old_colors: None,
+            changed: Vec::new(),
+        }
+    }
+
+    fn text(spans: &[Span]) -> String {
+        spans.iter().map(|span| span.content.as_ref()).collect()
+    }
+
+    #[test]
+    fn long_lines_cost_only_what_fits() {
+        // A minified line: one color range per two characters.
+        let mut line = code_line(LineKind::Added, &"a;".repeat(10_000));
+        line.colors = (0..10_000)
+            .map(|token| (token * 2..token * 2 + 2, Color::Red))
+            .collect();
+        let palette = Palette::new(Mode::Dark);
+        let started = Instant::now();
+        for _ in 0..20 {
+            assert_eq!(
+                text(&code_spans(&line, false, &palette, 80, 0))
+                    .chars()
+                    .count(),
+                80
+            );
+            assert_eq!(
+                text(&code_spans(&line, false, &palette, 80, 19_950))
+                    .chars()
+                    .count(),
+                80
+            );
+        }
+        assert!(
+            started.elapsed().as_secs_f64() < 1.0,
+            "took {:?}",
+            started.elapsed()
+        );
+    }
+
+    #[test]
+    fn carriage_returns_inside_a_line_stay_visible() {
+        let palette = Palette::new(Mode::Dark);
+        let spans = code_spans(
+            &code_line(LineKind::Context, "a\rb\r"),
+            false,
+            &palette,
+            6,
+            0,
+        );
+        assert_eq!(text(&spans), " a·b  ");
+    }
 }
