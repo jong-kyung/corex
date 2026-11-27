@@ -104,6 +104,12 @@ fn draw_top_bar(frame: &mut Frame, app: &App, area: Rect) {
     frame.render_widget(Paragraph::new(line).reversed(), area);
 }
 
+/// `text` cut to at most `cells` terminal cells, without the padding [`fit`] adds, so
+/// what follows it on the line still shows.
+fn clip(text: &str, cells: usize) -> String {
+    fit(text, cells.min(width(text)))
+}
+
 /// `text` cut to its last `cells` terminal cells, starting with `…` when it was cut.
 fn keep_end(text: &str, cells: usize) -> String {
     if width(text) <= cells {
@@ -711,10 +717,10 @@ fn draw_hints(frame: &mut Frame, app: &App, area: Rect) {
             };
             let seconds = started.elapsed().as_secs();
             let status = format!(" Writing a walkthrough with {agent}: {doing}, {seconds}s ");
-            line.push_span(Span::raw(fit(&status, width)).yellow());
+            line.push_span(Span::raw(clip(&status, width)).yellow());
         }
         Some(Status::Failed(error)) => {
-            line.push_span(Span::raw(fit(&format!(" {error} "), width)).red());
+            line.push_span(Span::raw(clip(&format!(" {error} "), width)).red());
         }
         None => {}
     }
@@ -725,7 +731,7 @@ fn draw_hints(frame: &mut Frame, app: &App, area: Rect) {
             None => " Local changes detected ".to_owned(),
         };
         let room = width.saturating_sub(line.width());
-        line.push_span(Span::raw(fit(&notice, room)).yellow());
+        line.push_span(Span::raw(clip(&notice, room)).yellow());
     }
     // Each hint shows the first key of its actions, and drops out when one is unbound.
     let mut text = String::new();

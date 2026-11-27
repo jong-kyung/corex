@@ -774,3 +774,19 @@ fn reloading_keeps_the_style_focus_and_selected_file() {
     assert_eq!(app.focus, super::app::Focus::Files);
     assert!(!app.refresh && !app.changed);
 }
+
+#[test]
+fn the_agent_status_leaves_room_for_the_hints() {
+    let mut app = app(DiffStyle::Unified);
+    app.status = Some(super::app::Status::Generating {
+        agent: "claude".into(),
+        progress: crate::agent::Progress::Thinking,
+        started: std::time::Instant::now(),
+    });
+    let screen = render(&mut app, 140, 20);
+    let bottom = screen.lines().last().unwrap();
+    assert!(
+        bottom.contains("Writing a walkthrough with claude: thinking") && bottom.contains("q quit"),
+        "{bottom}"
+    );
+}
