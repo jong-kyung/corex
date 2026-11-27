@@ -112,13 +112,23 @@ fn changed_file(
     // A chunk without hunks, for a binary or a mode change, names its file only in its
     // header. Codiff misses it and shows a binary file, but either way the section has
     // one synthetic hunk, so finding it changes no hunk id.
-    let header = format!(
-        "diff --git a/{} b/{path}",
-        old_path.as_deref().unwrap_or(&path)
-    );
+    let old = format!("a/{}", old_path.as_deref().unwrap_or(&path));
+    let new = format!("b/{path}");
+    // Git quotes a path with unusual characters, and non-ASCII ones unless told not to.
+    let headers = [true, false].map(|non_ascii| {
+        format!(
+            "diff --git {} {}",
+            quote_path(&old, non_ascii),
+            quote_path(&new, non_ascii)
+        )
+    });
     let unnamed = || {
         patches.iter().rev().find(|(chunk_path, chunk)| {
-            chunk_path.is_none() && chunk.lines().next() == Some(header.as_str())
+            chunk_path.is_none()
+                && chunk
+                    .lines()
+                    .next()
+                    .is_some_and(|line| headers.iter().any(|header| header == line))
         })
     };
     let patch = named
@@ -177,6 +187,43 @@ fn split_diff(diff: &str) -> Vec<(Option<String>, String)> {
         chunks.push((path, format!("{chunk}\n")));
     }
     chunks
+}
+
+/// `path` as Git writes it in a diff header: in double quotes with C escapes when it
+/// holds a quote, a backslash, a control character, or, when `non_ascii` is set, as
+/// Git's core.quotePath has it by default, any byte outside ASCII.
+fn quote_path(path: &str, non_ascii: bool) -> String {
+    let needs_quotes = |byte: u8| {
+        byte == b'"' || byte == b'\\' || byte < 0x20 || byte == 0x7f || (non_ascii && byte >= 0x80)
+    };
+    if !path.bytes().any(needs_quotes) {
+        return path.to_owned();
+    }
+    let mut quoted = String::from("\"");
+    for character in path.chars() {
+        let mut buffer = [0; 4];
+        let bytes = character.encode_utf8(&mut buffer).as_bytes();
+        if !bytes.iter().copied().any(needs_quotes) {
+            quoted.push(character);
+            continue;
+        }
+        for &byte in bytes {
+            match byte {
+                b'"' => quoted.push_str("\\\""),
+                b'\\' => quoted.push_str("\\\\"),
+                0x07 => quoted.push_str("\\a"),
+                0x08 => quoted.push_str("\\b"),
+                b'\t' => quoted.push_str("\\t"),
+                b'\n' => quoted.push_str("\\n"),
+                0x0b => quoted.push_str("\\v"),
+                0x0c => quoted.push_str("\\f"),
+                b'\r' => quoted.push_str("\\r"),
+                _ => quoted.push_str(&format!("\\{byte:03o}")),
+            }
+        }
+    }
+    quoted.push('"');
+    quoted
 }
 
 /// Builds a patch from the files list's hunks when the whole diff lacks the file.
@@ -371,6 +418,37 @@ mod tests {
             ["run.sh:pull-request:7:h1"],
             "one synthetic hunk, as Codiff has"
         );
+    }
+
+    #[test]
+    fn headers_with_quoted_paths_still_match() {
+        let reference = PullRequestRef {
+            owner: "o".into(),
+            repo: "r".into(),
+            number: 7,
+        };
+        for (name, header) in [
+            (
+                "quote\"run.sh",
+                r#"diff --git "a/quote\"run.sh" "b/quote\"run.sh""#,
+            ),
+            (
+                "한글.sh",
+                r#"diff --git "a/\355\225\234\352\270\200.sh" "b/\355\225\234\352\270\200.sh""#,
+            ),
+            ("한글.sh", "diff --git a/한글.sh b/한글.sh"),
+            (
+                "tab\there.sh",
+                r#"diff --git "a/tab\there.sh" "b/tab\there.sh""#,
+            ),
+        ] {
+            let diff = format!("{header}\nold mode 100644\nnew mode 100755\n");
+            let file = serde_json::json!({ "filename": name, "status": "modified" });
+            let section = &changed_file(&reference, &file, &split_diff(&diff))
+                .unwrap()
+                .sections[0];
+            assert!(!section.binary, "{header}");
+        }
     }
 
     #[test]
