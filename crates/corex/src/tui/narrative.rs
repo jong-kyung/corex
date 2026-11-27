@@ -71,13 +71,14 @@ pub fn build(
         wrap_width,
         ..Rows::default()
     };
+    let prose_width = usize::from(wrap_width).saturating_sub(4).max(20);
     let mut builder = Builder {
         code,
         places: &places,
         style,
         largest: 0,
+        note_width: prose_width,
     };
-    let prose_width = usize::from(wrap_width).saturating_sub(4).max(20);
 
     for (index, (_, stop)) in stops(walkthrough).into_iter().enumerate() {
         out.item_starts.push(out.rows.len());
@@ -108,9 +109,17 @@ struct Builder<'a> {
     style: DiffStyle,
     /// The largest line number shown, for the gutter.
     largest: u32,
+    /// The width notes wrap to.
+    note_width: usize,
 }
 
 impl Builder<'_> {
+    /// Adds a note as wrapped rows, so a long one isn't cut off at the pane edge.
+    fn push_note(&self, out: &mut Rows, note: &str) {
+        out.rows
+            .extend(wrap(note, self.note_width).into_iter().map(Row::Note));
+    }
+
     /// Adds a card for each run of the group's hunks that share a file section, in the
     /// group's order. `note` goes under the first card.
     fn push_group(&mut self, out: &mut Rows, group: &HunkGroup, note: Option<String>) {
@@ -139,14 +148,17 @@ impl Builder<'_> {
                 section,
                 count,
             });
-            out.rows.extend(note.take().map(Row::Note));
+            if let Some(note) = note.take() {
+                self.push_note(out, &note);
+            }
 
             // The old line and ordinal where the last shown hunk ended.
             let mut shown = (1, 0);
             for (id, place) in run {
                 let hunk_note = group.notes.iter().find(|note| note.hunk_id == id);
-                out.rows
-                    .extend(hunk_note.map(|note| Row::Note(note.body.clone())));
+                if let Some(note) = hunk_note {
+                    self.push_note(out, &note.body);
+                }
                 let hunk = self
                     .code
                     .get(file)
@@ -157,7 +169,7 @@ impl Builder<'_> {
                         .summary
                         .clone()
                         .unwrap_or_else(|| "No textual changes.".to_owned());
-                    out.rows.push(Row::Note(summary));
+                    self.push_note(out, &summary);
                     continue;
                 };
                 let gap = hunk.range.old_start().saturating_sub(shown.0);

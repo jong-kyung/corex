@@ -84,6 +84,22 @@ pub struct App {
     pub reveal_selection: bool,
 }
 
+/// Moves a scroll position from `old` rows to `new` ones, keeping its offset within the
+/// selected item and staying inside that item.
+fn rebase(old: &Rows, new: &Rows, scroll: usize, selected: usize) -> usize {
+    let offset = old
+        .item_starts
+        .get(selected)
+        .map_or(0, |&start| scroll.saturating_sub(start));
+    let start = new.item_starts.get(selected).copied().unwrap_or(0);
+    let end = new
+        .item_starts
+        .get(selected + 1)
+        .copied()
+        .unwrap_or(new.rows.len());
+    (start + offset).min(end.saturating_sub(1).max(start))
+}
+
 impl App {
     pub fn new(
         state: ReviewState,
@@ -304,47 +320,37 @@ impl App {
         if self.view != View::Walkthrough || self.rows.wrap_width == width {
             return;
         }
-        let offset = self
-            .rows
-            .item_starts
-            .get(self.selected)
-            .map_or(0, |&start| self.scroll.saturating_sub(start));
         let Some(rows) = self.build_walkthrough_rows(width) else {
             return;
         };
+        self.scroll = rebase(&self.rows, &rows, self.scroll, self.selected);
         self.rows = rows;
-        let start = self
-            .rows
-            .item_starts
-            .get(self.selected)
-            .copied()
-            .unwrap_or(0);
-        let selected = self.selected;
-        self.scroll_to(start + offset);
-        self.selected = selected;
     }
 
     pub fn set_style(&mut self, style: DiffStyle) {
         self.style = style;
         let tree = rows::build(&self.state.files, &self.code, style);
-        match self.view {
-            View::Tree => self.rows = tree,
-            View::Walkthrough => {
-                let width = self.rows.wrap_width;
-                self.rows = self.build_walkthrough_rows(width).unwrap_or_default();
-                if let Some(stash) = &mut self.stash {
-                    stash.rows = tree;
-                }
+        let (active, stashed) = match self.view {
+            View::Tree => {
+                let width = self.stash.as_ref().map(|stash| stash.rows.wrap_width);
+                (
+                    tree,
+                    width.and_then(|width| self.build_walkthrough_rows(width)),
+                )
             }
+            View::Walkthrough => (
+                self.build_walkthrough_rows(self.rows.wrap_width)
+                    .unwrap_or_default(),
+                Some(tree),
+            ),
+        };
+        // The hidden view keeps its place within its selected item, as the shown one does.
+        if let (Some(stash), Some(rows)) = (&mut self.stash, stashed) {
+            stash.scroll = rebase(&stash.rows, &rows, stash.scroll, stash.selected);
+            stash.rows = rows;
         }
-        if let (View::Tree, Some(stash)) = (self.view, &mut self.stash) {
-            let width = stash.rows.wrap_width;
-            if let Some(walkthrough) = &self.walkthrough {
-                stash.rows =
-                    narrative::build(&self.state.files, &self.code, walkthrough, style, width);
-            }
-        }
-        self.select_file(self.selected);
+        self.scroll = rebase(&self.rows, &active, self.scroll, self.selected);
+        self.rows = active;
     }
 
     /// Switches between the walkthrough and the file tree, each keeping its place.

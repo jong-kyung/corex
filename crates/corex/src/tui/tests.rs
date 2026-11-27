@@ -564,3 +564,50 @@ fn clicking_a_stop_in_the_outline_selects_it() {
     });
     assert_eq!((app.selected, app.focus), (2, Focus::Files));
 }
+
+#[test]
+fn long_walkthrough_notes_wrap_instead_of_being_cut() {
+    let state = review();
+    let note = "This note explains the greeting in enough words that it cannot fit on one line of a narrow pane, so it ends with FINALWORD.";
+    let input = serde_json::json!({ "chapters": [{ "id": "c", "stops": [{
+        "hunkIds": ["src/main.rs:unstaged:h1"], "prose": "p",
+        "notes": [{ "hunkId": "src/main.rs:unstaged:h1", "body": note }]
+    }] }] });
+    let walkthrough = corex_core::walkthrough::normalize(&input, &state.files).unwrap();
+    let mut app = App::new(
+        state,
+        "Local changes".into(),
+        DiffStyle::Unified,
+        Keymap::default(),
+        Mode::Dark,
+        Some(walkthrough),
+    );
+    let screen = render(&mut app, 80, 30);
+    assert!(
+        screen.contains("FINALWORD."),
+        "the end of the note shows:\n{screen}"
+    );
+}
+
+#[test]
+fn switching_style_in_one_view_keeps_the_other_views_place() {
+    let mut app = walkthrough_app();
+    render(&mut app, 110, 12);
+    press(&mut app, KeyCode::Char('s'));
+    press(&mut app, KeyCode::Char('n'));
+    press(&mut app, KeyCode::Char('j'));
+    assert_eq!(app.selected, 1);
+
+    press(&mut app, KeyCode::Char('w'));
+    press(&mut app, KeyCode::Char('s'));
+    press(&mut app, KeyCode::Char('w'));
+    render(&mut app, 110, 12);
+    let (start, end) = (app.rows.item_starts[1], app.rows.item_starts[2]);
+    assert_eq!(app.selected, 1);
+    assert!(
+        (start..end).contains(&app.scroll),
+        "row {} is inside the second stop, rows {start}..{end}",
+        app.scroll
+    );
+    assert_eq!(app.scroll, start + 1, "the offset into the stop survives");
+}
