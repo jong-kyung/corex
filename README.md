@@ -6,9 +6,19 @@ It reads and writes Codiff's version 4 walkthrough format, so a walkthrough auth
 
 The project is in early development.
 
+## Settings
+
+corex reads settings from `config.toml` in `$XDG_CONFIG_HOME/corex`, or in `~/.config/corex` when `XDG_CONFIG_HOME` is unset. Every setting is optional, and these are the defaults:
+
+```toml
+diff_style = "split"     # or "unified"
+show_whitespace = false  # true shows whitespace-only changes, which also changes walkthrough hunk ids
+theme = "auto"           # or "dark" or "light", where auto follows the terminal's background
+```
+
 ## Keys
 
-corex reads key bindings from `config.toml` in `$XDG_CONFIG_HOME/corex`, or in `~/.config/corex` when `XDG_CONFIG_HOME` is unset. The format follows [herdr](https://github.com/herdrdev/herdr): each action takes one key or a list of keys, and listing an action replaces all of its default keys. An empty string or list unbinds the action.
+Key bindings go in the `[keys]` table of the same file. The format follows [herdr](https://github.com/herdrdev/herdr): each action takes one key or a list of keys, and listing an action replaces all of its default keys. An empty string or list unbinds the action.
 
 ```toml
 [keys]

@@ -7,13 +7,42 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result};
 use serde::Deserialize;
 
+use crate::tui::DiffStyle;
+use crate::tui::highlight::Mode;
 use crate::tui::keys::Binding;
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
+    /// The diff style corex starts with.
+    pub diff_style: DiffStyle,
+    /// Whether diffs show whitespace-only changes. Off, as in Codiff, because it changes
+    /// the hunk ids a walkthrough refers to.
+    pub show_whitespace: bool,
+    pub theme: Theme,
     /// Action names mapped to keys, in herdr's format.
     pub keys: HashMap<String, Binding>,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Theme {
+    /// Follow the terminal's background.
+    #[default]
+    Auto,
+    Dark,
+    Light,
+}
+
+impl Theme {
+    /// The color mode to draw with, or `None` to ask the terminal.
+    pub fn mode(self) -> Option<Mode> {
+        match self {
+            Theme::Auto => None,
+            Theme::Dark => Some(Mode::Dark),
+            Theme::Light => Some(Mode::Light),
+        }
+    }
 }
 
 /// Where the config file lives. An `XDG_CONFIG_HOME` that is empty or relative is
@@ -99,5 +128,22 @@ mod tests {
                 .contains("unknown field")
         );
         assert!(parse("").unwrap().keys.is_empty());
+    }
+
+    #[test]
+    fn reads_display_settings() {
+        let config =
+            parse("diff_style = \"unified\"\nshow_whitespace = true\ntheme = \"light\"\n").unwrap();
+        assert_eq!(config.diff_style, DiffStyle::Unified);
+        assert!(config.show_whitespace);
+        assert_eq!(config.theme.mode(), Some(Mode::Light));
+
+        let defaults = parse("").unwrap();
+        assert_eq!(defaults.diff_style, DiffStyle::Split);
+        assert!(!defaults.show_whitespace);
+        assert_eq!(defaults.theme.mode(), None);
+
+        let error = format!("{:#}", parse("theme = \"blue\"\n").unwrap_err());
+        assert!(error.contains("unknown variant `blue`"), "{error}");
     }
 }

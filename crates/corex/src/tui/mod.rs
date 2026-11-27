@@ -33,9 +33,10 @@ pub fn run(
     keymap: keys::Keymap,
     walkthrough: Option<corex_core::walkthrough::Walkthrough>,
     viewed: viewed::Viewed,
+    mode: Option<highlight::Mode>,
 ) -> Result<()> {
     // Ask before raw mode starts, so the terminal's answer isn't read as keys.
-    let mode = highlight::Mode::detect();
+    let mode = mode.unwrap_or_else(highlight::Mode::detect);
     let mut terminal = ratatui::try_init()?;
     // ratatui's panic hook restores the screen but not mouse reporting.
     let hook = std::panic::take_hook();

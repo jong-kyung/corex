@@ -352,3 +352,16 @@ fn viewed_marks_survive_a_restart() {
     assert!(session.wait_exit().success());
     assert!(state_home.path().join("corex/viewed.json").exists());
 }
+
+#[test]
+fn the_config_sets_the_starting_diff_style() {
+    let repo = review();
+    let mut session = Session::start(
+        &repo,
+        &[],
+        Some("diff_style = \"unified\"\ntheme = \"light\"\n"),
+    );
+    session.wait_for("unified");
+    session.send(b"q");
+    assert!(session.wait_exit().success());
+}
