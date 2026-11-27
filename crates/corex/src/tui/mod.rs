@@ -2,6 +2,7 @@
 
 mod app;
 mod rows;
+mod text;
 mod tree;
 mod view;
 

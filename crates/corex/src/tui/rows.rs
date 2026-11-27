@@ -3,6 +3,8 @@
 use corex_core::hunks::{DiffLine, LineKind, extract_patch_hunks};
 use corex_core::repo::{ChangedFile, FileStatus, LoadState, SectionKind};
 
+use super::text::{sanitize, width};
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DiffStyle {
     Split,
@@ -33,6 +35,8 @@ pub struct Rows {
     pub hunk_starts: Vec<usize>,
     /// The widest line number, for the gutter.
     pub number_width: usize,
+    /// The widest code line in terminal cells, which bounds sideways scrolling.
+    pub longest_line: usize,
 }
 
 pub fn build(files: &[ChangedFile], style: DiffStyle) -> Rows {
@@ -60,6 +64,10 @@ pub fn build(files: &[ChangedFile], style: DiffStyle) -> Rows {
                 next_old = hunk.range.old_end();
                 out.hunk_starts.push(out.rows.len());
                 let lines = hunk.lines();
+                out.longest_line = lines
+                    .iter()
+                    .map(|line| width(&sanitize(&line.text)))
+                    .fold(out.longest_line, usize::max);
                 largest = lines
                     .iter()
                     .flat_map(|line| [line.old, line.new])

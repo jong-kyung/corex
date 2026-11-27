@@ -8,10 +8,10 @@ use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Style, Stylize};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Clear, Paragraph};
-use unicode_width::UnicodeWidthChar;
 
 use super::app::{App, Focus};
 use super::rows::{DiffStyle, Row};
+use super::text::{fit, sanitize, skip_cells};
 use super::tree::Entry;
 
 const SIDEBAR_WIDTH: u16 = 34;
@@ -34,6 +34,8 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     draw_top_bar(frame, app, top);
     draw_sidebar(frame, app, sidebar);
     app.diff_area = diff;
+    // A resize or a style switch can shrink how far the code may scroll.
+    app.scroll_x = app.scroll_x.min(app.max_scroll_x());
     app.scroll = app.scroll.min(
         app.rows
             .rows
@@ -54,13 +56,17 @@ fn draw_top_bar(frame: &mut Frame, app: &App, area: Rect) {
         Some(rest) if !home.is_empty() => format!("~{rest}"),
         _ => root.into_owned(),
     };
-    let style = match app.style {
+    let mut style = match app.style {
         DiffStyle::Split => "split",
         DiffStyle::Unified => "unified",
-    };
+    }
+    .to_owned();
+    if app.scroll_x > 0 {
+        style.push_str(&format!(" →{}", app.scroll_x));
+    }
     let left = format!(" {root}  ·  {}", app.label);
     let line = Line::from(vec![
-        Span::raw(fit(&left, area.width.saturating_sub(10) as usize)),
+        Span::raw(fit(&left, area.width.saturating_sub(16) as usize)),
         Span::raw(style).dim(),
     ]);
     frame.render_widget(Paragraph::new(line).reversed(), area);
@@ -157,16 +163,17 @@ fn draw_diff(frame: &mut Frame, app: &App, area: Rect) {
                 let unit = if *count == 1 { "line" } else { "lines" };
                 Line::from(fit(&format!("  ⋯ {count} unmodified {unit}"), width)).dim()
             }
-            Row::Line(line) => unified_line(line, number_width, width),
+            Row::Line(line) => unified_line(line, number_width, width, app.scroll_x),
             Row::Pair(left, right) => {
                 let half = width.saturating_sub(1) / 2;
-                let mut spans = split_side(left.as_ref(), number_width, half, true);
+                let mut spans = split_side(left.as_ref(), number_width, half, true, app.scroll_x);
                 spans.push(Span::raw("│").dim());
                 spans.extend(split_side(
                     right.as_ref(),
                     number_width,
                     width - half - 1,
                     false,
+                    app.scroll_x,
                 ));
                 Line::from(spans)
             }
@@ -202,7 +209,17 @@ fn number(value: Option<u32>, width: usize) -> String {
     value.map_or_else(|| " ".repeat(width), |value| format!("{value:>width$}"))
 }
 
-fn unified_line(line: &DiffLine, number_width: usize, width: usize) -> Line<'static> {
+/// The sign and code of a line, with the code shifted left by `scroll_x` cells.
+fn code(line: &DiffLine, sign: char, scroll_x: usize) -> String {
+    format!("{sign}{}", skip_cells(&sanitize(&line.text), scroll_x))
+}
+
+fn unified_line(
+    line: &DiffLine,
+    number_width: usize,
+    width: usize,
+    scroll_x: usize,
+) -> Line<'static> {
     let (sign, style) = sign_and_style(line.kind);
     let gutter = format!(
         "{} {} ",
@@ -212,7 +229,7 @@ fn unified_line(line: &DiffLine, number_width: usize, width: usize) -> Line<'sta
     let room = width.saturating_sub(gutter.len());
     Line::from(vec![
         Span::raw(gutter).dim(),
-        Span::styled(fit(&format!("{sign}{}", sanitize(&line.text)), room), style),
+        Span::styled(fit(&code(line, sign, scroll_x), room), style),
     ])
 }
 
@@ -222,6 +239,7 @@ fn split_side(
     number_width: usize,
     width: usize,
     old: bool,
+    scroll_x: usize,
 ) -> Vec<Span<'static>> {
     let Some(line) = line else {
         return vec![Span::raw(" ".repeat(width))];
@@ -234,7 +252,7 @@ fn split_side(
     let room = width.saturating_sub(gutter.len());
     vec![
         Span::raw(gutter).dim(),
-        Span::styled(fit(&format!("{sign}{}", sanitize(&line.text)), room), style),
+        Span::styled(fit(&code(line, sign, scroll_x), room), style),
     ]
 }
 
@@ -259,7 +277,9 @@ fn status_letter(status: FileStatus) -> Span<'static> {
 
 fn draw_hints(frame: &mut Frame, app: &App, area: Rect) {
     let hints = match app.focus {
-        Focus::Diff => " j/k scroll  n/p file  ]/[ hunk  s split  Tab files  ? help  q quit",
+        Focus::Diff => {
+            " j/k scroll  h/l pan  n/p file  ]/[ hunk  s split  Tab files  ? help  q quit"
+        }
         Focus::Files => " j/k select  Enter diff  s split  Tab diff  ? help  q quit",
     };
     frame.render_widget(
@@ -274,6 +294,7 @@ const HELP: &[(&str, &str)] = &[
     ("g / G", "jump to the top or bottom"),
     ("n / p", "next or previous file"),
     ("] / [", "next or previous hunk"),
+    ("h / l", "scroll the code sideways"),
     ("s", "switch split and unified"),
     ("Tab", "move between files and diff"),
     ("Enter", "show the selected file"),
@@ -309,35 +330,4 @@ fn draw_help(frame: &mut Frame) {
         Paragraph::new(lines).block(Block::bordered().title(" Keys ")),
         popup,
     );
-}
-
-/// Replaces tabs and control characters so file content can't move the cursor or
-/// send escape sequences to the terminal.
-fn sanitize(text: &str) -> String {
-    let text = text.strip_suffix('\r').unwrap_or(text);
-    let mut out = String::with_capacity(text.len());
-    for character in text.chars() {
-        match character {
-            '\t' => out.push_str("    "),
-            character if character.is_control() => out.push('·'),
-            character => out.push(character),
-        }
-    }
-    out
-}
-
-/// Cuts `text` to `width` terminal cells and pads it with spaces to exactly that width.
-fn fit(text: &str, width: usize) -> String {
-    let mut out = String::new();
-    let mut used = 0;
-    for character in text.chars() {
-        let cells = character.width().unwrap_or(0);
-        if used + cells > width {
-            break;
-        }
-        out.push(character);
-        used += cells;
-    }
-    out.extend(std::iter::repeat_n(' ', width - used));
-    out
 }

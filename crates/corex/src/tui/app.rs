@@ -10,6 +10,9 @@ use ratatui::layout::{Position, Rect};
 use super::rows::{self, DiffStyle, Rows};
 use super::tree::{self, Entry};
 
+/// Cells per sideways scroll step.
+const PAN: isize = 8;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Focus {
     Diff,
@@ -28,6 +31,8 @@ pub struct App {
     pub totals: [LineCount; 4],
     /// The first diff row on screen.
     pub scroll: usize,
+    /// How many cells the code is scrolled sideways.
+    pub scroll_x: usize,
     /// The file highlighted in the sidebar.
     pub selected: usize,
     pub focus: Focus,
@@ -65,6 +70,7 @@ impl App {
             label,
             style,
             scroll: 0,
+            scroll_x: 0,
             selected: 0,
             focus: Focus::Diff,
             show_help: false,
@@ -125,6 +131,28 @@ impl App {
         self.select_file(target);
     }
 
+    /// The cells left for code on one side, after the line numbers and the sign.
+    fn code_width(&self) -> usize {
+        let width = usize::from(self.diff_area.width);
+        let numbers = self.rows.number_width;
+        match self.style {
+            DiffStyle::Unified => width.saturating_sub(2 * numbers + 3),
+            DiffStyle::Split => (width.saturating_sub(1) / 2).saturating_sub(numbers + 2),
+        }
+    }
+
+    /// The farthest sideways scroll, which puts the end of the longest line at the edge.
+    pub fn max_scroll_x(&self) -> usize {
+        self.rows.longest_line.saturating_sub(self.code_width())
+    }
+
+    fn pan(&mut self, delta: isize) {
+        self.scroll_x = self
+            .scroll_x
+            .saturating_add_signed(delta)
+            .min(self.max_scroll_x());
+    }
+
     fn step_hunk(&mut self, forward: bool) {
         let starts = &self.rows.hunk_starts;
         let target = match forward {
@@ -177,6 +205,8 @@ impl App {
             KeyCode::Char('G') | KeyCode::End => self.scroll_to(usize::MAX),
             KeyCode::Char('n') => self.step_file(true),
             KeyCode::Char('p') => self.step_file(false),
+            KeyCode::Char('l') | KeyCode::Right => self.pan(PAN),
+            KeyCode::Char('h') | KeyCode::Left => self.pan(-PAN),
             KeyCode::Char(']') => self.step_hunk(true),
             KeyCode::Char('[') => self.step_hunk(false),
             _ => {}
@@ -204,6 +234,15 @@ impl App {
             }
             MouseEventKind::ScrollUp if in_files => {
                 self.tree_scroll = self.tree_scroll.saturating_sub(3)
+            }
+            MouseEventKind::ScrollRight => self.pan(PAN),
+            MouseEventKind::ScrollLeft => self.pan(-PAN),
+            // Many terminals send Shift with the wheel for sideways scrolling.
+            MouseEventKind::ScrollDown if mouse.modifiers.contains(KeyModifiers::SHIFT) => {
+                self.pan(PAN)
+            }
+            MouseEventKind::ScrollUp if mouse.modifiers.contains(KeyModifiers::SHIFT) => {
+                self.pan(-PAN)
             }
             MouseEventKind::ScrollDown => self.scroll_by(3),
             MouseEventKind::ScrollUp => self.scroll_by(-3),

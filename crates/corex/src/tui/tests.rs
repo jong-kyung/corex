@@ -256,3 +256,46 @@ fn committed_sections_are_labeled_apart_from_local_ones() {
     assert_eq!(labels.len(), 2);
     assert!(labels[0].contains("Committed") && labels[1].contains("Unstaged"));
 }
+
+#[test]
+fn long_lines_scroll_sideways_to_their_end() {
+    let long = format!("{}END", "x".repeat(120));
+    let patch = format!("@@ -1 +1 @@\n-{long}\n+{}\n", long.replace("END", "FIN"));
+    let state = ReviewState {
+        root: PathBuf::from("/work/corex"),
+        files: vec![file(
+            "a.rs",
+            FileStatus::Modified,
+            vec![section("a.rs:unstaged", SectionKind::Unstaged, &patch)],
+        )],
+    };
+    let mut app = App::new(state, "Local changes".into(), DiffStyle::Unified);
+    let screen = render(&mut app, 80, 10);
+    assert!(
+        !screen.contains("FIN"),
+        "the end of the line is cut off at first"
+    );
+
+    for _ in 0..30 {
+        press(&mut app, KeyCode::Char('l'));
+    }
+    let max = app.scroll_x;
+    assert!(
+        max > 0 && max == app.max_scroll_x(),
+        "scrolling stops at the longest line"
+    );
+    let screen = render(&mut app, 80, 10);
+    assert!(screen.contains("FIN") && screen.contains(&format!("→{max}")));
+
+    let at = |kind, modifiers| MouseEvent {
+        kind,
+        column: 60,
+        row: 4,
+        modifiers,
+    };
+    app.handle_mouse(at(MouseEventKind::ScrollUp, KeyModifiers::SHIFT));
+    assert_eq!(app.scroll_x, max - 8);
+    app.handle_mouse(at(MouseEventKind::ScrollLeft, KeyModifiers::NONE));
+    press(&mut app, KeyCode::Char('h'));
+    assert_eq!(app.scroll_x, max - 24);
+}
