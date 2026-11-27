@@ -42,6 +42,7 @@ pub enum Status {
         progress: Progress,
         started: Instant,
     },
+    /// What went wrong, in a sentence.
     Failed(String),
 }
 
@@ -108,6 +109,14 @@ pub struct App {
     /// Whether an agent can write the walkthrough again, and whether the user asked.
     pub can_regenerate: bool,
     pub regenerate: bool,
+    /// Whether the working tree changed since the review was read, and whether the user
+    /// asked to read it again.
+    pub changed: bool,
+    pub refresh: bool,
+    /// Why the last refresh failed, kept apart from the agent's status so neither hides
+    /// the other and a refresh that works again clears it.
+    pub refresh_error: Option<String>,
+    mode: Mode,
 }
 
 /// Moves a scroll position from `old` rows to `new` ones, keeping its offset within the
@@ -187,11 +196,43 @@ impl App {
             status: None,
             can_regenerate: false,
             regenerate: false,
+            changed: false,
+            refresh: false,
+            refresh_error: None,
+            mode,
         };
         if let Some(walkthrough) = walkthrough {
             app.open_walkthrough(walkthrough);
         }
         app
+    }
+
+    /// Shows `state` in place of the review, with no walkthrough. The diff style, focus,
+    /// keys, and viewed marks stay, and so does the selected file in the tree, even when
+    /// the tree is hidden behind a walkthrough.
+    pub fn reload(&mut self, state: ReviewState) {
+        // A walkthrough on screen keeps the tree's selection in the stash.
+        let selected = match (self.view, &self.stash) {
+            (View::Tree, _) => Some(self.selected),
+            (View::Walkthrough, Some(stash)) => Some(stash.selected),
+            (View::Walkthrough, None) => None,
+        };
+        let selected = selected
+            .and_then(|index| self.state.files.get(index))
+            .map(|file| file.path.clone());
+        let keymap = std::mem::take(&mut self.keymap);
+        let viewed = std::mem::replace(&mut self.viewed, Viewed::in_memory());
+        let label = std::mem::take(&mut self.label);
+        let mut next = App::new(state, label, self.style, keymap, self.mode, None, viewed);
+        next.focus = self.focus;
+        next.can_regenerate = self.can_regenerate;
+        next.diff_area = self.diff_area;
+        if let Some(index) =
+            selected.and_then(|path| next.state.files.iter().position(|file| file.path == path))
+        {
+            next.select_file(index);
+        }
+        *self = next;
     }
 
     /// Shows `walkthrough`, keeping the tree's place for switching back to it.
@@ -241,6 +282,12 @@ impl App {
         self.reveal_selection = true;
     }
 
+    /// Whether an agent may start on the walkthrough again: one is set up, there are
+    /// changes to write about, and it isn't already at work.
+    pub fn may_regenerate(&self) -> bool {
+        self.can_regenerate && !self.state.files.is_empty() && !self.generating()
+    }
+
     pub fn generating(&self) -> bool {
         matches!(self.status, Some(Status::Generating { .. }))
     }
@@ -257,7 +304,9 @@ impl App {
                 self.status = None;
                 self.open_walkthrough(walkthrough);
             }
-            Update::Done(Err(error)) => self.status = Some(Status::Failed(error)),
+            Update::Done(Err(error)) => {
+                self.status = Some(Status::Failed(format!("Walkthrough failed: {error}")));
+            }
         }
     }
 
@@ -568,7 +617,8 @@ impl App {
             }
             Action::ToggleView => self.toggle_view(),
             Action::ToggleViewed => self.toggle_viewed(),
-            Action::Regenerate => self.regenerate = self.can_regenerate && !self.generating(),
+            Action::Regenerate => self.regenerate = self.may_regenerate(),
+            Action::Refresh => self.refresh = true,
             _ if self.focus == Focus::Files => self.handle_files_action(action),
             Action::ScrollDown => self.scroll_by(1),
             Action::ScrollUp => self.scroll_by(-1),

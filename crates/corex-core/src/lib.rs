@@ -5,3 +5,4 @@ pub mod repo;
 pub mod source;
 pub mod summary;
 pub mod walkthrough;
+pub mod watch;

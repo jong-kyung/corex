@@ -536,3 +536,194 @@ echo "{\"type\":\"result\",\"is_error\":false,\"result\":\"\",\"structured_outpu
     session.send(b"q");
     assert!(session.wait_exit().success());
 }
+
+#[test]
+fn local_changes_show_a_notice_and_refresh_on_request() {
+    let repo = review();
+    let mut session = Session::start(&repo, &[], None);
+    session.wait_for("fn top() {}");
+    repo.write(
+        "src/app.rs",
+        replace_line(&lines(200), 3, "fn renamed() {}"),
+    );
+    session.wait_for("Local changes detected: r refreshes");
+    session.send(b"r");
+    let screen = session.wait_until("the refreshed diff", |frame| {
+        frame.contains("fn renamed() {}") && !frame.contains("Local changes detected")
+    });
+    assert!(
+        !screen.contains("fn middle() {}"),
+        "the reverted hunks are gone:\n{screen}"
+    );
+    session.send(b"q");
+    assert!(session.wait_exit().success());
+}
+
+#[test]
+fn a_refresh_has_the_agent_update_its_walkthrough() {
+    let repo = review();
+    let claude = fake_claude(
+        r#"d=$(dirname "$0")
+n=$(( $(cat "$d/count" 2>/dev/null || echo 0) + 1 ))
+echo $n > "$d/count"
+cp "$d/prompt" "$d/prompt-$n"
+echo "{\"type\":\"result\",\"is_error\":false,\"result\":\"\",\"structured_output\":{\"version\":4,\"kind\":\"narrative\",\"title\":\"T\",\"focus\":\"F.\",\"chapters\":[{\"id\":\"c\",\"title\":\"Core\",\"icon\":\"path\",\"blurb\":\"B.\",\"stops\":[{\"id\":\"s1\",\"title\":\"Version $n\",\"importance\":\"normal\",\"prose\":\"Run $n.\",\"hunkIds\":[\"h1\"]}]}]}}""#,
+    );
+    let mut session = start_generating(&repo, &claude, None);
+    session.wait_for("Version 1");
+    repo.write(
+        "src/app.rs",
+        replace_line(&lines(200), 3, "fn renamed() {}"),
+    );
+    session.wait_for("Local changes detected");
+    session.send(b"r");
+    session.wait_for("Version 2");
+    let prompt = std::fs::read_to_string(claude.path().join("prompt-2")).unwrap();
+    assert!(prompt.contains("Previous walkthrough to update:") && prompt.contains("Version 1"));
+    assert!(
+        prompt.contains("fn renamed() {}"),
+        "the prompt has the new diff"
+    );
+    session.send(b"q");
+    assert!(session.wait_exit().success());
+}
+
+#[test]
+fn a_refresh_reads_the_walkthrough_file_again() {
+    let repo = review();
+    // Outside the repository so the file isn't itself a change.
+    let outside = TempDir::new().unwrap();
+    let walkthrough = outside.path().join("walkthrough.json");
+    let document = |title: &str, hunk: &str| {
+        format!(
+            r#"{{"version":4,"kind":"narrative","title":"T","focus":"F.","chapters":[{{"id":"c","title":"Core","icon":"path","blurb":"B.","stops":[{{"id":"s1","title":"{title}","importance":"normal","prose":"P.","hunkIds":["src/app.rs:unstaged:{hunk}"]}}]}}]}}"#
+        )
+    };
+    std::fs::write(&walkthrough, document("The bottom", "h3")).unwrap();
+    let mut session = Session::start(
+        &repo,
+        &["--walkthrough-file", walkthrough.to_str().unwrap()],
+        None,
+    );
+    session.wait_for("The bottom");
+    // Only one hunk is left, so h3 is gone.
+    repo.write(
+        "src/app.rs",
+        replace_line(&lines(200), 3, "fn renamed() {}"),
+    );
+    session.wait_for("Local changes detected");
+    session.send(b"r");
+    session.wait_for("Walkthrough file could not be applied to this diff: Unresolved hunk ids");
+
+    // The author updates the file for the new diff, and a refresh reads it even though
+    // the diff hasn't changed since.
+    std::fs::write(&walkthrough, document("The rename", "h1")).unwrap();
+    session.send(b"r");
+    session.wait_until("the updated walkthrough", |frame| {
+        frame.contains("The rename") && !frame.contains("could not be applied")
+    });
+    session.send(b"q");
+    assert!(session.wait_exit().success());
+}
+
+#[test]
+fn a_refresh_that_stops_the_agent_tells_the_terminal() {
+    let repo = review();
+    let claude = fake_claude("exec sleep 30");
+    let mut session = start_generating(&repo, &claude, None);
+    session.wait_for("Writing a walkthrough with claude sonnet: starting");
+    // Undo every change, so the refreshed review has nothing to write about.
+    repo.write("src/app.rs", lines(200));
+    std::fs::remove_file(repo.path().join("README.md")).unwrap();
+    session.wait_for("Local changes detected");
+    session.send(b"r");
+    session.wait_for("No changes to review.");
+    session.send(b"q");
+    assert!(session.wait_exit().success());
+    let output = String::from_utf8_lossy(&session.output_after_exit()).into_owned();
+    let working = output.rfind("\x1b]7501;state=working").unwrap();
+    let idle = output.rfind("\x1b]7501;state=idle");
+    assert!(
+        idle.is_some_and(|idle| idle > working),
+        "the working report is replaced"
+    );
+}
+
+#[test]
+fn a_failed_refresh_still_shows_the_agents_walkthrough() {
+    let repo = Repo::new();
+    repo.write("a.txt", "one\n");
+    repo.commit_all("base");
+    repo.git(&["branch", "base"]);
+    repo.write("a.txt", "two\n");
+    repo.commit_all("two");
+    // The stand-in answers once the test lets it.
+    let claude = fake_claude(
+        r#"while [ ! -e "$(dirname "$0")/go" ]; do sleep 0.05; done
+echo '{"type":"result","is_error":false,"result":"","structured_output":{"version":4,"kind":"narrative","title":"T","focus":"F.","chapters":[{"id":"c","title":"Core","icon":"path","blurb":"B.","stops":[{"id":"s1","title":"Bump a","importance":"normal","prose":"P.","hunkIds":["h1"]}]}]}}'"#,
+    );
+    let program = claude.path().join("claude");
+    let env = [("COREX_CLAUDE_PATH", program.to_str().unwrap())];
+    let mut session =
+        Session::start_with(&repo, &["-w", "base"], None, &TempDir::new().unwrap(), &env);
+    session.wait_for("Writing a walkthrough with claude sonnet: starting");
+
+    // Refreshing against a branch that is gone fails while the agent works.
+    repo.write("b.txt", "b\n");
+    session.wait_for("Local changes detected");
+    repo.git(&["branch", "-D", "base"]);
+    session.send(b"r");
+    session.wait_for("Could not refresh");
+    std::fs::write(claude.path().join("go"), "").unwrap();
+    session.wait_for("Bump a");
+    session.send(b"q");
+    assert!(session.wait_exit().success());
+}
+
+#[test]
+fn a_refresh_that_empties_the_diff_says_where_the_changes_went() {
+    let repo = review();
+    let outside = TempDir::new().unwrap();
+    let walkthrough = outside.path().join("walkthrough.json");
+    std::fs::write(
+        &walkthrough,
+        r#"{"version":4,"kind":"narrative","title":"T","focus":"F.","chapters":[{"id":"c","title":"Core","icon":"path","blurb":"B.","stops":[{"id":"s1","title":"The top","importance":"normal","prose":"P.","hunkIds":["src/app.rs:unstaged:h1"]}]}]}"#,
+    )
+    .unwrap();
+    let mut session = Session::start(
+        &repo,
+        &["--walkthrough-file", walkthrough.to_str().unwrap()],
+        None,
+    );
+    session.wait_for("The top");
+    repo.commit_all("Rename things");
+    session.wait_for("Local changes detected");
+    session.send(b"r");
+    session.wait_for("These changes were committed since the walkthrough was authored");
+    session.send(b"q");
+    assert!(session.wait_exit().success());
+}
+
+#[test]
+fn a_refresh_that_works_again_clears_its_error() {
+    let repo = Repo::new();
+    repo.write("a.txt", "one\n");
+    let base = repo.commit_all("base");
+    repo.git(&["branch", "base"]);
+    repo.write("a.txt", "two\n");
+    repo.commit_all("two");
+    let mut session = Session::start(&repo, &["base"], None);
+    session.wait_for("two");
+
+    repo.git(&["branch", "-D", "base"]);
+    session.send(b"r");
+    session.wait_for("Could not refresh");
+    // The branch comes back where it was, so the review is the same as before.
+    repo.git(&["branch", "base", &base]);
+    session.send(b"r");
+    session.wait_until("the error cleared", |frame| {
+        !frame.contains("Could not refresh")
+    });
+    session.send(b"q");
+    assert!(session.wait_exit().success());
+}

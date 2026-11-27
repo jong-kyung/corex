@@ -61,3 +61,50 @@ fn cli_rejects_walkthrough_files_that_do_not_apply() {
     let (ok, _, stderr) = corex(&repo, &["--walkthrough-file", "missing.json"]);
     assert!(!ok && stderr.starts_with("corex: Could not read walkthrough file: "));
 }
+
+#[test]
+fn an_empty_diff_says_where_the_walkthroughs_changes_went() {
+    let outside = tempfile::TempDir::new().unwrap();
+    let file = outside.path().join("walkthrough.json");
+    let path = file.to_str().unwrap();
+    let document = |hunk_id: &str, generated_at: &str| {
+        json!({
+            "generatedAt": generated_at, "title": "T",
+            "chapters": [{ "id": "c", "stops": [{ "hunkIds": [hunk_id], "prose": "p" }] }]
+        })
+        .to_string()
+    };
+
+    // Committed after the walkthrough was written.
+    let repo = review();
+    repo.commit_all("Tidy a");
+    std::fs::write(&file, document("a.txt:unstaged:h1", "2000-01-01T00:00:00Z")).unwrap();
+    let (ok, _, stderr) = corex(&repo, &["--walkthrough-file", path]);
+    assert!(!ok);
+    assert!(
+        stderr.starts_with("corex: These changes were committed since the walkthrough was authored — most recently in “Tidy a” ("),
+        "{stderr}"
+    );
+
+    // Last committed before it was written, so the changes were put away.
+    let repo = review();
+    repo.git(&["checkout", "--", "."]);
+    std::fs::write(&file, document("a.txt:unstaged:h1", "2999-01-01T00:00:00Z")).unwrap();
+    let (_, _, stderr) = corex(&repo, &["--walkthrough-file", path]);
+    assert!(
+        stderr.contains("they appear to have been stashed or reverted"),
+        "{stderr}"
+    );
+
+    // Never committed at all.
+    std::fs::write(
+        &file,
+        document("new.txt:unstaged:h1", "2999-01-01T00:00:00Z"),
+    )
+    .unwrap();
+    let (_, _, stderr) = corex(&repo, &["--walkthrough-file", path]);
+    assert!(
+        stderr.contains("they appear to have been reverted or discarded"),
+        "{stderr}"
+    );
+}

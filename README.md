@@ -44,6 +44,10 @@ help = ""
 
 A key is a character or a key name such as `enter`, `tab`, `down`, `pagedown`, or `f5`, with optional `ctrl`, `alt`, `shift`, or `cmd` modifiers joined by `+`. A capital letter means Shift. Ctrl-C always quits. Press `?` in corex to see every action and its keys.
 
+## Refreshing
+
+When you review local changes, alone or on a branch, corex checks the working tree every few seconds and says when it has changed. Press `r` to read the changes again. A walkthrough follows the new diff: an agent updates the one it wrote, starting from it, and a walkthrough file is read again on every refresh, even when the diff is the same, so its author can update it, with a message when it no longer fits.
+
 ## Viewed files
 
 Press `v` to mark the selected file, or every card of the selected walkthrough stop, as viewed, and click a file or card header to toggle just that one. Viewed files and cards collapse. Marks are saved per repository in `$XDG_STATE_HOME/corex/viewed.json`, or `~/.local/state/corex/viewed.json`, and a mark lapses once the file's diff changes.

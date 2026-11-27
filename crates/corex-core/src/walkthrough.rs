@@ -2,12 +2,14 @@
 //! an authored or generated document into a review path.
 
 use std::collections::{HashMap, HashSet};
+use std::path::Path;
 use std::sync::LazyLock;
 
 use anyhow::{Result, bail};
 use regex::Regex;
 use serde_json::Value;
 
+use crate::git::git;
 use crate::hunks::{WalkthroughHunk, section_hunks};
 use crate::repo::ChangedFile;
 
@@ -194,6 +196,139 @@ pub fn normalize_with_aliases(
         chapters,
         support,
     })
+}
+
+/// Explains why a walkthrough written for uncommitted changes no longer fits a diff that
+/// has none: the changes were committed since, or reverted. `None` when the diff has
+/// files, the walkthrough reviewed something else, or nothing more can be said.
+pub fn diagnose_mismatch(root: &Path, input: &Value, has_files: bool) -> Option<String> {
+    let source = input.get("source");
+    let kind = source
+        .and_then(|source| source.get("kind").or_else(|| source.get("type")))
+        .filter(|kind| !kind.is_null());
+    if has_files || kind.is_some_and(|kind| kind != "working-tree") {
+        return None;
+    }
+    let paths = walkthrough_paths(input);
+    if paths.is_empty() {
+        return None;
+    }
+    let mut args = vec![
+        "log".to_owned(),
+        "-n".to_owned(),
+        "1".to_owned(),
+        "--pretty=format:%h%x1f%s%x1f%ct".to_owned(),
+        "--".to_owned(),
+    ];
+    args.extend(paths.iter().map(|path| format!(":(literal){path}")));
+    let log = git(root, &args).unwrap_or_default();
+    let mut fields = log.trim().split('\x1f');
+    let (hash, subject, committed) = (
+        fields.next().unwrap_or_default(),
+        fields.next().unwrap_or_default(),
+        fields
+            .next()
+            .and_then(|seconds| seconds.parse::<i64>().ok()),
+    );
+    if hash.is_empty() {
+        return Some("This walkthrough was anchored to uncommitted changes, but the working tree is now clean — they appear to have been reverted or discarded, so the walkthrough no longer matches.".to_owned());
+    }
+    // A commit from before the walkthrough was written means the changes never landed.
+    let authored = input
+        .get("generatedAt")
+        .and_then(Value::as_str)
+        .and_then(parse_timestamp);
+    let committed_after = match (authored, committed) {
+        (Some(authored), Some(committed)) => committed >= authored - 60,
+        _ => true,
+    };
+    if !committed_after {
+        return Some("This walkthrough was anchored to uncommitted changes, but the working tree is now clean — they appear to have been stashed or reverted, so the walkthrough no longer matches.".to_owned());
+    }
+    let commit = match subject.is_empty() {
+        true => hash.to_owned(),
+        false => format!("“{subject}” ({hash})"),
+    };
+    Some(format!(
+        "These changes were committed since the walkthrough was authored — most recently in {commit}. The walkthrough is anchored to uncommitted working-tree changes, which are now gone, so it no longer matches. Open that commit to review the changes."
+    ))
+}
+
+/// The paths a walkthrough names, from its hunk ids, its hunks, and the anchors and
+/// files of the older format, in the order they appear.
+fn walkthrough_paths(input: &Value) -> Vec<String> {
+    static WORKING_TREE_HUNK_ID: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"^(.*):(staged|unstaged):h[1-9]\d*$").unwrap());
+    let mut paths: Vec<String> = Vec::new();
+    let mut add = |path: &str| {
+        let path = path.trim();
+        if !path.is_empty() && !paths.iter().any(|known| known == path) {
+            paths.push(path.to_owned());
+        }
+    };
+    let visit_group = |group: &Value, add: &mut dyn FnMut(&str), extra: &str| {
+        for hunk_id in items(group.get("hunkIds")).iter().filter_map(Value::as_str) {
+            if let Some(captures) = WORKING_TREE_HUNK_ID.captures(hunk_id.trim()) {
+                add(&captures[1]);
+            }
+        }
+        for anchor in items(group.get("hunks"))
+            .iter()
+            .chain(items(group.get(extra)))
+        {
+            add(string(anchor.get("path")));
+            add(string(anchor.get("oldPath")));
+        }
+    };
+    for chapter in items(input.get("chapters")) {
+        for stop in items(chapter.get("stops")) {
+            visit_group(stop, &mut add, "anchors");
+        }
+    }
+    for group in items(input.get("support")) {
+        visit_group(group, &mut add, "files");
+    }
+    paths
+}
+
+/// Seconds since the epoch of an ISO 8601 date, or date and time, as a walkthrough's
+/// `generatedAt` holds. A time without an offset counts as UTC.
+fn parse_timestamp(text: &str) -> Option<i64> {
+    static ISO: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"^(\d{4})-(\d{2})-(\d{2})(?:T(\d{2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?(Z|[+-]\d{2}:\d{2})?)?$").unwrap()
+    });
+    let captures = ISO.captures(text.trim())?;
+    let number = |index: usize| {
+        captures
+            .get(index)
+            .map_or(Ok(0), |part| part.as_str().parse::<i64>())
+    };
+    let (year, month, day) = (number(1).ok()?, number(2).ok()?, number(3).ok()?);
+    let (hour, minute, second) = (number(4).ok()?, number(5).ok()?, number(6).ok()?);
+    if !(1..=12).contains(&month)
+        || !(1..=31).contains(&day)
+        || hour > 23
+        || minute > 59
+        || second > 60
+    {
+        return None;
+    }
+    let offset = match captures.get(7).map(|offset| offset.as_str()) {
+        None | Some("Z") => 0,
+        Some(offset) => {
+            let sign = if offset.starts_with('-') { -1 } else { 1 };
+            sign * (offset[1..3].parse::<i64>().ok()? * 3600
+                + offset[4..6].parse::<i64>().ok()? * 60)
+        }
+    };
+    // Days from 1970-01-01 to the civil date, by Howard Hinnant's algorithm.
+    let year = if month <= 2 { year - 1 } else { year };
+    let era = year.div_euclid(400);
+    let year_of_era = year - era * 400;
+    let day_of_year = (153 * ((month + 9) % 12) + 2) / 5 + day - 1;
+    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
+    let days = era * 146_097 + day_of_era - 719_468;
+    Some(days * 86_400 + hour * 3600 + minute * 60 + second - offset)
 }
 
 fn is_legacy_v3(input: &Value) -> bool {
@@ -486,6 +621,37 @@ fn hunk_id_array(value: Option<&Value>) -> Vec<String> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn parses_timestamps_like_javascript() {
+        assert_eq!(parse_timestamp("1970-01-01T00:00:00Z"), Some(0));
+        assert_eq!(
+            parse_timestamp("2026-11-27T10:42:15.123Z"),
+            Some(1_795_776_135)
+        );
+        assert_eq!(
+            parse_timestamp("2026-11-27T19:42:15+09:00"),
+            Some(1_795_776_135)
+        );
+        assert_eq!(parse_timestamp("2000-03-01"), Some(951_868_800));
+        assert_eq!(parse_timestamp("yesterday"), None);
+        assert_eq!(parse_timestamp("2026-13-01"), None);
+    }
+
+    #[test]
+    fn collects_the_paths_a_walkthrough_names() {
+        let input = json!({
+            "chapters": [{ "stops": [
+                { "hunkIds": ["src/a b.rs:unstaged:h2", "src/a b.rs:staged:h1", "abc123:h1"] },
+                { "anchors": [{ "path": "old.rs", "oldPath": "older.rs" }] }
+            ] }],
+            "support": [{ "files": [{ "path": "docs.md" }], "hunks": [{ "path": "x.rs" }] }]
+        });
+        assert_eq!(
+            walkthrough_paths(&input),
+            ["src/a b.rs", "old.rs", "older.rs", "x.rs", "docs.md"]
+        );
+    }
 
     #[test]
     fn cleans_text_like_codiff() {

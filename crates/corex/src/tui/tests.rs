@@ -754,3 +754,70 @@ fn regenerating_waits_for_the_agent_at_work() {
     assert!(!app.regenerate, "an agent at work isn't started again");
     assert!(!render(&mut app, 120, 20).contains("R regenerate"));
 }
+
+#[test]
+fn reloading_keeps_the_style_focus_and_selected_file() {
+    let mut app = app(DiffStyle::Unified);
+    render(&mut app, 110, 30);
+    press(&mut app, KeyCode::Char('n'));
+    press(&mut app, KeyCode::Char('n'));
+    let path = app.state.files[app.selected].path.clone();
+    press(&mut app, KeyCode::Tab);
+    press(&mut app, KeyCode::Char('r'));
+    assert!(app.refresh, "r asks for a refresh");
+
+    let mut state = review();
+    state.files.remove(0);
+    app.reload(state);
+    assert_eq!(app.state.files[app.selected].path, path);
+    assert_eq!(app.style, DiffStyle::Unified);
+    assert_eq!(app.focus, super::app::Focus::Files);
+    assert!(!app.refresh && !app.changed);
+}
+
+#[test]
+fn the_agent_status_leaves_room_for_the_hints() {
+    let mut app = app(DiffStyle::Unified);
+    app.status = Some(super::app::Status::Generating {
+        agent: "claude".into(),
+        progress: crate::agent::Progress::Thinking,
+        started: std::time::Instant::now(),
+    });
+    let screen = render(&mut app, 140, 20);
+    let bottom = screen.lines().last().unwrap();
+    assert!(
+        bottom.contains("Writing a walkthrough with claude: thinking") && bottom.contains("q quit"),
+        "{bottom}"
+    );
+}
+
+#[test]
+fn reloading_a_walkthrough_keeps_the_trees_selected_file() {
+    let mut app = walkthrough_app();
+    render(&mut app, 110, 30);
+    press(&mut app, KeyCode::Char('w'));
+    press(&mut app, KeyCode::Char('n'));
+    press(&mut app, KeyCode::Char('n'));
+    let path = app.state.files[app.selected].path.clone();
+    press(&mut app, KeyCode::Char('w'));
+
+    // A refresh reloads the review, then opens the walkthrough again.
+    let walkthrough = app.walkthrough.clone().unwrap();
+    app.reload(review());
+    app.open_walkthrough(walkthrough);
+    press(&mut app, KeyCode::Char('w'));
+    assert_eq!(app.state.files[app.selected].path, path);
+}
+
+#[test]
+fn a_long_failure_leaves_room_for_the_change_notice() {
+    let mut app = app(DiffStyle::Unified);
+    app.status = Some(super::app::Status::Failed("x".repeat(300)));
+    app.changed = true;
+    let screen = render(&mut app, 100, 20);
+    let bottom = screen.lines().last().unwrap();
+    assert!(
+        bottom.contains("Local changes detected: r refreshes"),
+        "{bottom}"
+    );
+}

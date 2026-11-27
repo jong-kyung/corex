@@ -76,8 +76,7 @@ pub struct Viewed {
 }
 
 impl Viewed {
-    /// Marks kept in memory only, for tests.
-    #[cfg(test)]
+    /// Marks kept in memory only.
     pub fn in_memory() -> Self {
         Self {
             store: None,
