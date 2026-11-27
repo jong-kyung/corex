@@ -79,7 +79,12 @@ pub fn extract_patch_hunks(patch: &str) -> Vec<PatchHunk> {
         let start = index;
         let (mut added, mut deleted) = (0, 0);
         index += 1;
-        while index < lines.len() && parse_hunk_header(lines[index]).is_none() {
+        // A type change, such as a file becoming a symlink, puts two `diff --git` blocks in
+        // one patch. A hunk ends at the next block so it doesn't take that block's headers.
+        while index < lines.len()
+            && parse_hunk_header(lines[index]).is_none()
+            && !lines[index].starts_with("diff --git ")
+        {
             if lines[index].starts_with('+') {
                 added += 1;
             } else if lines[index].starts_with('-') {
@@ -193,5 +198,15 @@ mod tests {
         assert_eq!((hunks[0].added, hunks[0].deleted), (1, 1));
         assert_eq!((hunks[1].added, hunks[1].deleted), (1, 0));
         assert_eq!(hunks[1].patch, "@@ -9 +9,2 @@\n x\n+y\n");
+    }
+
+    #[test]
+    fn ends_hunks_at_the_next_file_block() {
+        let patch = "diff --git a/f b/f\ndeleted file mode 100644\n--- a/f\n+++ /dev/null\n@@ -1,2 +0,0 @@\n-a\n-b\ndiff --git a/f b/f\nnew file mode 120000\n--- /dev/null\n+++ b/f\n@@ -0,0 +1 @@\n+target\n\\ No newline at end of file\n";
+        let hunks = extract_patch_hunks(patch);
+        assert_eq!(hunks.len(), 2);
+        assert_eq!((hunks[0].added, hunks[0].deleted), (0, 2));
+        assert_eq!(hunks[0].patch, "@@ -1,2 +0,0 @@\n-a\n-b");
+        assert_eq!((hunks[1].added, hunks[1].deleted), (1, 0));
     }
 }

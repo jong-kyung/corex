@@ -382,3 +382,32 @@ fn untracked_file_inside_a_partly_tracked_build_directory_is_listed() {
         build/output.js:unstaged:h1 Patch +1 -0
     ");
 }
+
+#[cfg(unix)]
+#[test]
+fn file_replaced_by_symlink_matches_codiff_hunk_ids() {
+    let repo = Repo::new();
+    repo.write("f", "a\nb\n");
+    repo.commit_all("base");
+    std::fs::remove_file(repo.path().join("f")).unwrap();
+    std::os::unix::fs::symlink("target", repo.path().join("f")).unwrap();
+
+    // Codiff keeps only the addition block in the working tree, but both blocks in a commit.
+    let local = read_state(repo.path(), None, Options::default()).unwrap();
+    let head = repo.commit_all("type change");
+    let commit = read_state(
+        repo.path(),
+        Some(&Source::Commit("HEAD".into())),
+        Options::default(),
+    )
+    .unwrap();
+    insta::assert_snapshot!(format!("{}{}", render(&local), render(&commit).replace(&head, "<sha>")), @r"
+    Modified f
+      f:unstaged Ready
+        f:unstaged:h1 Patch +1 -0
+    Modified f
+      f:<sha> Ready
+        f:<sha>:h1 Patch +0 -2
+        f:<sha>:h2 Patch +1 -0
+    ");
+}

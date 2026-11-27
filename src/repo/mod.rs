@@ -289,6 +289,8 @@ fn split_patch_by_path(raw: &str) -> HashMap<String, String> {
     for (index, &start) in starts.iter().enumerate() {
         let patch = &raw[start..starts.get(index + 1).copied().unwrap_or(raw.len())];
         if let Some(path) = new_path_from_patch(patch) {
+            // A type change emits a deletion block and then an addition block for one path.
+            // Keeping only the last block matches Codiff's working-tree hunk ids.
             patches.insert(path, patch.to_owned());
         }
     }
