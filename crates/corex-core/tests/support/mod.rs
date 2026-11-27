@@ -5,8 +5,8 @@ use std::path::Path;
 use std::process::Command;
 use std::sync::Once;
 
-use corex::hunks::section_hunks;
-use corex::repo::ReviewState;
+use corex_core::hunks::section_hunks;
+use corex_core::repo::ReviewState;
 use tempfile::TempDir;
 
 /// Isolates Git from the user's config and fixes identities and dates so SHAs are stable.
