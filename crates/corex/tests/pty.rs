@@ -703,3 +703,27 @@ fn a_refresh_that_empties_the_diff_says_where_the_changes_went() {
     session.send(b"q");
     assert!(session.wait_exit().success());
 }
+
+#[test]
+fn a_refresh_that_works_again_clears_its_error() {
+    let repo = Repo::new();
+    repo.write("a.txt", "one\n");
+    let base = repo.commit_all("base");
+    repo.git(&["branch", "base"]);
+    repo.write("a.txt", "two\n");
+    repo.commit_all("two");
+    let mut session = Session::start(&repo, &["base"], None);
+    session.wait_for("two");
+
+    repo.git(&["branch", "-D", "base"]);
+    session.send(b"r");
+    session.wait_for("Could not refresh");
+    // The branch comes back where it was, so the review is the same as before.
+    repo.git(&["branch", "base", &base]);
+    session.send(b"r");
+    session.wait_until("the error cleared", |frame| {
+        !frame.contains("Could not refresh")
+    });
+    session.send(b"q");
+    assert!(session.wait_exit().success());
+}

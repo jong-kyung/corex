@@ -113,6 +113,9 @@ pub struct App {
     /// asked to read it again.
     pub changed: bool,
     pub refresh: bool,
+    /// Why the last refresh failed, kept apart from the agent's status so neither hides
+    /// the other and a refresh that works again clears it.
+    pub refresh_error: Option<String>,
     mode: Mode,
 }
 
@@ -195,6 +198,7 @@ impl App {
             regenerate: false,
             changed: false,
             refresh: false,
+            refresh_error: None,
             mode,
         };
         if let Some(walkthrough) = walkthrough {

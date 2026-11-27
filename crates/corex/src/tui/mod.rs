@@ -163,12 +163,13 @@ impl Session {
         let state = match read_state(&app.state.root, self.source.as_ref(), self.options) {
             Ok(state) => state,
             Err(error) => {
-                app.status = Some(app::Status::Failed(format!("Could not refresh: {error:#}")));
+                app.refresh_error = Some(format!("Could not refresh: {error:#}"));
                 return;
             }
         };
         self.watcher = watcher;
         app.changed = false;
+        app.refresh_error = None;
         if state == app.state {
             self.reread_file(app);
             return;

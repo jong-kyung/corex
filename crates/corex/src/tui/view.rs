@@ -701,8 +701,8 @@ fn draw_hints(frame: &mut Frame, app: &App, area: Rect) {
             (&[Action::Quit], "quit"),
         ],
     };
-    // The change notice comes first because it asks for a key, then the agent's status,
-    // and the hints take what room is left.
+    // The change notice comes first because it asks for a key, then a refresh error and
+    // the agent's status, and the hints take what room is left.
     let width = usize::from(area.width);
     let mut line = Line::default();
     if app.changed {
@@ -713,6 +713,10 @@ fn draw_hints(frame: &mut Frame, app: &App, area: Rect) {
         };
         let room = width.saturating_sub(line.width());
         line.push_span(Span::raw(clip(&notice, room)).yellow());
+    }
+    if let Some(error) = &app.refresh_error {
+        let room = width.saturating_sub(line.width());
+        line.push_span(Span::raw(clip(&format!(" {error} "), room)).red());
     }
     match &app.status {
         Some(Status::Generating {
