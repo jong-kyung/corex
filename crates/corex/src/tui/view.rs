@@ -15,7 +15,7 @@ use unicode_width::UnicodeWidthChar;
 
 use super::highlight::Palette;
 use super::rows::{CodeLine, DiffStyle, Row};
-use super::text::{fit, shown};
+use super::text::{fit, shown, width};
 use super::tree::Entry;
 
 const SIDEBAR_WIDTH: u16 = 34;
@@ -66,12 +66,33 @@ fn draw_top_bar(frame: &mut Frame, app: &App, area: Rect) {
     if app.scroll_x > 0 {
         style.push_str(&format!(" →{}", app.scroll_x));
     }
-    let left = format!(" {root}  ·  {}", app.label);
-    let line = Line::from(vec![
-        Span::raw(fit(&left, area.width.saturating_sub(16) as usize)),
-        Span::raw(style).dim(),
-    ]);
+    // The label always shows in full, and a long path gives up its start instead.
+    let room = usize::from(area.width.saturating_sub(16));
+    let label = format!("  ·  {}", app.label);
+    let left = format!(
+        " {}{label}",
+        keep_end(&root, room.saturating_sub(width(&label) + 1))
+    );
+    let line = Line::from(vec![Span::raw(fit(&left, room)), Span::raw(style).dim()]);
     frame.render_widget(Paragraph::new(line).reversed(), area);
+}
+
+/// `text` cut to its last `cells` terminal cells, starting with `…` when it was cut.
+fn keep_end(text: &str, cells: usize) -> String {
+    if width(text) <= cells {
+        return text.to_owned();
+    }
+    let mut kept: Vec<char> = Vec::new();
+    let mut used = 1;
+    for character in text.chars().rev() {
+        let wide = character.width().unwrap_or(0);
+        if used + wide > cells {
+            break;
+        }
+        kept.push(character);
+        used += wide;
+    }
+    std::iter::once('…').chain(kept.into_iter().rev()).collect()
 }
 
 fn draw_sidebar(frame: &mut Frame, app: &mut App, area: Rect) {
@@ -520,6 +541,12 @@ mod tests {
             "took {:?}",
             started.elapsed()
         );
+    }
+
+    #[test]
+    fn long_paths_give_up_their_start() {
+        assert_eq!(keep_end("/work/corex", 20), "/work/corex");
+        assert_eq!(keep_end("/private/var/folders/T/.tmpabc", 10), "…T/.tmpabc");
     }
 
     #[test]
