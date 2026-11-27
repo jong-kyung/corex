@@ -204,16 +204,18 @@ impl App {
     }
 
     /// Shows `state` in place of the review, with no walkthrough. The diff style, focus,
-    /// keys, and viewed marks stay, and so does the selected file in the tree.
+    /// keys, and viewed marks stay, and so does the selected file in the tree, even when
+    /// the tree is hidden behind a walkthrough.
     pub fn reload(&mut self, state: ReviewState) {
-        let selected = match self.view {
-            View::Tree => self
-                .state
-                .files
-                .get(self.selected)
-                .map(|file| file.path.clone()),
-            View::Walkthrough => None,
+        // A walkthrough on screen keeps the tree's selection in the stash.
+        let selected = match (self.view, &self.stash) {
+            (View::Tree, _) => Some(self.selected),
+            (View::Walkthrough, Some(stash)) => Some(stash.selected),
+            (View::Walkthrough, None) => None,
         };
+        let selected = selected
+            .and_then(|index| self.state.files.get(index))
+            .map(|file| file.path.clone());
         let keymap = std::mem::take(&mut self.keymap);
         let viewed = std::mem::replace(&mut self.viewed, Viewed::in_memory());
         let label = std::mem::take(&mut self.label);

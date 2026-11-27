@@ -790,3 +790,21 @@ fn the_agent_status_leaves_room_for_the_hints() {
         "{bottom}"
     );
 }
+
+#[test]
+fn reloading_a_walkthrough_keeps_the_trees_selected_file() {
+    let mut app = walkthrough_app();
+    render(&mut app, 110, 30);
+    press(&mut app, KeyCode::Char('w'));
+    press(&mut app, KeyCode::Char('n'));
+    press(&mut app, KeyCode::Char('n'));
+    let path = app.state.files[app.selected].path.clone();
+    press(&mut app, KeyCode::Char('w'));
+
+    // A refresh reloads the review, then opens the walkthrough again.
+    let walkthrough = app.walkthrough.clone().unwrap();
+    app.reload(review());
+    app.open_walkthrough(walkthrough);
+    press(&mut app, KeyCode::Char('w'));
+    assert_eq!(app.state.files[app.selected].path, path);
+}
