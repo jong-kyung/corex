@@ -5,3 +5,16 @@ corex is a terminal diff viewer for [Rex](https://www.superlogical.com/rex) that
 It reads and writes Codiff's version 4 walkthrough format, so a walkthrough authored for Codiff opens in corex and the other way around.
 
 The project is in early development.
+
+## Keys
+
+corex reads key bindings from `config.toml` in `$XDG_CONFIG_HOME/corex`, or in `~/.config/corex` when `XDG_CONFIG_HOME` is unset. The format follows [herdr](https://github.com/herdrdev/herdr): each action takes one key or a list of keys, and listing an action replaces all of its default keys. An empty string or list unbinds the action.
+
+```toml
+[keys]
+next_file = ["n", "ㅜ"]
+toggle_diff_style = "ctrl+s"
+help = ""
+```
+
+A key is a character or a key name such as `enter`, `tab`, `down`, `pagedown`, or `f5`, with optional `ctrl`, `alt`, `shift`, or `cmd` modifiers joined by `+`. A capital letter means Shift. Letter defaults also list the Hangul jamo on the same key so they work with Korean input, except for shifted letters, because `g` and `G` both type `ㅎ`. Ctrl-C always quits. Press `?` in corex to see every action and its keys.

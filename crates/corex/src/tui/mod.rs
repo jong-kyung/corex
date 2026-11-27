@@ -1,6 +1,7 @@
 //! The terminal UI.
 
 mod app;
+pub mod keys;
 mod rows;
 mod text;
 mod tree;
@@ -21,7 +22,12 @@ pub use rows::DiffStyle;
 use self::app::App;
 
 /// Shows the review until the user quits.
-pub fn run(state: ReviewState, label: String, style: DiffStyle) -> Result<()> {
+pub fn run(
+    state: ReviewState,
+    label: String,
+    style: DiffStyle,
+    keymap: keys::Keymap,
+) -> Result<()> {
     let mut terminal = ratatui::try_init()?;
     // ratatui's panic hook restores the screen but not mouse reporting.
     let hook = std::panic::take_hook();
@@ -31,7 +37,7 @@ pub fn run(state: ReviewState, label: String, style: DiffStyle) -> Result<()> {
     }));
     let result = execute!(stdout(), EnableMouseCapture)
         .map_err(Into::into)
-        .and_then(|()| event_loop(&mut terminal, App::new(state, label, style)));
+        .and_then(|()| event_loop(&mut terminal, App::new(state, label, style, keymap)));
     let _ = execute!(stdout(), DisableMouseCapture);
     ratatui::restore();
     result

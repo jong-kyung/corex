@@ -7,6 +7,7 @@ use ratatui::crossterm::event::{
 };
 use ratatui::layout::{Position, Rect};
 
+use super::keys::{Action, Keymap};
 use super::rows::{self, DiffStyle, Rows};
 use super::tree::{self, Entry};
 
@@ -21,6 +22,7 @@ pub enum Focus {
 
 pub struct App {
     pub state: ReviewState,
+    pub keymap: Keymap,
     /// Describes what is under review, such as `Local changes`.
     pub label: String,
     pub style: DiffStyle,
@@ -49,7 +51,7 @@ pub struct App {
 }
 
 impl App {
-    pub fn new(state: ReviewState, label: String, style: DiffStyle) -> Self {
+    pub fn new(state: ReviewState, label: String, style: DiffStyle, keymap: Keymap) -> Self {
         let counts: Vec<LineCount> = state.files.iter().map(line_count).collect();
         let mut totals = [LineCount::default(); 4];
         for (file, count) in state.files.iter().zip(&counts) {
@@ -67,6 +69,7 @@ impl App {
             counts,
             totals,
             state,
+            keymap,
             label,
             style,
             scroll: 0,
@@ -171,56 +174,64 @@ impl App {
     }
 
     pub fn handle_key(&mut self, key: KeyEvent) {
-        let control = key.modifiers.contains(KeyModifiers::CONTROL);
         if self.show_help {
             self.show_help = false;
             return;
         }
-        match key.code {
-            KeyCode::Char('c') if control => self.quit = true,
-            KeyCode::Char('q') => self.quit = true,
-            KeyCode::Char('?') => self.show_help = true,
-            KeyCode::Tab | KeyCode::BackTab => {
+        // Raw mode turns off the interrupt signal, so Ctrl-C always quits whatever the keymap says.
+        if key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL) {
+            self.quit = true;
+            return;
+        }
+        let Some(action) = self.keymap.action(key) else {
+            return;
+        };
+        let half_page = (self.page() / 2) as isize;
+        match action {
+            Action::Quit => self.quit = true,
+            Action::Help => self.show_help = true,
+            Action::ToggleFocus => {
                 self.focus = if self.focus == Focus::Diff {
                     Focus::Files
                 } else {
                     Focus::Diff
                 };
             }
-            KeyCode::Char('s') => {
+            Action::ToggleDiffStyle => {
                 self.set_style(if self.style == DiffStyle::Split {
                     DiffStyle::Unified
                 } else {
                     DiffStyle::Split
                 });
             }
-            _ if self.focus == Focus::Files => self.handle_files_key(key),
-            KeyCode::Char('d') if control => self.scroll_by((self.page() / 2) as isize),
-            KeyCode::Char('u') if control => self.scroll_by(-((self.page() / 2) as isize)),
-            KeyCode::PageDown => self.scroll_by(self.page() as isize),
-            KeyCode::PageUp => self.scroll_by(-(self.page() as isize)),
-            KeyCode::Char('j') | KeyCode::Down => self.scroll_by(1),
-            KeyCode::Char('k') | KeyCode::Up => self.scroll_by(-1),
-            KeyCode::Char('g') | KeyCode::Home => self.scroll_to(0),
-            KeyCode::Char('G') | KeyCode::End => self.scroll_to(usize::MAX),
-            KeyCode::Char('n') => self.step_file(true),
-            KeyCode::Char('p') => self.step_file(false),
-            KeyCode::Char('l') | KeyCode::Right => self.pan(PAN),
-            KeyCode::Char('h') | KeyCode::Left => self.pan(-PAN),
-            KeyCode::Char(']') => self.step_hunk(true),
-            KeyCode::Char('[') => self.step_hunk(false),
-            _ => {}
+            _ if self.focus == Focus::Files => self.handle_files_action(action),
+            Action::ScrollDown => self.scroll_by(1),
+            Action::ScrollUp => self.scroll_by(-1),
+            Action::ScrollLeft => self.pan(-PAN),
+            Action::ScrollRight => self.pan(PAN),
+            Action::HalfPageDown => self.scroll_by(half_page),
+            Action::HalfPageUp => self.scroll_by(-half_page),
+            Action::PageDown => self.scroll_by(self.page() as isize),
+            Action::PageUp => self.scroll_by(-(self.page() as isize)),
+            Action::Top => self.scroll_to(0),
+            Action::Bottom => self.scroll_to(usize::MAX),
+            Action::NextFile => self.step_file(true),
+            Action::PreviousFile => self.step_file(false),
+            Action::NextHunk => self.step_hunk(true),
+            Action::PreviousHunk => self.step_hunk(false),
+            Action::Select => {}
         }
     }
 
-    fn handle_files_key(&mut self, key: KeyEvent) {
+    /// In the file tree, moving keys move the selection instead of the diff.
+    fn handle_files_action(&mut self, action: Action) {
         let last = self.state.files.len().saturating_sub(1);
-        match key.code {
-            KeyCode::Char('j') | KeyCode::Down => self.select_file((self.selected + 1).min(last)),
-            KeyCode::Char('k') | KeyCode::Up => self.select_file(self.selected.saturating_sub(1)),
-            KeyCode::Char('g') | KeyCode::Home => self.select_file(0),
-            KeyCode::Char('G') | KeyCode::End => self.select_file(last),
-            KeyCode::Enter => self.focus = Focus::Diff,
+        match action {
+            Action::ScrollDown => self.select_file((self.selected + 1).min(last)),
+            Action::ScrollUp => self.select_file(self.selected.saturating_sub(1)),
+            Action::Top => self.select_file(0),
+            Action::Bottom => self.select_file(last),
+            Action::Select => self.focus = Focus::Diff,
             _ => {}
         }
     }
