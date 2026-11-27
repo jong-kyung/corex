@@ -59,6 +59,7 @@ pub fn prompt(
                     SectionKind::Staged => "staged",
                     SectionKind::Unstaged => "unstaged",
                     SectionKind::Commit => "commit",
+                    SectionKind::PullRequest => "pull-request",
                 },
                 "loadState": match section.load_state {
                     LoadState::Ready => "ready",
@@ -89,7 +90,7 @@ pub fn prompt(
         "focus": focus,
         "nearbyFiles": nearby,
         "root": state.root.to_string_lossy(),
-        "source": source_input(source),
+        "source": source_input(state, source),
         "walkthroughNote": null,
     });
     let digest = serde_json::to_string_pretty(&input).unwrap_or_default();
@@ -269,6 +270,7 @@ mod tests {
     #[test]
     fn asks_about_the_line_with_its_patch() {
         let state = ReviewState {
+            pull_request: None,
             root: "/repo".into(),
             files: vec![file("a.rs"), file("b.rs")],
         };

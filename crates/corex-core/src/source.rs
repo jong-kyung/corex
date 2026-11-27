@@ -21,6 +21,25 @@ pub enum Source {
     },
     /// The current branch against its merge base with `ref`, plus local changes.
     Branch(String),
+    /// A GitHub pull request, read with `gh`.
+    PullRequest(PullRequestRef),
+}
+
+/// Names a GitHub pull request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PullRequestRef {
+    pub owner: String,
+    pub repo: String,
+    pub number: u32,
+}
+
+impl PullRequestRef {
+    pub fn url(&self) -> String {
+        format!(
+            "https://github.com/{}/{}/pull/{}",
+            self.owner, self.repo, self.number
+        )
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -39,16 +58,51 @@ static REVISION_SYNTAX: LazyLock<Regex> =
 static RANGE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^([^.]\S*?)(\.\.\.?)([^.]\S*)$").unwrap());
 static PULL_REQUEST_NUMBER: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^#?[1-9]\d*$").unwrap());
+    LazyLock::new(|| Regex::new(r"^#?([1-9]\d*)$").unwrap());
+/// Anything after the number, such as `/files`, a query, or an anchor, is a tab of the
+/// pull request rather than part of its name.
+static GITHUB_PULL_REQUEST_PATH: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^/([^/]+)/([^/]+)/pull/([1-9]\d*)(?:/.*)?$").unwrap());
+static MERGE_REQUEST_PATH: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^/.+?/(?:-/)?merge_requests/[1-9]\d*(?:/.*)?$").unwrap());
 
 pub fn parse_target(args: &[String], cwd: &Path) -> Result<Target> {
     let mut requested_path: Option<&str> = None;
     let mut source_candidate: Option<&str> = None;
     let mut range_candidate: Option<(&str, (String, String, bool))> = None;
+    let mut pull_request: Option<PullRequestRef> = None;
+    let mut pull_request_number: Option<u32> = None;
 
-    for (index, arg) in args.iter().enumerate() {
-        if is_review_request(arg, args.get(index + 1)) {
-            bail!("pull and merge requests are not supported yet");
+    let mut index = 0;
+    while index < args.len() {
+        let arg = &args[index];
+        index += 1;
+        if pull_request.is_none() && pull_request_number.is_none() {
+            if let Some(reference) = parse_review_url(arg)? {
+                pull_request = Some(reference);
+                continue;
+            }
+            if arg.starts_with('#')
+                && let Some(number) = pull_request_number_in(arg)
+            {
+                pull_request_number = Some(number);
+                continue;
+            }
+            let marker = arg.to_ascii_lowercase();
+            if let Some(number) = args
+                .get(index)
+                .and_then(|next| pull_request_number_in(next))
+            {
+                match marker.as_str() {
+                    "pr" | "pull-request" => {
+                        pull_request_number = Some(number);
+                        index += 1;
+                        continue;
+                    }
+                    "mr" | "merge-request" => bail!("GitLab merge requests are not supported"),
+                    _ => {}
+                }
+            }
         }
         if range_candidate.is_none()
             && source_candidate.is_none()
@@ -107,20 +161,132 @@ pub fn parse_target(args: &[String], cwd: &Path) -> Result<Target> {
         },
     };
 
-    Ok(Target {
-        repo: repo_for(requested_path),
-        source,
+    let repo = repo_for(requested_path);
+    let pull_request = match (pull_request, pull_request_number) {
+        (Some(reference), _) => Some(reference),
+        (None, Some(number)) => Some(resolve_pull_request(&repo, number)?),
+        (None, None) => None,
+    };
+    let source = match (pull_request, source) {
+        (Some(_), Some(_)) => {
+            bail!("a pull request can't be reviewed together with another source")
+        }
+        (Some(reference), None) => Some(Source::PullRequest(reference)),
+        (None, source) => source,
+    };
+    Ok(Target { repo, source })
+}
+
+fn pull_request_number_in(arg: &str) -> Option<u32> {
+    PULL_REQUEST_NUMBER.captures(arg)?[1].parse().ok()
+}
+
+/// Reads a pull request URL as a browser shows it, with or without its scheme or the
+/// angle brackets of a Markdown link. GitLab merge requests are refused.
+pub fn parse_review_url(arg: &str) -> Result<Option<PullRequestRef>> {
+    let text = arg.trim();
+    let text = text
+        .strip_prefix('<')
+        .and_then(|text| text.strip_suffix('>'))
+        .unwrap_or(text);
+    let rest = match text.split_once("://") {
+        Some((scheme, rest))
+            if scheme.eq_ignore_ascii_case("https") || scheme.eq_ignore_ascii_case("http") =>
+        {
+            rest
+        }
+        Some(_) => return Ok(None),
+        // A link without a scheme counts only when it starts with something host-shaped,
+        // so a path or a ref is never taken for one.
+        None if text
+            .split('/')
+            .next()
+            .is_some_and(|host| host.contains('.') && !host.starts_with('.'))
+            && text.contains('/') =>
+        {
+            text
+        }
+        None => return Ok(None),
+    };
+    let (host, path) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
+    let path = path.split(['?', '#']).next().unwrap_or_default();
+    let host = host.to_ascii_lowercase();
+    if host == "github.com" || host == "www.github.com" {
+        let Some(captures) = GITHUB_PULL_REQUEST_PATH.captures(path) else {
+            return Ok(None);
+        };
+        let repo = captures[2].trim_end_matches(".git").to_owned();
+        return Ok((!repo.is_empty()).then(|| PullRequestRef {
+            owner: captures[1].to_owned(),
+            repo,
+            number: captures[3].parse().unwrap_or(0),
+        }));
+    }
+    if MERGE_REQUEST_PATH.is_match(path) {
+        bail!("GitLab merge requests are not supported");
+    }
+    Ok(None)
+}
+
+/// The pull request with `number` in the GitHub repository a remote points at, origin
+/// first, as Codiff picks it.
+fn resolve_pull_request(repo: &Path, number: u32) -> Result<PullRequestRef> {
+    let remotes = crate::git::git(repo, &["remote", "-v"]).unwrap_or_default();
+    let mut candidates: Vec<(u8, String, String)> = Vec::new();
+    for line in remotes.lines() {
+        let mut fields = line.split_whitespace();
+        let (Some(name), Some(url), Some(direction)) =
+            (fields.next(), fields.next(), fields.next())
+        else {
+            continue;
+        };
+        let Some((owner, name_of_repo)) = github_repository(url) else {
+            continue;
+        };
+        let priority = match (name == "origin", direction == "(fetch)") {
+            (true, true) => 0,
+            (true, false) => 1,
+            (false, true) => 2,
+            (false, false) => 3,
+        };
+        candidates.push((priority, owner, name_of_repo));
+    }
+    candidates.sort();
+    let Some((_, owner, repo_name)) = candidates.into_iter().next() else {
+        bail!(
+            "could not resolve PR #{number} from this repository's GitHub remotes; pass the pull request's URL"
+        );
+    };
+    Ok(PullRequestRef {
+        owner,
+        repo: repo_name,
+        number,
     })
 }
 
-fn is_review_request(arg: &str, next: Option<&String>) -> bool {
-    let is_marker = ["pr", "pull-request", "mr", "merge-request"]
-        .iter()
-        .any(|marker| arg.eq_ignore_ascii_case(marker));
-    (arg.starts_with('#') && PULL_REQUEST_NUMBER.is_match(arg))
-        || arg.starts_with("https://")
-        || arg.starts_with("http://")
-        || (is_marker && next.is_some())
+/// The owner and name of a github.com remote URL, in SSH or URL form.
+pub fn github_repository(url: &str) -> Option<(String, String)> {
+    let url = url.trim();
+    let path = if let Some((_, rest)) = url.split_once("://") {
+        let (host, path) = rest.split_at(rest.find('/')?);
+        let host = host.rsplit('@').next()?.split(':').next()?;
+        if !host.eq_ignore_ascii_case("github.com") {
+            return None;
+        }
+        path
+    } else {
+        let (user_host, path) = url.split_once(':')?;
+        let host = user_host.rsplit('@').next()?;
+        if !host.eq_ignore_ascii_case("github.com") {
+            return None;
+        }
+        path
+    };
+    let path = path.trim_matches('/');
+    let (owner, repo) = path.split_once('/')?;
+    let repo = repo.trim_end_matches('/').trim_end_matches(".git");
+    (!owner.is_empty() && !repo.is_empty() && !repo.contains('/'))
+        .then(|| (owner.to_owned(), repo.to_owned()))
 }
 
 fn is_explicit_path(arg: &str) -> bool {

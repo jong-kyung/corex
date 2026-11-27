@@ -3,6 +3,7 @@
 
 mod comparison;
 mod generated;
+pub mod pull_request;
 mod working_tree;
 
 use std::cmp::Ordering;
@@ -43,6 +44,7 @@ pub enum SectionKind {
     Staged,
     Unstaged,
     Commit,
+    PullRequest,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -72,6 +74,8 @@ pub struct ChangedFile {
 pub struct ReviewState {
     pub root: PathBuf,
     pub files: Vec<ChangedFile>,
+    /// The pull request under review, if it is one.
+    pub pull_request: Option<pull_request::PullRequest>,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -83,8 +87,15 @@ pub struct Options {
 /// Reads the review state for `source`, or for local changes when it is `None`.
 pub fn read_state(repo: &Path, source: Option<&Source>, options: Options) -> Result<ReviewState> {
     let root = repo_root(repo)?;
+    let mut pull_request = None;
     let files = match source {
         None => generated::annotate(&root, working_tree::read(&root, options)?, None),
+        // Codiff marks generated files of a pull request by the working tree's attributes.
+        Some(Source::PullRequest(reference)) => {
+            let (files, details) = pull_request::read(&root, reference)?;
+            pull_request = Some(details);
+            generated::annotate(&root, files, None)
+        }
         Some(Source::Branch(reference)) => {
             let comparison = comparison::resolve_branch(&root, reference)?;
             let branch = comparison::read(&root, &comparison)?;
@@ -97,7 +108,11 @@ pub fn read_state(repo: &Path, source: Option<&Source>, options: Options) -> Res
             generated::annotate(&root, files, Some(&comparison.new_ref))
         }
     };
-    Ok(ReviewState { root, files })
+    Ok(ReviewState {
+        root,
+        files,
+        pull_request,
+    })
 }
 
 /// Like [`read_state`], but an implicit source reviews local changes when there are
@@ -121,6 +136,7 @@ pub fn read_walkthrough_state(
         }
         Err(_) => Ok((
             ReviewState {
+                pull_request: None,
                 root,
                 files: Vec::new(),
             },

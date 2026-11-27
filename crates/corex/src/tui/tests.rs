@@ -82,6 +82,7 @@ fn review() -> ReviewState {
         ),
     ];
     ReviewState {
+        pull_request: None,
         root: PathBuf::from("/work/corex"),
         files,
     }
@@ -133,6 +134,7 @@ fn file_focus_and_help() {
 #[test]
 fn empty_review() {
     let state = ReviewState {
+        pull_request: None,
         root: PathBuf::from("/work/corex"),
         files: Vec::new(),
     };
@@ -261,6 +263,7 @@ fn committed_sections_are_labeled_apart_from_local_ones() {
         "@@ -1 +1 @@\n-b\n+c\n",
     );
     let state = ReviewState {
+        pull_request: None,
         root: PathBuf::from("/work/corex"),
         files: vec![file("a.rs", FileStatus::Modified, vec![committed, local])],
     };
@@ -290,6 +293,7 @@ fn long_lines_scroll_sideways_to_their_end() {
     let long = format!("{}END", "x".repeat(120));
     let patch = format!("@@ -1 +1 @@\n-{long}\n+{}\n", long.replace("END", "FIN"));
     let state = ReviewState {
+        pull_request: None,
         root: PathBuf::from("/work/corex"),
         files: vec![file(
             "a.rs",
@@ -405,6 +409,7 @@ fn help_scrolls_in_short_terminals() {
 fn changed_lines_get_syntax_colors_and_marked_words() {
     let patch = "@@ -1 +1 @@\n-let total = price * 2;\n+let total = price * quantity;\n";
     let state = ReviewState {
+        pull_request: None,
         root: PathBuf::from("/work/corex"),
         files: vec![file(
             "a.rs",
@@ -1082,4 +1087,13 @@ fn a_late_answer_to_an_earlier_question_is_dropped() {
     );
     app.answer(second, Ok("about the second".into()));
     assert!(app.asked.as_ref().unwrap().answer.is_some());
+}
+
+#[test]
+fn a_long_label_is_cut_with_room_before_the_style() {
+    let mut app = app(DiffStyle::Split);
+    app.label = format!("PR #15: {}", "word ".repeat(30));
+    let screen = render(&mut app, 80, 10);
+    let top = screen.lines().next().unwrap();
+    assert!(top.contains("… split"), "{top}");
 }

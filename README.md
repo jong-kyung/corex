@@ -23,6 +23,10 @@ claude_model = "sonnet"
 # walkthrough_prompt = "Write in Korean."
 ```
 
+## Pull requests
+
+`corex pr 75`, `corex '#75'`, or a pull request's URL opens a GitHub pull request of the repository, read with `gh`, which must be installed and logged in. A number goes to the GitHub repository of `origin`, or of another remote when `origin` isn't on GitHub, and a URL must name a repository that one of the remotes points at. The hunk ids are Codiff's, such as `src/app.rs:pull-request:75:h1`, so a walkthrough written in either tool opens in the other. `-w` writes a walkthrough with the pull request's title and description as context. `COREX_GH_PATH` points corex at another `gh`, and GitLab merge requests aren't supported.
+
 ## Walkthroughs
 
 `corex -w` asks an agent to write a walkthrough of the review. It reviews local changes, or the HEAD commit when there are none, and works the same with any other target. The diff shows while the agent works, and the walkthrough opens when it is ready. `--agent`, `--model`, and `--effort` override the settings for one run.
