@@ -185,6 +185,11 @@ const MANUAL_TEXT_FILE_LIMIT: u64 = 2 * 1024 * 1024;
 static BINARY_PATCH: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?m)^Binary files .* differ$").unwrap());
 
+/// Matches `path` exactly. Plain pathspecs treat `[id].txt` as a glob and `:(x)` as magic.
+fn literal(path: &str) -> String {
+    format!(":(literal){path}")
+}
+
 fn is_binary_patch(patch: &str) -> bool {
     BINARY_PATCH.is_match(patch)
 }

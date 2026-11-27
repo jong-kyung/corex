@@ -273,3 +273,72 @@ fn repository_directory_may_end_in_a_space() {
     assert!(state.root.ends_with("inner "), "{:?}", state.root);
     assert_eq!(state.files[0].path, "a.txt");
 }
+
+#[test]
+fn commit_paths_are_matched_literally() {
+    let repo = Repo::new();
+    for path in ["[id].txt", "i.txt", ":(foo)"] {
+        repo.write(path, "a\n");
+    }
+    repo.commit_all("base");
+    repo.write("[id].txt", "b\n");
+    repo.write(":(foo)", "b\n");
+    // Oversized, so it is left out of the patch batch and must not leak into `[id].txt`.
+    repo.write("i.txt", "x".repeat(1536 * 1024));
+    let head = repo.commit_all("change");
+
+    let state = read_state(
+        repo.path(),
+        Some(&Source::Commit("HEAD".into())),
+        Options::default(),
+    )
+    .unwrap();
+    insta::assert_snapshot!(render(&state).replace(&head, "<sha>"), @r"
+    Modified :(foo)
+      :(foo):<sha> Ready
+        :(foo):<sha>:h1 Patch +1 -1
+    Modified [id].txt
+      [id].txt:<sha> Ready
+        [id].txt:<sha>:h1 Patch +1 -1
+    Modified i.txt
+      i.txt:<sha> Deferred
+        i.txt:<sha>:h1 Synthetic +0 -0 (File is 1.5 MiB and will be loaded on demand.)
+    ");
+}
+
+#[test]
+fn untracked_file_named_like_a_build_directory_keeps_its_text() {
+    let repo = Repo::new();
+    repo.write("keep.txt", "a\n");
+    repo.commit_all("base");
+    repo.write("build", "hello\n");
+
+    let state = read_state(repo.path(), None, Options::default()).unwrap();
+    insta::assert_snapshot!(render(&state), @r"
+    Untracked build
+      build:unstaged Ready
+        build:unstaged:h1 Patch +1 -0
+    ");
+}
+
+#[cfg(unix)]
+#[test]
+fn unreadable_untracked_file_is_an_error_not_empty() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let repo = Repo::new();
+    repo.write("keep.txt", "a\n");
+    repo.commit_all("base");
+    repo.write("locked.txt", "secret\n");
+    let locked = repo.path().join("locked.txt");
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+    if std::fs::read(&locked).is_ok() {
+        return; // Running as root, which can read anything.
+    }
+
+    let state = read_state(repo.path(), None, Options::default()).unwrap();
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let section = &state.files[0].sections[0];
+    assert_eq!(section.load_state, corex::repo::LoadState::Error);
+    assert!(section.patch.is_empty());
+}

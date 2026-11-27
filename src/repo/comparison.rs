@@ -8,7 +8,7 @@ use anyhow::{Context, Result, anyhow};
 use super::working_tree::normalize_status;
 use super::{
     ChangedFile, Content, EAGER_TEXT_FILE_LIMIT, FileStatus, LoadState, Section, SectionKind,
-    file_sort, is_binary_patch, split_patch_by_path,
+    file_sort, is_binary_patch, literal, split_patch_by_path,
 };
 use crate::git::{git, git_bytes};
 use crate::source::Source;
@@ -210,8 +210,9 @@ pub(super) fn read(root: &Path, comparison: &Comparison) -> Result<Vec<ChangedFi
     Ok(files)
 }
 
-fn patch_args<'a>(comparison: &'a Comparison, paths: &[&'a str]) -> Vec<&'a str> {
-    let mut args = match &comparison.old_ref {
+fn patch_args(comparison: &Comparison, paths: &[&str]) -> Vec<String> {
+    let new_ref = comparison.new_ref.as_str();
+    let command = match &comparison.old_ref {
         Some(old_ref) => vec![
             "diff",
             "--patch",
@@ -219,7 +220,7 @@ fn patch_args<'a>(comparison: &'a Comparison, paths: &[&'a str]) -> Vec<&'a str>
             "--no-color",
             "--find-renames",
             old_ref,
-            &comparison.new_ref,
+            new_ref,
         ],
         None => vec![
             "show",
@@ -228,11 +229,12 @@ fn patch_args<'a>(comparison: &'a Comparison, paths: &[&'a str]) -> Vec<&'a str>
             "--no-ext-diff",
             "--no-color",
             "--find-renames",
-            &comparison.new_ref,
+            new_ref,
         ],
     };
-    args.push("--");
-    args.extend(paths);
+    let mut args: Vec<String> = command.into_iter().map(String::from).collect();
+    args.push("--".into());
+    args.extend(paths.iter().map(|path| literal(path)));
     args
 }
 
@@ -291,7 +293,7 @@ fn read_git_files(
             reference.into(),
             "--".into(),
         ];
-        args.extend(chunk.iter().map(|path| format!(":(literal){path}")));
+        args.extend(chunk.iter().map(|path| literal(path)));
         for record in git(root, &args)?.split('\0') {
             let Some((meta, path)) = record.split_once('\t') else {
                 continue;

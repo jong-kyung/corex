@@ -7,7 +7,7 @@ use anyhow::Result;
 
 use super::{
     ChangedFile, Content, EAGER_TEXT_FILE_LIMIT, FileStatus, LoadState, Options, Section,
-    SectionKind, file_sort, is_binary_patch, split_patch_by_path,
+    SectionKind, file_sort, is_binary_patch, literal, split_patch_by_path,
 };
 use crate::git::git;
 
@@ -213,11 +213,13 @@ fn list_untracked(root: &Path) -> Result<Vec<StatusItem>> {
         placeholder.placeholder = Some(format!("{omitted} untracked files are not shown."));
         items.push(placeholder);
     }
+    // Git marks a collapsed directory with a trailing slash. A regular file named `build`
+    // also matches these pathspecs and is already in the file list.
     for path in git(root, &directory_args)?
         .split('\0')
-        .filter(|path| !path.is_empty())
+        .filter_map(|path| path.strip_suffix('/'))
     {
-        items.push(untracked(path.strip_suffix('/').unwrap_or(path), true));
+        items.push(untracked(path, true));
     }
 
     let mut unique: HashMap<String, StatusItem> = HashMap::new();
@@ -337,10 +339,12 @@ fn read_file_patch(
     args.extend(["--patch", "--no-ext-diff", "--no-color"]);
     args.extend(whitespace_args(options));
     args.push("--");
+    let mut pathspecs = Vec::new();
     if kind == SectionKind::Staged && !conflicted {
-        args.extend(item.old_path.as_deref());
+        pathspecs.extend(item.old_path.as_deref().map(literal));
     }
-    args.push(&item.path);
+    pathspecs.push(literal(&item.path));
+    args.extend(pathspecs.iter().map(String::as_str));
 
     let raw = git(root, &args)?;
     if !conflicted {
@@ -385,7 +389,13 @@ fn read_working_tree_file(path: &Path) -> Content {
     }
     std::fs::read(path)
         .map(Content::from_bytes)
-        .unwrap_or_else(|_| Content::empty())
+        .unwrap_or_else(|error| {
+            Content::unavailable(
+                LoadState::Error,
+                format!("Could not read file: {error}."),
+                false,
+            )
+        })
 }
 
 /// Builds the one-hunk patch Codiff shows for an untracked file.
