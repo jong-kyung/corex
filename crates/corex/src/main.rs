@@ -76,7 +76,7 @@ fn run(cli: Cli) -> Result<()> {
     // again after each refresh.
     let narrative = match (&cli.walkthrough_file, generator) {
         (Some(path), _) => {
-            tui::read_walkthrough_file(path, &state.files)?;
+            tui::read_walkthrough_file(path, &state)?;
             tui::Narrative::File(path.clone())
         }
         (None, Some(generator)) => tui::Narrative::Agent(generator),

@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
-use corex_core::repo::{ChangedFile, Options, ReviewState, read_state};
+use corex_core::repo::{Options, ReviewState, read_state};
 use corex_core::source::Source;
 use corex_core::walkthrough::{self, Walkthrough};
 use ratatui::DefaultTerminal;
@@ -121,7 +121,7 @@ impl Session {
         }
         match &self.narrative {
             Narrative::None => {}
-            Narrative::File(path) => match read_walkthrough_file(path, &app.state.files) {
+            Narrative::File(path) => match read_walkthrough_file(path, &app.state) {
                 Ok(walkthrough) => app.open_walkthrough(walkthrough),
                 Err(error) => app.status = Some(app::Status::Failed(format!("{error:#}"))),
             },
@@ -214,14 +214,21 @@ fn event_loop(terminal: &mut DefaultTerminal, mut app: App, mut session: Session
     Ok(())
 }
 
-/// Reads the walkthrough file at `path` and applies it to `files`, with Codiff's errors.
-pub fn read_walkthrough_file(path: &Path, files: &[ChangedFile]) -> Result<Walkthrough> {
+/// Reads the walkthrough file at `path` and applies it to `state`, with Codiff's errors:
+/// for an empty diff, why the changes it was written for are gone.
+pub fn read_walkthrough_file(path: &Path, state: &ReviewState) -> Result<Walkthrough> {
     let text = std::fs::read_to_string(path).context("Could not read walkthrough file")?;
     let input: serde_json::Value =
         serde_json::from_str(&text).context("Could not read walkthrough file")?;
-    walkthrough::check_hunk_ids(&input, files)
-        .and_then(|()| walkthrough::normalize(&input, files))
-        .context("Walkthrough file could not be applied to this diff")
+    walkthrough::check_hunk_ids(&input, &state.files)
+        .and_then(|()| walkthrough::normalize(&input, &state.files))
+        .map_err(|error| {
+            let has_files = !state.files.is_empty();
+            match walkthrough::diagnose_mismatch(&state.root, &input, has_files) {
+                Some(diagnosis) => anyhow::anyhow!(diagnosis),
+                None => error.context("Walkthrough file could not be applied to this diff"),
+            }
+        })
 }
 
 /// Starts an agent on the review, handing it `previous` to update.
