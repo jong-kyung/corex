@@ -1,5 +1,5 @@
 ---
-source: crates/corex/tests/tui.rs
+source: crates/corex/src/tui/tests.rs
 expression: "render(&mut app(DiffStyle::Unified), 110, 30)"
 ---
 " /work/corex  ·  Local changes                                                                      unified   "

@@ -72,3 +72,52 @@ fn walk(node: &Node, depth: usize, entries: &mut Vec<Entry>) {
         });
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use corex_core::repo::FileStatus;
+
+    use super::*;
+
+    #[test]
+    fn joins_single_directory_chains() {
+        let paths = [
+            "crates/core/src/a.rs",
+            "crates/core/src/b.rs",
+            "crates/core/tests/c.rs",
+            "src/main.rs",
+            "README.md",
+        ];
+        let files: Vec<ChangedFile> = paths
+            .iter()
+            .map(|path| ChangedFile {
+                path: (*path).into(),
+                old_path: None,
+                status: FileStatus::Modified,
+                generated: false,
+                sections: Vec::new(),
+            })
+            .collect();
+        let rows: Vec<String> = build(&files)
+            .into_iter()
+            .map(|entry| match entry {
+                Entry::Directory { name, depth } => format!("{}{name}", "  ".repeat(depth)),
+                Entry::File { name, depth, .. } => format!("{}{name}", "  ".repeat(depth)),
+            })
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                "crates/core/",
+                "  src/",
+                "    a.rs",
+                "    b.rs",
+                "  tests/",
+                "    c.rs",
+                "src/",
+                "  main.rs",
+                "README.md"
+            ]
+        );
+    }
+}

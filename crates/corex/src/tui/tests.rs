@@ -7,10 +7,9 @@ use ratatui::crossterm::event::{
     KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
 
-use corex::tui::app::{App, Focus};
-use corex::tui::rows::DiffStyle;
-use corex::tui::tree::{Entry, build};
-use corex::tui::view;
+use super::app::{App, Focus};
+use super::rows::DiffStyle;
+use super::view;
 
 fn section(id: &str, kind: SectionKind, patch: &str) -> Section {
     Section {
@@ -194,48 +193,6 @@ fn mouse_selects_files_and_scrolls() {
     };
     app.handle_mouse(wheel);
     assert_eq!(app.scroll, app.rows.file_starts[2] - 3);
-}
-
-#[test]
-fn joins_single_directory_chains() {
-    let paths = [
-        "crates/core/src/a.rs",
-        "crates/core/src/b.rs",
-        "crates/core/tests/c.rs",
-        "src/main.rs",
-        "README.md",
-    ];
-    let files: Vec<ChangedFile> = paths
-        .iter()
-        .map(|path| ChangedFile {
-            path: (*path).into(),
-            old_path: None,
-            status: FileStatus::Modified,
-            generated: false,
-            sections: Vec::new(),
-        })
-        .collect();
-    let rows: Vec<String> = build(&files)
-        .into_iter()
-        .map(|entry| match entry {
-            Entry::Directory { name, depth } => format!("{}{name}", "  ".repeat(depth)),
-            Entry::File { name, depth, .. } => format!("{}{name}", "  ".repeat(depth)),
-        })
-        .collect();
-    assert_eq!(
-        rows,
-        [
-            "crates/core/",
-            "  src/",
-            "    a.rs",
-            "    b.rs",
-            "  tests/",
-            "    c.rs",
-            "src/",
-            "  main.rs",
-            "README.md"
-        ]
-    );
 }
 
 #[test]

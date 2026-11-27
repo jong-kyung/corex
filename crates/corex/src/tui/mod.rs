@@ -1,9 +1,9 @@
 //! The terminal UI.
 
-pub mod app;
-pub mod rows;
-pub mod tree;
-pub mod view;
+mod app;
+mod rows;
+mod tree;
+mod view;
 
 use std::io::stdout;
 
@@ -15,8 +15,9 @@ use ratatui::crossterm::event::{
 };
 use ratatui::crossterm::execute;
 
+pub use rows::DiffStyle;
+
 use self::app::App;
-use self::rows::DiffStyle;
 
 /// Shows the review until the user quits.
 pub fn run(state: ReviewState, label: String, style: DiffStyle) -> Result<()> {
@@ -46,3 +47,6 @@ fn event_loop(terminal: &mut DefaultTerminal, mut app: App) -> Result<()> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests;

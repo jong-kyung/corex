@@ -1,5 +1,5 @@
 ---
-source: crates/corex/tests/cli.rs
+source: crates/corex/src/cli.rs
 expression: "Cli::command().render_help().to_string()"
 ---
 Review Git changes with narrative LLM walkthroughs inside Rex
