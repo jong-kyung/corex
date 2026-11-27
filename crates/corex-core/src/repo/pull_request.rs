@@ -91,7 +91,7 @@ pub fn read(root: &Path, reference: &PullRequestRef) -> Result<(Vec<ChangedFile>
 fn changed_file(
     reference: &PullRequestRef,
     file: &Value,
-    patches: &[(String, String)],
+    patches: &[(Option<String>, String)],
 ) -> Option<ChangedFile> {
     let path = file["filename"].as_str()?.to_owned();
     let old_path = file["previous_filename"].as_str().map(str::to_owned);
@@ -101,13 +101,32 @@ fn changed_file(
         "renamed" => FileStatus::Renamed,
         _ => FileStatus::Modified,
     };
-    // The whole diff's chunk for the file, or else the files list's own patch.
+    // The whole diff's chunk for the file, or else the files list's own patch. A type
+    // change, such as a file becoming a symlink, has two chunks for one path, and the
+    // last is kept, as Codiff keeps it: keeping both would add a hunk, which would
+    // shift the hunk ids that walkthroughs written in Codiff refer to.
     let patch = patches
         .iter()
-        .find(|(chunk_path, _)| *chunk_path == path)
+        .rev()
+        .find(|(chunk_path, _)| chunk_path.as_deref() == Some(path.as_str()))
         .map(|(_, chunk)| chunk.clone())
         .unwrap_or_else(|| patch_from_file(file, &path, old_path.as_deref().unwrap_or(&path)));
     let binary = patch.is_empty() || BINARY_PATCH.is_match(&patch);
+    // A binary chunk names no path but in its header. Its blobs tell one version of the
+    // file from another, though the section stays binary, as Codiff has it.
+    let header = format!(
+        "diff --git a/{} b/{path}",
+        old_path.as_deref().unwrap_or(&path)
+    );
+    let identity = binary.then(|| {
+        patches
+            .iter()
+            .rev()
+            .find(|(_, chunk)| {
+                chunk.lines().next() == Some(header.as_str()) && BINARY_PATCH.is_match(chunk)
+            })
+            .map_or_else(|| patch.clone(), |(_, chunk)| chunk.clone())
+    });
     let section = Section {
         id: format!("{path}:pull-request:{}", reference.number),
         kind: SectionKind::PullRequest,
@@ -117,8 +136,7 @@ fn changed_file(
             LoadState::Ready
         },
         summary: binary.then(|| "Binary file changed.".to_owned()),
-        // A binary patch names the blobs, which tell one version from another.
-        identity: binary.then(|| patch.clone()),
+        identity,
         patch: if binary { String::new() } else { patch },
         binary,
     };
@@ -132,8 +150,9 @@ fn changed_file(
 }
 
 /// Splits a whole pull request diff into each file's chunk, named by the file's new
-/// path, or its old one when it was deleted.
-fn split_diff(diff: &str) -> Vec<(String, String)> {
+/// path, or its old one when it was deleted. A chunk that names neither, as a binary
+/// one doesn't, has no name.
+fn split_diff(diff: &str) -> Vec<(Option<String>, String)> {
     let mut chunks = Vec::new();
     let starts: Vec<usize> = diff
         .match_indices("diff --git ")
@@ -155,9 +174,7 @@ fn split_diff(diff: &str) -> Vec<(String, String)> {
             .filter(|path| path != "/dev/null")
             .or_else(|| line("rename to "))
             .or(old_path);
-        if let Some(path) = path {
-            chunks.push((path, format!("{chunk}\n")));
-        }
+        chunks.push((path, format!("{chunk}\n")));
     }
     chunks
 }
@@ -280,8 +297,8 @@ mod tests {
             diff --git a/gone.rs b/gone.rs\ndeleted file mode 100644\n--- a/gone.rs\n+++ /dev/null\n@@ -1 +0,0 @@\n-x\n\
             diff --git a/old.rs b/new.rs\nsimilarity index 100%\nrename from old.rs\nrename to new.rs\n";
         let chunks = split_diff(diff);
-        let paths: Vec<&str> = chunks.iter().map(|(path, _)| path.as_str()).collect();
-        assert_eq!(paths, ["a.rs", "gone.rs", "new.rs"]);
+        let paths: Vec<Option<&str>> = chunks.iter().map(|(path, _)| path.as_deref()).collect();
+        assert_eq!(paths, [Some("a.rs"), Some("gone.rs"), Some("new.rs")]);
         assert_eq!(
             chunks[0].1,
             "diff --git a/a.rs b/a.rs\n--- a/a.rs\n+++ b/a.rs\n@@ -1 +1 @@\n-a\n+b\n"
@@ -304,9 +321,52 @@ mod tests {
         );
 
         let binary = serde_json::json!({ "filename": "logo.png", "status": "added" });
-        let patches = [("logo.png".to_owned(), "diff --git a/logo.png b/logo.png\nindex 0000000..1234567\nBinary files /dev/null and b/logo.png differ\n".to_owned())];
+        let patches = [(Some("logo.png".to_owned()), "diff --git a/logo.png b/logo.png\nindex 0000000..1234567\nBinary files /dev/null and b/logo.png differ\n".to_owned())];
         let changed = changed_file(&reference, &binary, &patches).unwrap();
         assert!(changed.sections[0].binary && changed.sections[0].identity.is_some());
+    }
+
+    #[test]
+    fn a_binary_change_keeps_its_blobs() {
+        let reference = PullRequestRef {
+            owner: "o".into(),
+            repo: "r".into(),
+            number: 7,
+        };
+        // A binary change has no +++ or --- lines, and the files list has no patch for it.
+        let diff = "diff --git a/logo.png b/logo.png\nindex 1111111..2222222 100644\nBinary files a/logo.png and b/logo.png differ\n";
+        let file = serde_json::json!({ "filename": "logo.png", "status": "modified" });
+        let section = &changed_file(&reference, &file, &split_diff(diff))
+            .unwrap()
+            .sections[0];
+        assert!(section.binary);
+        assert!(
+            section
+                .identity
+                .as_deref()
+                .is_some_and(|identity| identity.contains("1111111..2222222")),
+            "{section:?}"
+        );
+    }
+
+    #[test]
+    fn a_type_change_keeps_its_last_block_as_codiff_does() {
+        let reference = PullRequestRef {
+            owner: "o".into(),
+            repo: "r".into(),
+            number: 7,
+        };
+        let diff = "diff --git a/link b/link\ndeleted file mode 100644\n--- a/link\n+++ /dev/null\n@@ -1 +0,0 @@\n-text\n\
+            diff --git a/link b/link\nnew file mode 120000\n--- /dev/null\n+++ b/link\n@@ -0,0 +1 @@\n+target\n";
+        let file = serde_json::json!({ "filename": "link", "status": "modified" });
+        let patch = &changed_file(&reference, &file, &split_diff(diff))
+            .unwrap()
+            .sections[0]
+            .patch;
+        assert!(
+            patch.contains("new file mode 120000") && !patch.contains("deleted file mode"),
+            "{patch}"
+        );
     }
 
     #[test]
