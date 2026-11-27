@@ -914,6 +914,24 @@ impl App {
     }
 
     pub fn handle_mouse(&mut self, mouse: MouseEvent) {
+        // An open popup or question takes the mouse, so nothing reaches the diff beneath.
+        // The wheel scrolls a popup, as its keys do.
+        let popup = match (self.show_answer, self.show_help) {
+            (true, _) => Some(&mut self.answer_scroll),
+            (false, true) => Some(&mut self.help_scroll),
+            _ => None,
+        };
+        if let Some(scroll) = popup {
+            match mouse.kind {
+                MouseEventKind::ScrollDown => *scroll += 1,
+                MouseEventKind::ScrollUp => *scroll = scroll.saturating_sub(1),
+                _ => {}
+            }
+            return;
+        }
+        if self.composer.is_some() {
+            return;
+        }
         let position = Position::new(mouse.column, mouse.row);
         let in_files = self.files_area.contains(position);
         match mouse.kind {

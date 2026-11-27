@@ -1024,3 +1024,34 @@ fn a_context_line_on_the_old_side_keeps_its_old_number() {
     });
     assert_eq!(app.composer.unwrap().target.label(), "src/main.rs:40 (old)");
 }
+
+#[test]
+fn clicks_stay_in_an_open_popup() {
+    let mut app = app(DiffStyle::Unified);
+    let screen = render(&mut app, 110, 30);
+    let row = screen
+        .lines()
+        .position(|line| line.contains("pub mod a;"))
+        .unwrap() as u16;
+    let click = MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: 60,
+        row,
+        modifiers: KeyModifiers::NONE,
+    };
+    app.show_help = true;
+    app.handle_mouse(click);
+    assert!(app.composer.is_none(), "the help popup takes the click");
+    app.show_help = false;
+    app.handle_mouse(click);
+    let draft = app.composer.as_ref().unwrap().target.clone();
+    app.handle_mouse(MouseEvent {
+        row: row + 1,
+        ..click
+    });
+    assert_eq!(
+        app.composer.unwrap().target,
+        draft,
+        "an open question keeps its draft"
+    );
+}
