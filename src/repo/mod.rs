@@ -275,8 +275,8 @@ fn format_bytes(size: u64) -> String {
     unreachable!()
 }
 
-/// Splits a multi-file patch into per-file patches keyed by the new path.
-fn split_patch_by_path(raw: &str) -> HashMap<String, String> {
+/// Splits a multi-file patch into `(new path, block)` pairs in output order.
+fn patch_blocks(raw: &str) -> Vec<(Option<String>, &str)> {
     let mut starts: Vec<usize> = Vec::new();
     let mut offset = 0;
     for line in raw.split_inclusive('\n') {
@@ -285,16 +285,37 @@ fn split_patch_by_path(raw: &str) -> HashMap<String, String> {
         }
         offset += line.len();
     }
+    starts
+        .iter()
+        .enumerate()
+        .map(|(index, &start)| {
+            let block = &raw[start..starts.get(index + 1).copied().unwrap_or(raw.len())];
+            (new_path_from_patch(block), block)
+        })
+        .collect()
+}
+
+/// Splits a multi-file patch into per-file patches keyed by the new path.
+fn split_patch_by_path(raw: &str) -> HashMap<String, String> {
     let mut patches = HashMap::new();
-    for (index, &start) in starts.iter().enumerate() {
-        let patch = &raw[start..starts.get(index + 1).copied().unwrap_or(raw.len())];
-        if let Some(path) = new_path_from_patch(patch) {
+    for (path, block) in patch_blocks(raw) {
+        if let Some(path) = path {
             // A type change emits a deletion block and then an addition block for one path.
             // Keeping only the last block matches Codiff's working-tree hunk ids.
-            patches.insert(path, patch.to_owned());
+            patches.insert(path, block.to_owned());
         }
     }
     patches
+}
+
+/// Keeps every block of `path`. A pathspec for `foo` also selects `foo/bar`, such as when a
+/// file became a directory, and those blocks belong to other files.
+fn patch_for_path(raw: &str, path: &str) -> String {
+    patch_blocks(raw)
+        .into_iter()
+        .filter(|(block_path, _)| block_path.as_deref() == Some(path))
+        .map(|(_, block)| block)
+        .collect()
 }
 
 /// Reads the new path of one file's patch. Git leaves paths with spaces unquoted, so

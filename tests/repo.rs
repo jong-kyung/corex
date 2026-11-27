@@ -427,3 +427,32 @@ fn untracked_limit_covers_files_from_partly_tracked_build_directories() {
     assert!(paths.contains(&"Untracked files not shown (1 more)"));
     assert!(!paths.contains(&"build/out-1000.js"));
 }
+
+#[test]
+fn file_replaced_by_directory_keeps_child_hunks_out_of_the_file() {
+    let repo = Repo::new();
+    repo.write("foo", "a\nb\n");
+    repo.commit_all("base");
+    std::fs::remove_file(repo.path().join("foo")).unwrap();
+    repo.write("foo/bar", "x".repeat(1536 * 1024));
+    repo.write("foo/small.txt", "small\n");
+    let head = repo.commit_all("file becomes directory");
+
+    let state = read_state(
+        repo.path(),
+        Some(&Source::Commit("HEAD".into())),
+        Options::default(),
+    )
+    .unwrap();
+    insta::assert_snapshot!(render(&state).replace(&head, "<sha>"), @r"
+    Deleted foo
+      foo:<sha> Ready
+        foo:<sha>:h1 Patch +0 -2
+    Added foo/bar
+      foo/bar:<sha> Deferred
+        foo/bar:<sha>:h1 Synthetic +0 -0 (File is 1.5 MiB and will be loaded on demand.)
+    Added foo/small.txt
+      foo/small.txt:<sha> Ready
+        foo/small.txt:<sha>:h1 Patch +1 -0
+    ");
+}

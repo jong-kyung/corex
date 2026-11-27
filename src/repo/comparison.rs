@@ -8,7 +8,7 @@ use anyhow::{Context, Result, anyhow};
 use super::working_tree::normalize_status;
 use super::{
     ChangedFile, Content, EAGER_TEXT_FILE_LIMIT, FileStatus, LoadState, Section, SectionKind,
-    file_sort, is_binary_patch, literal, split_patch_by_path,
+    file_sort, is_binary_patch, literal, patch_for_path, split_patch_by_path,
 };
 use crate::git::{git, git_bytes};
 use crate::source::Source;
@@ -262,7 +262,7 @@ fn read_patches(
         for &path in chunk {
             let patch = match split.remove(path) {
                 Some(patch) => patch,
-                None => git(root, &patch_args(comparison, &[path]))?,
+                None => patch_for_path(&git(root, &patch_args(comparison, &[path]))?, path),
             };
             // Codiff trims each file's patch and ends it with one newline.
             patches.insert(path.to_owned(), format!("{}\n", patch.trim_end()));
