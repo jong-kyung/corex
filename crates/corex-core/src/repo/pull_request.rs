@@ -105,28 +105,27 @@ fn changed_file(
     // change, such as a file becoming a symlink, has two chunks for one path, and the
     // last is kept, as Codiff keeps it: keeping both would add a hunk, which would
     // shift the hunk ids that walkthroughs written in Codiff refer to.
-    let patch = patches
+    let named = patches
         .iter()
         .rev()
-        .find(|(chunk_path, _)| chunk_path.as_deref() == Some(path.as_str()))
-        .map(|(_, chunk)| chunk.clone())
-        .unwrap_or_else(|| patch_from_file(file, &path, old_path.as_deref().unwrap_or(&path)));
-    let binary = patch.is_empty() || BINARY_PATCH.is_match(&patch);
-    // A binary chunk names no path but in its header. Its blobs tell one version of the
-    // file from another, though the section stays binary, as Codiff has it.
+        .find(|(chunk_path, _)| chunk_path.as_deref() == Some(path.as_str()));
+    // A chunk without hunks, for a binary or a mode change, names its file only in its
+    // header. Codiff misses it and shows a binary file, but either way the section has
+    // one synthetic hunk, so finding it changes no hunk id.
     let header = format!(
         "diff --git a/{} b/{path}",
         old_path.as_deref().unwrap_or(&path)
     );
-    let identity = binary.then(|| {
-        patches
-            .iter()
-            .rev()
-            .find(|(_, chunk)| {
-                chunk.lines().next() == Some(header.as_str()) && BINARY_PATCH.is_match(chunk)
-            })
-            .map_or_else(|| patch.clone(), |(_, chunk)| chunk.clone())
-    });
+    let unnamed = || {
+        patches.iter().rev().find(|(chunk_path, chunk)| {
+            chunk_path.is_none() && chunk.lines().next() == Some(header.as_str())
+        })
+    };
+    let patch = named
+        .or_else(unnamed)
+        .map(|(_, chunk)| chunk.clone())
+        .unwrap_or_else(|| patch_from_file(file, &path, old_path.as_deref().unwrap_or(&path)));
+    let binary = patch.is_empty() || BINARY_PATCH.is_match(&patch);
     let section = Section {
         id: format!("{path}:pull-request:{}", reference.number),
         kind: SectionKind::PullRequest,
@@ -136,7 +135,8 @@ fn changed_file(
             LoadState::Ready
         },
         summary: binary.then(|| "Binary file changed.".to_owned()),
-        identity,
+        // A binary patch names the blobs, which tell one version from another.
+        identity: binary.then(|| patch.clone()),
         patch: if binary { String::new() } else { patch },
         binary,
     };
@@ -346,6 +346,30 @@ mod tests {
                 .as_deref()
                 .is_some_and(|identity| identity.contains("1111111..2222222")),
             "{section:?}"
+        );
+    }
+
+    #[test]
+    fn a_mode_change_is_not_binary_and_keeps_codiffs_hunk_id() {
+        let reference = PullRequestRef {
+            owner: "o".into(),
+            repo: "r".into(),
+            number: 7,
+        };
+        let diff = "diff --git a/run.sh b/run.sh\nold mode 100644\nnew mode 100755\n";
+        let file = serde_json::json!({ "filename": "run.sh", "status": "modified" });
+        let changed = changed_file(&reference, &file, &split_diff(diff)).unwrap();
+        let section = &changed.sections[0];
+        assert!(
+            !section.binary && section.patch.contains("new mode 100755"),
+            "{section:?}"
+        );
+        let hunks = crate::hunks::section_hunks(&changed, section);
+        let ids: Vec<&str> = hunks.iter().map(|hunk| hunk.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            ["run.sh:pull-request:7:h1"],
+            "one synthetic hunk, as Codiff has"
         );
     }
 
