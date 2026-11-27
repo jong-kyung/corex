@@ -708,3 +708,13 @@ fn viewed_stops_and_clicked_cards_mark_hunks_and_the_tree_follows() {
     press(&mut app, KeyCode::Char('v'));
     assert!(!app.marks.files[1], "a fully viewed stop is unmarked");
 }
+
+#[test]
+fn a_shortened_path_leaves_a_space_before_the_style() {
+    let mut app = app(DiffStyle::Split);
+    app.state.root = PathBuf::from(format!("/work/{}/corex", "deep/".repeat(30)));
+    let screen = render(&mut app, 80, 10);
+    let top = screen.lines().next().unwrap();
+    assert!(top.contains("…"), "the path is shortened: {top}");
+    assert!(top.contains("Local changes split"), "{top}");
+}

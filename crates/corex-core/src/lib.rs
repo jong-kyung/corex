@@ -1,5 +1,6 @@
 pub mod git;
 pub mod hunks;
+pub mod prompt;
 pub mod repo;
 pub mod source;
 pub mod summary;

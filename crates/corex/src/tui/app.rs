@@ -1,5 +1,7 @@
 //! Review state and input handling, kept apart from drawing so it can be tested.
 
+use std::time::Instant;
+
 use corex_core::repo::ReviewState;
 use corex_core::summary::{Category, LineCount, category, line_count};
 use corex_core::walkthrough::Walkthrough;
@@ -14,6 +16,8 @@ use super::narrative::{self, Outline};
 use super::rows::{self, Code, DiffStyle, Row, Rows};
 use super::tree::{self, Entry};
 use super::viewed::{self, Marks, Viewed};
+use crate::agent::Progress;
+use crate::generation::Update;
 
 /// Cells per sideways scroll step.
 const PAN: isize = 8;
@@ -28,6 +32,17 @@ pub enum Focus {
 pub enum View {
     Walkthrough,
     Tree,
+}
+
+/// What is happening to the walkthrough an agent is writing.
+pub enum Status {
+    Generating {
+        /// The agent and model, such as `claude sonnet`.
+        agent: String,
+        progress: Progress,
+        started: Instant,
+    },
+    Failed(String),
 }
 
 /// The rows and positions of the view that isn't showing, kept for switching back.
@@ -89,6 +104,7 @@ pub struct App {
     /// Set when the selection changes, so the next frame scrolls the tree to it. Wheel
     /// scrolling leaves it alone so the tree can move away from the selection.
     pub reveal_selection: bool,
+    pub status: Option<Status>,
 }
 
 /// Moves a scroll position from `old` rows to `new` ones, keeping its offset within the
@@ -131,50 +147,20 @@ impl App {
             totals[slot] += *count;
             totals[3] += *count;
         }
-        let tree_rows = rows::build(&state.files, &code, style, &marks);
-        let first_files = walkthrough.as_ref().map_or_else(Vec::new, |walkthrough| {
-            narrative::first_files(&state.files, walkthrough)
-        });
-        let (view, rows, stash, visited, chapter_starts) = match &walkthrough {
-            Some(walkthrough) => {
-                // Built for a guessed width; the first frame rebuilds it for the real one.
-                let rows = narrative::build(&state.files, &code, walkthrough, style, 80, &marks);
-                let stash = Stash {
-                    rows: tree_rows,
-                    scroll: 0,
-                    selected: 0,
-                    list_scroll: 0,
-                };
-                let mut visited = vec![false; rows.item_starts.len()];
-                if let Some(first) = visited.first_mut() {
-                    *first = true;
-                }
-                let mut starts: Vec<usize> = Vec::new();
-                for (item, (chapter, _)) in narrative::stops(walkthrough).into_iter().enumerate() {
-                    if starts.len() <= chapter {
-                        starts.push(item);
-                    }
-                }
-                if !walkthrough.support.is_empty() {
-                    starts.push(narrative::stops(walkthrough).len());
-                }
-                (View::Walkthrough, rows, Some(stash), visited, starts)
-            }
-            None => (View::Tree, tree_rows, None, Vec::new(), Vec::new()),
-        };
-        Self {
+        let rows = rows::build(&state.files, &code, style, &marks);
+        let mut app = Self {
             rows,
-            view,
-            stash,
-            walkthrough,
+            view: View::Tree,
+            stash: None,
+            walkthrough: None,
             outline: Vec::new(),
             outline_width: 0,
-            visited,
-            first_files,
+            visited: Vec::new(),
+            first_files: Vec::new(),
             viewed,
             fingerprints,
             marks,
-            chapter_starts,
+            chapter_starts: Vec::new(),
             code,
             palette: Palette::new(mode),
             tree: tree::build(&state.files),
@@ -195,6 +181,74 @@ impl App {
             diff_area: Rect::default(),
             tree_scroll: 0,
             reveal_selection: false,
+            status: None,
+        };
+        if let Some(walkthrough) = walkthrough {
+            app.open_walkthrough(walkthrough);
+        }
+        app
+    }
+
+    /// Shows `walkthrough`, keeping the tree's place for switching back to it.
+    pub fn open_walkthrough(&mut self, walkthrough: Walkthrough) {
+        self.first_files = narrative::first_files(&self.state.files, &walkthrough);
+        // A guess before the first frame, which rewraps for the real width.
+        let width = if self.diff_area.width > 0 {
+            self.diff_area.width
+        } else {
+            80
+        };
+        let rows = narrative::build(
+            &self.state.files,
+            &self.code,
+            &walkthrough,
+            self.style,
+            width,
+            &self.marks,
+        );
+        let tree = std::mem::replace(&mut self.rows, rows);
+        if self.view == View::Tree {
+            self.stash = Some(Stash {
+                rows: tree,
+                scroll: self.scroll,
+                selected: self.selected,
+                list_scroll: self.tree_scroll,
+            });
+        }
+        self.visited = vec![false; self.rows.item_starts.len()];
+        if let Some(first) = self.visited.first_mut() {
+            *first = true;
+        }
+        let stops = narrative::stops(&walkthrough);
+        self.chapter_starts.clear();
+        for (item, (chapter, _)) in stops.iter().enumerate() {
+            if self.chapter_starts.len() <= *chapter {
+                self.chapter_starts.push(item);
+            }
+        }
+        if !walkthrough.support.is_empty() {
+            self.chapter_starts.push(stops.len());
+        }
+        self.walkthrough = Some(walkthrough);
+        self.view = View::Walkthrough;
+        self.outline_width = 0;
+        (self.scroll, self.scroll_x, self.selected, self.tree_scroll) = (0, 0, 0, 0);
+        self.reveal_selection = true;
+    }
+
+    /// Takes news of the walkthrough an agent is writing.
+    pub fn update(&mut self, update: Update) {
+        match update {
+            Update::Progress(progress) => {
+                if let Some(Status::Generating { progress: now, .. }) = &mut self.status {
+                    *now = progress;
+                }
+            }
+            Update::Done(Ok(walkthrough)) => {
+                self.status = None;
+                self.open_walkthrough(walkthrough);
+            }
+            Update::Done(Err(error)) => self.status = Some(Status::Failed(error)),
         }
     }
 

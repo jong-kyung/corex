@@ -14,5 +14,6 @@ Options:
       --walkthrough-file <PATH>  Open a pre-authored narrative walkthrough JSON file
       --agent <AGENT>            Override the agent backend for this session [possible values: claude, pi]
       --model <MODEL>            Override the model for the selected agent backend
+      --effort <EFFORT>          Override the effort: Claude's --effort or Pi's --thinking level
   -h, --help                     Print help
   -V, --version                  Print version

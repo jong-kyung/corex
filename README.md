@@ -14,7 +14,20 @@ corex reads settings from `config.toml` in `$XDG_CONFIG_HOME/corex`, or in `~/.c
 diff_style = "split"     # or "unified"
 show_whitespace = false  # true shows whitespace-only changes, which also changes walkthrough hunk ids
 theme = "auto"           # or "dark" or "light", where auto follows the terminal's background
+
+agent = "claude"         # or "pi", the agent that writes walkthroughs
+claude_model = "sonnet"
+# claude_effort = "high"  # low, medium, high, xhigh, or max
+# pi_model = "provider/model"
+# pi_thinking = "low"     # off, minimal, low, medium, high, xhigh, or max
+# walkthrough_prompt = "Write in Korean."
 ```
+
+## Walkthroughs
+
+`corex -w` asks an agent to write a walkthrough of the review. It reviews local changes, or the HEAD commit when there are none, and works the same with any other target. The diff shows while the agent works, and the walkthrough opens when it is ready. `--agent`, `--model`, and `--effort` override the settings for one run.
+
+corex runs `claude` or `pi` from `PATH` with their tools turned off, so the agent answers from the diff that corex sends it. `COREX_CLAUDE_PATH` and `COREX_PI_PATH` point corex at another program. `--walkthrough-file` opens a walkthrough that already exists.
 
 ## Keys
 

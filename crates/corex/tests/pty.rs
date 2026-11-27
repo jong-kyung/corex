@@ -39,14 +39,15 @@ impl Session {
     /// Starts corex in `repo` with its own config and state homes, so the user's config
     /// can't leak in and viewed marks can't leak out.
     fn start(repo: &Repo, args: &[&str], config: Option<&str>) -> Self {
-        Self::start_with_state(repo, args, config, &TempDir::new().unwrap())
+        Self::start_with(repo, args, config, &TempDir::new().unwrap(), &[])
     }
 
-    fn start_with_state(
+    fn start_with(
         repo: &Repo,
         args: &[&str],
         config: Option<&str>,
         state_home: &TempDir,
+        env: &[(&str, &str)],
     ) -> Self {
         let config_home = TempDir::new().unwrap();
         if let Some(config) = config {
@@ -66,6 +67,9 @@ impl Session {
         command.env("TERM", "xterm-256color");
         command.env("XDG_CONFIG_HOME", config_home.path());
         command.env("XDG_STATE_HOME", state_home.path());
+        for (name, value) in env {
+            command.env(name, value);
+        }
         let child = pair.slave.spawn_command(command).unwrap();
         drop(pair.slave);
 
@@ -339,14 +343,14 @@ fn a_walkthrough_file_opens_the_walkthrough_view() {
 fn viewed_marks_survive_a_restart() {
     let repo = review();
     let state_home = TempDir::new().unwrap();
-    let mut session = Session::start_with_state(&repo, &[], None, &state_home);
+    let mut session = Session::start_with(&repo, &[], None, &state_home, &[]);
     session.wait_for("▾ src/app.rs");
     session.send(b"v");
     session.wait_for("▸ src/app.rs");
     session.send(b"q");
     assert!(session.wait_exit().success());
 
-    let mut session = Session::start_with_state(&repo, &[], None, &state_home);
+    let mut session = Session::start_with(&repo, &[], None, &state_home, &[]);
     session.wait_for("▸ src/app.rs");
     session.send(b"q");
     assert!(session.wait_exit().success());
@@ -364,4 +368,120 @@ fn the_config_sets_the_starting_diff_style() {
     session.wait_for("unified");
     session.send(b"q");
     assert!(session.wait_exit().success());
+}
+
+/// A stand-in for Claude Code: a script in its own directory that records its arguments
+/// and prompt there, then runs `body`.
+fn fake_claude(body: &str) -> TempDir {
+    let dir = TempDir::new().unwrap();
+    let script = dir.path().join("claude");
+    let record = format!(
+        "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{0}/args'\necho $$ > '{0}/pid'\ncat > '{0}/prompt'\n{body}\n",
+        dir.path().display()
+    );
+    std::fs::write(&script, record).unwrap();
+    std::fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    dir
+}
+
+fn start_generating(repo: &Repo, claude: &TempDir, config: Option<&str>) -> Session {
+    let program = claude.path().join("claude");
+    let env = [("COREX_CLAUDE_PATH", program.to_str().unwrap())];
+    Session::start_with(repo, &["-w"], config, &TempDir::new().unwrap(), &env)
+}
+
+#[test]
+fn an_agent_writes_the_walkthrough_while_the_diff_shows() {
+    let repo = review();
+    let answer = r#"{"version":4,"kind":"narrative","title":"Rename","focus":"Names.","chapters":[{"id":"c1","title":"Core","icon":"path","blurb":"Names.","stops":[{"id":"s1","title":"Name the top","importance":"critical","prose":"Renames the top function.","hunkIds":["h1"]}]}]}"#;
+    let claude = fake_claude(&format!(
+        "echo '{}'\nwhile [ ! -e \"$(dirname \"$0\")/go\" ]; do sleep 0.05; done\necho '{{\"type\":\"result\",\"is_error\":false,\"result\":\"\",\"structured_output\":{answer}}}'",
+        r#"{"type":"stream_event","event":{"type":"content_block_start","content_block":{"type":"thinking"}}}"#
+    ));
+    let mut session = start_generating(
+        &repo,
+        &claude,
+        Some("claude_effort = \"high\"\nwalkthrough_prompt = \"Answer in Korean.\"\n"),
+    );
+    session.wait_for("Writing a walkthrough with claude sonnet: thinking");
+    // The stand-in answers once the test has seen it thinking.
+    std::fs::write(claude.path().join("go"), "").unwrap();
+    session.wait_for("Name the top");
+    let screen = session.wait_for("Renames the top function.");
+    assert!(
+        screen.contains("fn top() {}"),
+        "the stop shows its hunk:\n{screen}"
+    );
+
+    let args = std::fs::read_to_string(claude.path().join("args")).unwrap();
+    for expected in [
+        "--model\nsonnet\n",
+        "--effort\nhigh\n",
+        "--tools\n\n",
+        "--json-schema\n",
+    ] {
+        assert!(args.contains(expected), "{expected:?} in {args}");
+    }
+    let prompt = std::fs::read_to_string(claude.path().join("prompt")).unwrap();
+    assert!(prompt.contains("Answer in Korean.") && prompt.contains("\"id\":\"h1\""));
+    session.send(b"q");
+    assert!(session.wait_exit().success());
+}
+
+#[test]
+fn a_failed_agent_leaves_the_diff_with_its_error() {
+    let repo = review();
+    let claude = fake_claude("echo 'model not found' >&2\nexit 3");
+    let mut session = start_generating(&repo, &claude, None);
+    let screen = session
+        .wait_for("Walkthrough failed: Claude Code exited with exit status: 3: model not found");
+    assert!(screen.contains("fn top() {}"));
+    session.send(b"q");
+    assert!(session.wait_exit().success());
+}
+
+#[test]
+fn quitting_stops_the_agent() {
+    let repo = review();
+    // Ignoring the hangup corex's exit sends its process group, as an agent started from
+    // a shell in a Rex pane never gets one, so only corex can stop it.
+    let claude = fake_claude("trap '' HUP\nexec sleep 30");
+    let mut session = start_generating(&repo, &claude, None);
+    session.wait_for("Writing a walkthrough with claude sonnet: starting");
+    let pid_file = claude.path().join("pid");
+    let started = Instant::now();
+    while !pid_file.exists() && started.elapsed() < TIMEOUT {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let pid = std::fs::read_to_string(pid_file).unwrap();
+    session.send(b"q");
+    assert!(session.wait_exit().success());
+    let alive = std::process::Command::new("kill")
+        .args(["-0", pid.trim()])
+        .status()
+        .unwrap();
+    assert!(!alive.success(), "the agent was stopped");
+}
+
+#[test]
+fn quitting_stops_an_agent_that_closed_its_output() {
+    let repo = review();
+    // Closing stdout isn't exiting, so corex must keep watching the agent after it.
+    let claude = fake_claude("exec 1>&-\ntrap '' HUP\nexec sleep 30");
+    let mut session = start_generating(&repo, &claude, None);
+    session.wait_for("Writing a walkthrough with claude sonnet: starting");
+    let pid_file = claude.path().join("pid");
+    let started = Instant::now();
+    while !pid_file.exists() && started.elapsed() < TIMEOUT {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    std::thread::sleep(Duration::from_millis(300));
+    let pid = std::fs::read_to_string(pid_file).unwrap();
+    session.send(b"q");
+    assert!(session.wait_exit().success());
+    let alive = std::process::Command::new("kill")
+        .args(["-0", pid.trim()])
+        .status()
+        .unwrap();
+    assert!(!alive.success(), "the agent was stopped");
 }
