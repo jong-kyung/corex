@@ -511,3 +511,31 @@ fn binary_and_unread_changes_carry_a_content_identity() {
     assert_ne!(before[0], after[0], "the tracked binary's blob changed");
     assert_ne!(before[1], after[1], "the untracked binary changed");
 }
+
+#[test]
+fn patchless_comparisons_with_another_base_carry_another_identity() {
+    let repo = Repo::new();
+    repo.write("image.bin", [0u8, 1]);
+    repo.write("a.txt", "a\n");
+    let first = repo.commit_all("first");
+    repo.write("image.bin", [0u8, 2]);
+    let second = repo.commit_all("second");
+    repo.write("image.bin", [0u8, 3]);
+    repo.commit_all("third");
+
+    let identity = |base: &str| {
+        let range = Source::Range {
+            base: base.into(),
+            head: "HEAD".into(),
+            symmetric: false,
+        };
+        let state = read_state(repo.path(), Some(&range), Options::default()).unwrap();
+        state.files[0].sections[0].identity.clone()
+    };
+    assert!(identity(&first).is_some());
+    assert_ne!(
+        identity(&first),
+        identity(&second),
+        "the same head with another base differs"
+    );
+}
