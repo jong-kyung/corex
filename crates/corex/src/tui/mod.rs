@@ -10,7 +10,7 @@ mod tree;
 mod view;
 pub mod viewed;
 
-use std::io::stdout;
+use std::io::{Write, stdout};
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
@@ -27,7 +27,7 @@ pub use rows::DiffStyle;
 use self::app::App;
 use crate::agent::Progress;
 use crate::config::Config;
-use crate::generation::Generation;
+use crate::generation::{Generation, Generator, Update};
 
 /// Shows the review until the user quits.
 pub fn run(
@@ -37,7 +37,7 @@ pub fn run(
     keymap: keys::Keymap,
     walkthrough: Option<corex_core::walkthrough::Walkthrough>,
     viewed: viewed::Viewed,
-    generation: Option<Generation>,
+    generator: Option<Generator>,
 ) -> Result<()> {
     let style = config.diff_style;
     // Ask before raw mode starts, so the terminal's answer isn't read as keys.
@@ -53,14 +53,19 @@ pub fn run(
         .map_err(Into::into)
         .and_then(|()| {
             let mut app = App::new(state, label, style, keymap, mode, walkthrough, viewed);
-            if let Some(generation) = &generation {
-                app.status = Some(app::Status::Generating {
-                    agent: generation.label.clone(),
-                    progress: Progress::Waiting,
-                    started: Instant::now(),
-                });
-            }
-            event_loop(&mut terminal, app, generation)
+            app.can_regenerate = generator.is_some();
+            let cached = generator
+                .as_ref()
+                .and_then(|generator| generator.cached(&app.state));
+            let generation = match (cached, &generator) {
+                (Some(walkthrough), _) => {
+                    app.open_walkthrough(walkthrough);
+                    None
+                }
+                (None, Some(generator)) => Some(generate(&mut app, generator)),
+                (None, None) => None,
+            };
+            event_loop(&mut terminal, app, generator.as_ref(), generation)
         });
     let _ = execute!(stdout(), DisableMouseCapture);
     ratatui::restore();
@@ -70,11 +75,26 @@ pub fn run(
 fn event_loop(
     terminal: &mut DefaultTerminal,
     mut app: App,
-    generation: Option<Generation>,
+    generator: Option<&Generator>,
+    mut generation: Option<Generation>,
 ) -> Result<()> {
     while !app.quit {
         while let Some(update) = generation.as_ref().and_then(Generation::poll) {
+            match &update {
+                Update::Done(Ok(walkthrough)) => {
+                    report("done", &format!("Walkthrough ready: {}", walkthrough.title));
+                }
+                Update::Done(Err(error)) => {
+                    report("error", &format!("Walkthrough failed: {error}"))
+                }
+                Update::Progress(_) => {}
+            }
             app.update(update);
+        }
+        if std::mem::take(&mut app.regenerate)
+            && let Some(generator) = generator
+        {
+            generation = Some(generate(&mut app, generator));
         }
         // Synchronized output shows each frame at once instead of line by line.
         execute!(stdout(), BeginSynchronizedUpdate)?;
@@ -82,8 +102,7 @@ fn event_loop(
         execute!(stdout(), EndSynchronizedUpdate)?;
         drawn?;
         // While an agent works, wake up to show its progress and the time passing.
-        let generating = matches!(app.status, Some(app::Status::Generating { .. }));
-        if generating && !event::poll(Duration::from_millis(250))? {
+        if app.generating() && !event::poll(Duration::from_millis(250))? {
             continue;
         }
         match event::read()? {
@@ -92,7 +111,48 @@ fn event_loop(
             _ => {}
         }
     }
+    // Quitting stops the agent, which the terminal hears about as an interruption.
+    if app.generating() {
+        report("idle", "Walkthrough stopped");
+    }
     Ok(())
+}
+
+/// Starts an agent on the review, handing it the walkthrough on screen to update.
+fn generate(app: &mut App, generator: &Generator) -> Generation {
+    let agent = generator.label();
+    report("working", &format!("Writing a walkthrough with {agent}"));
+    app.status = Some(app::Status::Generating {
+        agent,
+        progress: Progress::Waiting,
+        started: Instant::now(),
+    });
+    generator.start(&app.state, app.walkthrough.as_ref())
+}
+
+/// Tells the terminal what corex is doing with Rex's program status protocol, OSC 7501,
+/// which other terminals ignore.
+fn report(state: &str, message: &str) {
+    let _ = stdout().write_all(status_report(state, message).as_bytes());
+    let _ = stdout().flush();
+}
+
+fn status_report(state: &str, message: &str) -> String {
+    use base64::Engine;
+    // The message must be one line without control characters, within 2048 bytes.
+    let message: String = message
+        .chars()
+        .map(|character| {
+            if character.is_control() {
+                ' '
+            } else {
+                character
+            }
+        })
+        .take(500)
+        .collect();
+    let message = base64::engine::general_purpose::STANDARD.encode(message);
+    format!("\x1b]7501;state={state}:app=corex:msg={message}\x1b\\")
 }
 
 #[cfg(test)]

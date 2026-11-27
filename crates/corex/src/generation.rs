@@ -1,5 +1,7 @@
-//! Writes a walkthrough with an agent on its own thread while the review is open.
+//! Writes a walkthrough with an agent on its own thread while the review is open, and
+//! keeps each answer in a cache so the same review opens at once next time.
 
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver};
@@ -11,6 +13,10 @@ use corex_core::source::Source;
 use corex_core::walkthrough::{self, Walkthrough};
 
 use crate::agent::{self, Progress, Settings};
+use crate::tui::viewed;
+
+/// Bumped when a cached answer would no longer mean the same thing.
+const CACHE_VERSION: &str = "1";
 
 pub enum Update {
     Progress(Progress),
@@ -18,27 +24,41 @@ pub enum Update {
     Done(Result<Walkthrough, String>),
 }
 
-pub struct Generation {
-    /// The agent and model, such as `claude sonnet`, for the status line.
-    pub label: String,
-    updates: Receiver<Update>,
-    cancel: Arc<AtomicBool>,
-    thread: Option<JoinHandle<()>>,
+/// What it takes to write a walkthrough of a review, again if asked.
+pub struct Generator {
+    pub source: Option<Source>,
+    pub settings: Settings,
+    pub custom_prompt: Option<String>,
+    /// Where answers are kept, or `None` to keep none.
+    pub cache: Option<PathBuf>,
 }
 
-impl Generation {
-    pub fn start(
-        state: &ReviewState,
-        source: Option<&Source>,
-        settings: Settings,
-        custom_prompt: Option<&str>,
-    ) -> Self {
-        let label = match &settings.model {
-            Some(model) => format!("{} {model}", settings.agent.name()),
-            None => settings.agent.name().to_owned(),
-        };
-        let request = prompt::request(state, source, custom_prompt);
-        let timeout = prompt::timeout(state, settings.agent.minimum_timeout());
+impl Generator {
+    /// The agent and model, such as `claude sonnet`, for the status line.
+    pub fn label(&self) -> String {
+        match &self.settings.model {
+            Some(model) => format!("{} {model}", self.settings.agent.name()),
+            None => self.settings.agent.name().to_owned(),
+        }
+    }
+
+    /// The cached walkthrough of `state`, when an agent has written one for the same
+    /// prompt and settings.
+    pub fn cached(&self, state: &ReviewState) -> Option<Walkthrough> {
+        let path = self.cache_path(state)?;
+        let answer = std::fs::read_to_string(path).ok()?;
+        let request = self.request(state, None);
+        let input = parse_answer(&answer).ok()?;
+        walkthrough::normalize_with_aliases(&input, &state.files, &request.aliases).ok()
+    }
+
+    /// Starts an agent on `state`. A `previous` walkthrough is handed to it to update,
+    /// and the answer replaces the cached one either way.
+    pub fn start(&self, state: &ReviewState, previous: Option<&Walkthrough>) -> Generation {
+        let request = self.request(state, previous);
+        let cache = self.cache_path(state);
+        let timeout = prompt::timeout(state, self.settings.agent.minimum_timeout());
+        let settings = self.settings.clone();
         let (root, files) = (state.root.clone(), state.files.clone());
         let (sender, updates) = mpsc::channel();
         let cancel = Arc::new(AtomicBool::new(false));
@@ -58,18 +78,67 @@ impl Generation {
             )
             .and_then(|answer| {
                 let input = parse_answer(&answer)?;
-                walkthrough::normalize_with_aliases(&input, &files, &request.aliases)
+                let walkthrough =
+                    walkthrough::normalize_with_aliases(&input, &files, &request.aliases)?;
+                if let Some(path) = &cache {
+                    // A walkthrough that can't be cached still shows.
+                    let _ = viewed::replace_file(path, &answer);
+                }
+                Ok(walkthrough)
             });
             let _ = sender.send(Update::Done(result.map_err(|error| format!("{error:#}"))));
         });
-        Self {
-            label,
+        Generation {
             updates,
             cancel,
             thread: Some(thread),
         }
     }
 
+    fn request(&self, state: &ReviewState, previous: Option<&Walkthrough>) -> prompt::Request {
+        let custom = self.custom_prompt.as_deref();
+        prompt::request(state, self.source.as_ref(), custom, previous)
+    }
+
+    /// Names the answer by everything that shapes it, and by every file's whole diff,
+    /// which the prompt only shows cut to a budget. The previous walkthrough is left out,
+    /// so regenerating replaces the answer for the review rather than adding one.
+    fn cache_path(&self, state: &ReviewState) -> Option<PathBuf> {
+        let mut parts = vec![
+            CACHE_VERSION.to_owned(),
+            self.settings.agent.name().to_owned(),
+            self.settings.model.clone().unwrap_or_default(),
+            self.settings.effort.clone().unwrap_or_default(),
+            prompt::response_schema().to_string(),
+            self.request(state, None).prompt,
+        ];
+        for file in &state.files {
+            parts.push(file.path.clone());
+            parts.push(viewed::fingerprint(file));
+        }
+        let key = viewed::hash(&parts);
+        Some(self.cache.as_ref()?.join(format!("{key}.json")))
+    }
+}
+
+/// `$XDG_CACHE_HOME/corex/walkthroughs`, or `~/.cache/corex/walkthroughs`.
+pub fn default_cache() -> Option<PathBuf> {
+    let xdg = std::env::var_os("XDG_CACHE_HOME")
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute());
+    let home = std::env::var_os("HOME")
+        .filter(|home| !home.is_empty())
+        .map(|home| Path::new(&home).join(".cache"));
+    Some(xdg.or(home)?.join("corex").join("walkthroughs"))
+}
+
+pub struct Generation {
+    updates: Receiver<Update>,
+    cancel: Arc<AtomicBool>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Generation {
     /// The next update, if one has come in.
     pub fn poll(&self) -> Option<Update> {
         self.updates.try_recv().ok()
@@ -96,5 +165,68 @@ fn parse_answer(answer: &str) -> anyhow::Result<serde_json::Value> {
     match (start, end) {
         (Some(start), Some(end)) if start < end => Ok(serde_json::from_str(&answer[start..=end])?),
         _ => anyhow::bail!("The agent did not return JSON."),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use corex_core::repo::{ChangedFile, FileStatus, LoadState, Section, SectionKind};
+
+    use super::*;
+    use crate::agent::Agent;
+
+    fn state(patch: &str) -> ReviewState {
+        let section = Section {
+            id: "a.rs:unstaged".into(),
+            kind: SectionKind::Unstaged,
+            patch: patch.into(),
+            binary: false,
+            load_state: LoadState::Ready,
+            summary: None,
+            identity: None,
+        };
+        let file = ChangedFile {
+            path: "a.rs".into(),
+            old_path: None,
+            status: FileStatus::Modified,
+            generated: false,
+            sections: vec![section],
+        };
+        ReviewState {
+            root: "/repo".into(),
+            files: vec![file],
+        }
+    }
+
+    #[test]
+    fn caching_keeps_clear_of_another_writers_temporary_file() {
+        let directory = tempfile::TempDir::new().unwrap();
+        let path = directory.path().join("walkthroughs/key.json");
+        std::fs::create_dir_all(path.with_extension("json.tmp")).unwrap();
+        viewed::replace_file(&path, "{}").unwrap();
+        assert_eq!(std::fs::read_to_string(path).unwrap(), "{}");
+    }
+
+    #[test]
+    fn the_cache_key_sees_changes_past_the_prompt_excerpts() {
+        let generator = Generator {
+            source: None,
+            settings: Settings {
+                agent: Agent::Claude,
+                model: None,
+                effort: None,
+            },
+            custom_prompt: None,
+            cache: Some("/cache".into()),
+        };
+        // The prompt keeps the first 8,000 characters of this hunk, so the last line
+        // differs only past the excerpt.
+        let patch = |last: &str| format!("@@ -1,2 +1,2 @@\n-{}\n+{last}\n", "x".repeat(9_000));
+        let (before, after) = (state(&patch("one")), state(&patch("two")));
+        assert_eq!(
+            generator.request(&before, None).prompt,
+            generator.request(&after, None).prompt
+        );
+        assert_ne!(generator.cache_path(&before), generator.cache_path(&after));
     }
 }

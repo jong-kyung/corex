@@ -721,7 +721,14 @@ fn draw_hints(frame: &mut Frame, app: &App, area: Rect) {
     }
     // Each hint shows the first key of its actions, and drops out when one is unbound.
     let mut text = String::new();
-    for (actions, name) in hints {
+    // Writing the walkthrough again goes before help, while no agent is at work.
+    let regenerate: &[(&[Action], &str)] = &[(&[Action::Regenerate], "regenerate")];
+    let regenerate = match app.can_regenerate && !app.generating() && app.focus == Focus::Diff {
+        true => regenerate,
+        false => &[],
+    };
+    let (before, after) = hints.split_at(hints.len().saturating_sub(2));
+    for (actions, name) in before.iter().chain(regenerate).chain(after) {
         let keys: Option<Vec<&str>> = actions
             .iter()
             .map(|action| app.keymap.labels(*action).first().map(String::as_str))

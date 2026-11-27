@@ -105,6 +105,9 @@ pub struct App {
     /// scrolling leaves it alone so the tree can move away from the selection.
     pub reveal_selection: bool,
     pub status: Option<Status>,
+    /// Whether an agent can write the walkthrough again, and whether the user asked.
+    pub can_regenerate: bool,
+    pub regenerate: bool,
 }
 
 /// Moves a scroll position from `old` rows to `new` ones, keeping its offset within the
@@ -182,6 +185,8 @@ impl App {
             tree_scroll: 0,
             reveal_selection: false,
             status: None,
+            can_regenerate: false,
+            regenerate: false,
         };
         if let Some(walkthrough) = walkthrough {
             app.open_walkthrough(walkthrough);
@@ -234,6 +239,10 @@ impl App {
         self.outline_width = 0;
         (self.scroll, self.scroll_x, self.selected, self.tree_scroll) = (0, 0, 0, 0);
         self.reveal_selection = true;
+    }
+
+    pub fn generating(&self) -> bool {
+        matches!(self.status, Some(Status::Generating { .. }))
     }
 
     /// Takes news of the walkthrough an agent is writing.
@@ -559,6 +568,7 @@ impl App {
             }
             Action::ToggleView => self.toggle_view(),
             Action::ToggleViewed => self.toggle_viewed(),
+            Action::Regenerate => self.regenerate = self.can_regenerate && !self.generating(),
             _ if self.focus == Focus::Files => self.handle_files_action(action),
             Action::ScrollDown => self.scroll_by(1),
             Action::ScrollUp => self.scroll_by(-1),

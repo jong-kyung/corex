@@ -27,6 +27,8 @@ claude_model = "sonnet"
 
 `corex -w` asks an agent to write a walkthrough of the review. It reviews local changes, or the HEAD commit when there are none, and works the same with any other target. The diff shows while the agent works, and the walkthrough opens when it is ready. `--agent`, `--model`, and `--effort` override the settings for one run.
 
+corex keeps each walkthrough in `$XDG_CACHE_HOME/corex/walkthroughs`, or `~/.cache/corex/walkthroughs`, so the same review with the same settings opens at once next time. Press `R` to have the agent write it again, starting from the walkthrough on screen, and the new one replaces the cached one. While the agent works, corex reports its progress to Rex with the [program status protocol](https://www.superlogical.com/rex/docs/build/program-status), so an unfocused tab shows when the walkthrough is ready or has failed.
+
 corex runs `claude` or `pi` from `PATH` with their tools turned off, so the agent answers from the diff that corex sends it. `COREX_CLAUDE_PATH` and `COREX_PI_PATH` point corex at another program. `--walkthrough-file` opens a walkthrough that already exists.
 
 ## Keys

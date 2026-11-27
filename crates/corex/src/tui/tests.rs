@@ -718,3 +718,39 @@ fn a_shortened_path_leaves_a_space_before_the_style() {
     assert!(top.contains("…"), "the path is shortened: {top}");
     assert!(top.contains("Local changes split"), "{top}");
 }
+
+#[test]
+fn status_reports_follow_the_program_status_protocol() {
+    assert_eq!(
+        super::status_report("working", "Writing\na walkthrough"),
+        "\x1b]7501;state=working:app=corex:msg=V3JpdGluZyBhIHdhbGt0aHJvdWdo\x1b\\"
+    );
+    let long = super::status_report("error", &"é".repeat(2_000));
+    let message = long
+        .split("msg=")
+        .nth(1)
+        .unwrap()
+        .trim_end_matches("\x1b\\");
+    assert!(message.len() <= 2_732, "the message stays within the limit");
+}
+
+#[test]
+fn regenerating_waits_for_the_agent_at_work() {
+    let mut app = app(DiffStyle::Unified);
+    press(&mut app, KeyCode::Char('R'));
+    assert!(!app.regenerate, "nothing to regenerate without an agent");
+    app.can_regenerate = true;
+    let screen = render(&mut app, 120, 20);
+    assert!(screen.contains("R regenerate"));
+    press(&mut app, KeyCode::Char('R'));
+    assert!(app.regenerate);
+    app.regenerate = false;
+    app.status = Some(super::app::Status::Generating {
+        agent: "claude".into(),
+        progress: crate::agent::Progress::Waiting,
+        started: std::time::Instant::now(),
+    });
+    press(&mut app, KeyCode::Char('R'));
+    assert!(!app.regenerate, "an agent at work isn't started again");
+    assert!(!render(&mut app, 120, 20).contains("R regenerate"));
+}

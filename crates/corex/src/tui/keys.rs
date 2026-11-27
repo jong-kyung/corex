@@ -27,6 +27,7 @@ pub enum Action {
     PreviousChapter,
     ToggleView,
     ToggleViewed,
+    Regenerate,
     ToggleDiffStyle,
     ToggleFocus,
     Select,
@@ -35,7 +36,7 @@ pub enum Action {
 }
 
 impl Action {
-    pub const ALL: [Action; 23] = [
+    pub const ALL: [Action; 24] = [
         Action::ScrollDown,
         Action::ScrollUp,
         Action::ScrollLeft,
@@ -54,6 +55,7 @@ impl Action {
         Action::PreviousChapter,
         Action::ToggleView,
         Action::ToggleViewed,
+        Action::Regenerate,
         Action::ToggleDiffStyle,
         Action::ToggleFocus,
         Action::Select,
@@ -94,6 +96,7 @@ impl Action {
                 &["v"],
                 "mark the selected file or stop as viewed",
             ),
+            Action::Regenerate => ("regenerate", &["R"], "write the walkthrough again"),
             Action::ToggleDiffStyle => ("toggle_diff_style", &["s"], "switch split and unified"),
             Action::ToggleFocus => (
                 "toggle_focus",

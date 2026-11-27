@@ -36,8 +36,8 @@ struct Session {
 }
 
 impl Session {
-    /// Starts corex in `repo` with its own config and state homes, so the user's config
-    /// can't leak in and viewed marks can't leak out.
+    /// Starts corex in `repo` with its own config, state, and cache homes, so the user's
+    /// config can't leak in and viewed marks and walkthroughs can't leak out.
     fn start(repo: &Repo, args: &[&str], config: Option<&str>) -> Self {
         Self::start_with(repo, args, config, &TempDir::new().unwrap(), &[])
     }
@@ -67,6 +67,8 @@ impl Session {
         command.env("TERM", "xterm-256color");
         command.env("XDG_CONFIG_HOME", config_home.path());
         command.env("XDG_STATE_HOME", state_home.path());
+        // Walkthroughs are cached under the config home unless a test shares a cache.
+        command.env("XDG_CACHE_HOME", config_home.path().join("cache"));
         for (name, value) in env {
             command.env(name, value);
         }
@@ -484,4 +486,53 @@ fn quitting_stops_an_agent_that_closed_its_output() {
         .status()
         .unwrap();
     assert!(!alive.success(), "the agent was stopped");
+}
+
+#[test]
+fn walkthroughs_come_from_the_cache_until_regenerated() {
+    let repo = review();
+    let cache = TempDir::new().unwrap();
+    // Each run answers with its number in the stop title.
+    let claude = fake_claude(
+        r#"d=$(dirname "$0")
+n=$(( $(cat "$d/count" 2>/dev/null || echo 0) + 1 ))
+echo $n > "$d/count"
+cp "$d/prompt" "$d/prompt-$n"
+echo "{\"type\":\"result\",\"is_error\":false,\"result\":\"\",\"structured_output\":{\"version\":4,\"kind\":\"narrative\",\"title\":\"T\",\"focus\":\"F.\",\"chapters\":[{\"id\":\"c\",\"title\":\"Core\",\"icon\":\"path\",\"blurb\":\"B.\",\"stops\":[{\"id\":\"s1\",\"title\":\"Version $n\",\"importance\":\"normal\",\"prose\":\"Run $n.\",\"hunkIds\":[\"h1\"]}]}]}}""#,
+    );
+    let program = claude.path().join("claude");
+    let env = [
+        ("COREX_CLAUDE_PATH", program.to_str().unwrap()),
+        ("XDG_CACHE_HOME", cache.path().to_str().unwrap()),
+    ];
+    let runs = || std::fs::read_to_string(claude.path().join("count")).unwrap();
+    let start = || Session::start_with(&repo, &["-w"], None, &TempDir::new().unwrap(), &env);
+
+    let mut session = start();
+    session.wait_for("Version 1");
+    session.send(b"q");
+    assert!(session.wait_exit().success());
+    let output = String::from_utf8_lossy(&session.output_after_exit()).into_owned();
+    assert!(output.contains("\x1b]7501;state=working:app=corex:msg="));
+    assert!(output.contains("\x1b]7501;state=done:app=corex:msg="));
+
+    let mut session = start();
+    session.wait_for("Version 1");
+    assert_eq!(runs().trim(), "1", "the second run reads the cache");
+    session.send(b"R");
+    session.wait_for("Version 2");
+    let prompt = std::fs::read_to_string(claude.path().join("prompt-2")).unwrap();
+    assert!(prompt.contains("Previous walkthrough to update:") && prompt.contains("Version 1"));
+    session.send(b"q");
+    assert!(session.wait_exit().success());
+
+    let mut session = start();
+    session.wait_for("Version 2");
+    assert_eq!(
+        runs().trim(),
+        "2",
+        "regenerating replaced the cached walkthrough"
+    );
+    session.send(b"q");
+    assert!(session.wait_exit().success());
 }

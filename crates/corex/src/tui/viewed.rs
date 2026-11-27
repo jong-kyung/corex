@@ -12,21 +12,40 @@ use corex_core::repo::ChangedFile;
 /// A fingerprint of everything the review shows for a file. FNV-1a is used because the
 /// value is stored on disk and must not change between builds.
 pub fn fingerprint(file: &ChangedFile) -> String {
+    let mut parts = vec![
+        file.old_path.clone().unwrap_or_default(),
+        format!("{:?}", file.status),
+    ];
+    for section in &file.sections {
+        parts.push(section.id.clone());
+        parts.push(format!("{:?}", section.load_state));
+        parts.push(section.summary.clone().unwrap_or_default());
+        parts.push(section.identity.clone().unwrap_or_default());
+        parts.push(section.patch.clone());
+    }
+    hash(&parts)
+}
+
+/// Writes `text` to `path` whole, through a temporary file that is this process's own,
+/// so another corex writing the same file can't interleave with it.
+pub fn replace_file(path: &Path, text: &str) -> std::io::Result<()> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let temporary = path.with_extension(format!("json.{}.tmp", std::process::id()));
+    std::fs::write(&temporary, text)?;
+    std::fs::rename(temporary, path)
+}
+
+/// The FNV-1a hash of `parts`, each ended by a zero byte, in hex. It is the same in
+/// every build, so it can name things on disk.
+pub fn hash(parts: &[String]) -> String {
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    let mut feed = |bytes: &[u8]| {
-        for byte in bytes.iter().chain(&[0]) {
+    for part in parts {
+        for byte in part.as_bytes().iter().chain(&[0]) {
             hash ^= u64::from(*byte);
             hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
         }
-    };
-    feed(file.old_path.as_deref().unwrap_or_default().as_bytes());
-    feed(format!("{:?}", file.status).as_bytes());
-    for section in &file.sections {
-        feed(section.id.as_bytes());
-        feed(format!("{:?}", section.load_state).as_bytes());
-        feed(section.summary.as_deref().unwrap_or_default().as_bytes());
-        feed(section.identity.as_deref().unwrap_or_default().as_bytes());
-        feed(section.patch.as_bytes());
     }
     format!("{hash:016x}")
 }
@@ -177,15 +196,8 @@ impl Viewed {
         let Ok(text) = serde_json::to_string_pretty(&repositories) else {
             return;
         };
-        let temporary = path.with_extension("json.tmp");
-        let written = path
-            .parent()
-            .map_or(Ok(()), std::fs::create_dir_all)
-            .and_then(|()| std::fs::write(&temporary, text));
         // Viewed marks are a convenience, so a failed save only loses them for later runs.
-        if written.is_ok() {
-            let _ = std::fs::rename(&temporary, path);
-        }
+        let _ = replace_file(path, &text);
     }
 }
 
@@ -317,5 +329,17 @@ mod tests {
             Viewed::load(Some(store.clone()), Path::new("/repo/one")).file(&file, &fingerprint)
         );
         assert!(!Viewed::load(Some(store), Path::new("/repo/three")).file(&file, &fingerprint));
+    }
+
+    #[test]
+    fn saving_keeps_clear_of_another_writers_temporary_file() {
+        let directory = tempfile::TempDir::new().unwrap();
+        let store = directory.path().join("viewed.json");
+        // What another corex would write through, in the way.
+        std::fs::create_dir(directory.path().join("viewed.json.tmp")).unwrap();
+        let file = file(TWO_HUNKS);
+        let fingerprint = fingerprint(&file);
+        Viewed::load(Some(store.clone()), Path::new("/repo")).toggle_file(&file, &fingerprint);
+        assert!(Viewed::load(Some(store), Path::new("/repo")).file(&file, &fingerprint));
     }
 }
