@@ -8,6 +8,7 @@ mod rows;
 mod text;
 mod tree;
 mod view;
+pub mod viewed;
 
 use std::io::stdout;
 
@@ -31,6 +32,7 @@ pub fn run(
     style: DiffStyle,
     keymap: keys::Keymap,
     walkthrough: Option<corex_core::walkthrough::Walkthrough>,
+    viewed: viewed::Viewed,
 ) -> Result<()> {
     // Ask before raw mode starts, so the terminal's answer isn't read as keys.
     let mode = highlight::Mode::detect();
@@ -46,7 +48,7 @@ pub fn run(
         .and_then(|()| {
             event_loop(
                 &mut terminal,
-                App::new(state, label, style, keymap, mode, walkthrough),
+                App::new(state, label, style, keymap, mode, walkthrough, viewed),
             )
         });
     let _ = execute!(stdout(), DisableMouseCapture);

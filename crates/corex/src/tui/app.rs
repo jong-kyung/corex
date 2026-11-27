@@ -11,8 +11,9 @@ use ratatui::layout::{Position, Rect};
 use super::highlight::{Highlighter, Mode, Palette};
 use super::keys::{Action, Keymap};
 use super::narrative::{self, Outline};
-use super::rows::{self, Code, DiffStyle, Rows};
+use super::rows::{self, Code, DiffStyle, Row, Rows};
 use super::tree::{self, Entry};
+use super::viewed::{self, Marks, Viewed};
 
 /// Cells per sideways scroll step.
 const PAN: isize = 8;
@@ -59,6 +60,10 @@ pub struct App {
     pub visited: Vec<bool>,
     /// The first file each stop shows, worked out once for the next-stop footer.
     pub first_files: Vec<String>,
+    pub viewed: Viewed,
+    /// Each file's fingerprint, which viewed marks are checked against.
+    fingerprints: Vec<String>,
+    pub marks: Marks,
     /// The first item of each chapter, then the support item.
     chapter_starts: Vec<usize>,
     pub tree: Vec<Entry>,
@@ -110,8 +115,11 @@ impl App {
         keymap: Keymap,
         mode: Mode,
         walkthrough: Option<Walkthrough>,
+        viewed: Viewed,
     ) -> Self {
         let code = rows::highlight(&state.files, &Highlighter::new(mode));
+        let fingerprints: Vec<String> = state.files.iter().map(viewed::fingerprint).collect();
+        let marks = Marks::new(&viewed, &state.files, &fingerprints);
         let counts: Vec<LineCount> = state.files.iter().map(line_count).collect();
         let mut totals = [LineCount::default(); 4];
         for (file, count) in state.files.iter().zip(&counts) {
@@ -123,14 +131,14 @@ impl App {
             totals[slot] += *count;
             totals[3] += *count;
         }
-        let tree_rows = rows::build(&state.files, &code, style);
+        let tree_rows = rows::build(&state.files, &code, style, &marks);
         let first_files = walkthrough.as_ref().map_or_else(Vec::new, |walkthrough| {
             narrative::first_files(&state.files, walkthrough)
         });
         let (view, rows, stash, visited, chapter_starts) = match &walkthrough {
             Some(walkthrough) => {
                 // Built for a guessed width; the first frame rebuilds it for the real one.
-                let rows = narrative::build(&state.files, &code, walkthrough, style, 80);
+                let rows = narrative::build(&state.files, &code, walkthrough, style, 80, &marks);
                 let stash = Stash {
                     rows: tree_rows,
                     scroll: 0,
@@ -163,6 +171,9 @@ impl App {
             outline_width: 0,
             visited,
             first_files,
+            viewed,
+            fingerprints,
+            marks,
             chapter_starts,
             code,
             palette: Palette::new(mode),
@@ -318,6 +329,7 @@ impl App {
             walkthrough,
             self.style,
             width,
+            &self.marks,
         ))
     }
 
@@ -335,7 +347,82 @@ impl App {
 
     pub fn set_style(&mut self, style: DiffStyle) {
         self.style = style;
-        let tree = rows::build(&self.state.files, &self.code, style);
+        self.rebuild();
+    }
+
+    /// Marks or unmarks the selected file, or every card of the selected walkthrough
+    /// stop: all of them are unmarked when all are viewed, and marked otherwise.
+    fn toggle_viewed(&mut self) {
+        match self.view {
+            View::Tree => {
+                if self.selected < self.state.files.len() {
+                    self.toggle_file_viewed(self.selected);
+                }
+            }
+            View::Walkthrough => {
+                let Some(&start) = self.rows.item_starts.get(self.selected) else {
+                    return;
+                };
+                let end = self
+                    .rows
+                    .item_starts
+                    .get(self.selected + 1)
+                    .copied()
+                    .unwrap_or(self.rows.rows.len());
+                let cards: Vec<(usize, Vec<String>, bool)> = self.rows.rows[start..end]
+                    .iter()
+                    .filter_map(|row| match row {
+                        Row::Card {
+                            file,
+                            hunks,
+                            viewed,
+                            ..
+                        } => Some((*file, hunks.clone(), *viewed)),
+                        _ => None,
+                    })
+                    .collect();
+                let all_viewed = cards.iter().all(|(_, _, viewed)| *viewed);
+                for (file, hunks, viewed) in cards {
+                    if viewed == all_viewed {
+                        self.viewed.toggle_hunks(
+                            &self.state.files[file],
+                            &self.fingerprints[file],
+                            &hunks,
+                        );
+                    }
+                }
+                self.refresh_marks();
+            }
+        }
+    }
+
+    fn toggle_file_viewed(&mut self, file: usize) {
+        self.viewed
+            .toggle_file(&self.state.files[file], &self.fingerprints[file]);
+        self.refresh_marks();
+    }
+
+    fn refresh_marks(&mut self) {
+        self.marks = Marks::new(&self.viewed, &self.state.files, &self.fingerprints);
+        self.rebuild();
+    }
+
+    /// A click on a file or card header toggles that file or card, like a checkbox.
+    fn click_header(&mut self, row: usize) {
+        match self.rows.rows.get(row).cloned() {
+            Some(Row::File(file)) => self.toggle_file_viewed(file),
+            Some(Row::Card { file, hunks, .. }) => {
+                self.viewed
+                    .toggle_hunks(&self.state.files[file], &self.fingerprints[file], &hunks);
+                self.refresh_marks();
+            }
+            _ => {}
+        }
+    }
+
+    /// Rebuilds the rows of both views after the style or the viewed marks change.
+    fn rebuild(&mut self) {
+        let tree = rows::build(&self.state.files, &self.code, self.style, &self.marks);
         let (active, stashed) = match self.view {
             View::Tree => {
                 let width = self.stash.as_ref().map(|stash| stash.rows.wrap_width);
@@ -357,6 +444,8 @@ impl App {
         }
         self.scroll = rebase(&self.rows, &active, self.scroll, self.selected);
         self.rows = active;
+        let max = self.max_scroll();
+        self.scroll = self.scroll.min(max);
     }
 
     /// Switches between the walkthrough and the file tree, each keeping its place.
@@ -415,6 +504,7 @@ impl App {
                 });
             }
             Action::ToggleView => self.toggle_view(),
+            Action::ToggleViewed => self.toggle_viewed(),
             _ if self.focus == Focus::Files => self.handle_files_action(action),
             Action::ScrollDown => self.scroll_by(1),
             Action::ScrollUp => self.scroll_by(-1),
@@ -488,6 +578,7 @@ impl App {
             }
             MouseEventKind::Down(MouseButton::Left) if self.diff_area.contains(position) => {
                 self.focus = Focus::Diff;
+                self.click_header(self.scroll + usize::from(mouse.row - self.diff_area.y));
             }
             _ => {}
         }

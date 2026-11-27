@@ -36,8 +36,18 @@ struct Session {
 }
 
 impl Session {
-    /// Starts corex in `repo` with its own config home, so the user's config can't leak in.
+    /// Starts corex in `repo` with its own config and state homes, so the user's config
+    /// can't leak in and viewed marks can't leak out.
     fn start(repo: &Repo, args: &[&str], config: Option<&str>) -> Self {
+        Self::start_with_state(repo, args, config, &TempDir::new().unwrap())
+    }
+
+    fn start_with_state(
+        repo: &Repo,
+        args: &[&str],
+        config: Option<&str>,
+        state_home: &TempDir,
+    ) -> Self {
         let config_home = TempDir::new().unwrap();
         if let Some(config) = config {
             std::fs::create_dir(config_home.path().join("corex")).unwrap();
@@ -55,6 +65,7 @@ impl Session {
         command.cwd(repo.path());
         command.env("TERM", "xterm-256color");
         command.env("XDG_CONFIG_HOME", config_home.path());
+        command.env("XDG_STATE_HOME", state_home.path());
         let child = pair.slave.spawn_command(command).unwrap();
         drop(pair.slave);
 
@@ -322,4 +333,22 @@ fn a_walkthrough_file_opens_the_walkthrough_view() {
     });
     session.send(b"q");
     assert!(session.wait_exit().success());
+}
+
+#[test]
+fn viewed_marks_survive_a_restart() {
+    let repo = review();
+    let state_home = TempDir::new().unwrap();
+    let mut session = Session::start_with_state(&repo, &[], None, &state_home);
+    session.wait_for("▾ src/app.rs");
+    session.send(b"v");
+    session.wait_for("▸ src/app.rs");
+    session.send(b"q");
+    assert!(session.wait_exit().success());
+
+    let mut session = Session::start_with_state(&repo, &[], None, &state_home);
+    session.wait_for("▸ src/app.rs");
+    session.send(b"q");
+    assert!(session.wait_exit().success());
+    assert!(state_home.path().join("corex/viewed.json").exists());
 }

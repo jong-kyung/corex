@@ -54,6 +54,9 @@ pub struct Section {
     pub binary: bool,
     pub load_state: LoadState,
     pub summary: Option<String>,
+    /// Identifies the content when the patch can't, such as a binary file or one too
+    /// large to read, so a later change to it still looks different.
+    pub identity: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

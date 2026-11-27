@@ -200,6 +200,16 @@ pub(super) fn read(root: &Path, comparison: &Comparison) -> Result<Vec<ChangedFi
                     kind: SectionKind::Commit,
                     binary: binary || is_binary_patch(&patch),
                     load_state,
+                    // The id names only the new side, so content without a patch is told
+                    // apart by both commits. Different bases may then hold the same bytes,
+                    // which only errs toward review.
+                    identity: patch.is_empty().then(|| {
+                        format!(
+                            "{}..{}",
+                            comparison.old_ref.as_deref().unwrap_or_default(),
+                            comparison.new_ref
+                        )
+                    }),
                     patch,
                     summary,
                 }],

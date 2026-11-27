@@ -8,6 +8,7 @@ use corex_core::summary::LineCount;
 
 use super::highlight::{Highlighter, LineColors, changed_words};
 use super::text::{sanitize, width};
+use super::viewed::Marks;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DiffStyle {
@@ -34,11 +35,14 @@ pub enum Row {
     SupportTitle,
     /// One wrapped line of a stop's prose.
     Prose(String),
-    /// A file's hunks within a walkthrough stop, with their line counts.
+    /// A file's hunks within a walkthrough stop, with their line counts. A viewed card
+    /// is collapsed to this header.
     Card {
         file: usize,
         section: usize,
         count: LineCount,
+        hunks: Vec<String>,
+        viewed: bool,
     },
     /// Lines between two hunks of a card that include hunks of other stops.
     Skipped(u32),
@@ -171,12 +175,17 @@ pub struct Rows {
     pub wrap_width: u16,
 }
 
-pub fn build(files: &[ChangedFile], code: &Code, style: DiffStyle) -> Rows {
+/// The rows of the file tree view. A viewed file is collapsed to its header.
+pub fn build(files: &[ChangedFile], code: &Code, style: DiffStyle, marks: &Marks) -> Rows {
     let mut out = Rows::default();
     let mut largest = 0;
     for (index, file) in files.iter().enumerate() {
         out.item_starts.push(out.rows.len());
         out.rows.push(Row::File(index));
+        if marks.files.get(index) == Some(&true) {
+            out.rows.push(Row::Spacer);
+            continue;
+        }
         for (section, hunks) in file.sections.iter().zip(&code[index]) {
             if file.sections.len() > 1 {
                 out.rows.push(Row::Section(section.kind));
