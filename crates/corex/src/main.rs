@@ -1,6 +1,3 @@
-mod cli;
-mod tui;
-
 use std::process::ExitCode;
 
 use anyhow::{Context, Result, bail};
@@ -9,7 +6,8 @@ use corex_core::repo::{Options, read_state};
 use corex_core::source::{Source, parse_target};
 use corex_core::walkthrough;
 
-use crate::cli::Cli;
+use corex::cli::Cli;
+use corex::tui;
 
 fn main() -> ExitCode {
     match run(Cli::parse()) {
@@ -53,7 +51,7 @@ fn run(cli: Cli) -> Result<()> {
     tui::run(
         state,
         describe(target.source.as_ref()),
-        tui::DiffStyle::Split,
+        tui::rows::DiffStyle::Split,
     )
 }
 
