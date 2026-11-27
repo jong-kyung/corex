@@ -738,7 +738,8 @@ fn a_question_about_a_line_gets_the_agents_answer() {
     let env = [("COREX_CLAUDE_PATH", program.to_str().unwrap())];
     let mut session = Session::start_with(&repo, &[], None, &TempDir::new().unwrap(), &env);
     session.wait_for("fn top() {}");
-    session.send(b"a");
+    // The cursor starts on the file header, one row above the first line of code.
+    session.send(b"ja");
     session.wait_for("Ask claude sonnet about src/app.rs:1");
     session.send("왜 바꿨나요?\r".as_bytes());
     session.wait_for("This change names the top function.");

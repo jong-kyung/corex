@@ -615,11 +615,11 @@ fn switching_style_in_one_view_keeps_the_other_views_place() {
     let (start, end) = (app.rows.item_starts[1], app.rows.item_starts[2]);
     assert_eq!(app.selected, 1);
     assert!(
-        (start..end).contains(&app.scroll),
+        (start..end).contains(&app.cursor),
         "row {} is inside the second stop, rows {start}..{end}",
-        app.scroll
+        app.cursor
     );
-    assert_eq!(app.scroll, start + 1, "the offset into the stop survives");
+    assert_eq!(app.cursor, start + 1, "the offset into the stop survives");
 }
 
 #[test]
@@ -823,11 +823,19 @@ fn a_long_failure_leaves_room_for_the_change_notice() {
 }
 
 #[test]
-fn asking_about_the_first_code_line_shown() {
+fn asking_about_the_line_under_the_cursor() {
     let mut app = app(DiffStyle::Unified);
     app.agent = "claude".into();
     render(&mut app, 110, 30);
     press(&mut app, KeyCode::Char('n'));
+    press(&mut app, KeyCode::Char('a'));
+    assert!(
+        app.composer.is_none(),
+        "a file header has no line to ask about"
+    );
+    while app.target_at(app.cursor, false).is_none() {
+        press(&mut app, KeyCode::Char('j'));
+    }
     press(&mut app, KeyCode::Char('a'));
     let target = &app.composer.as_ref().expect("a opens the composer").target;
     assert_eq!(target.label(), "src/lib.rs:1 (old)", "the staged deletion");
@@ -875,4 +883,126 @@ fn clicking_code_asks_about_that_side_of_the_line() {
     let (left, right) = (app.diff_area.x + 4, app.diff_area.right() - 4);
     assert_eq!(click(&mut app, left).as_deref(), Some("src/lib.rs:1 (old)"));
     assert_eq!(click(&mut app, right).as_deref(), Some("src/lib.rs:1"));
+}
+
+#[test]
+fn the_cursor_moves_and_the_view_keeps_a_margin() {
+    let mut app = app(DiffStyle::Unified);
+    render(&mut app, 110, 12);
+    let page = usize::from(app.diff_area.height);
+    for step in 1..=page {
+        press(&mut app, KeyCode::Char('j'));
+        assert_eq!(app.cursor, step);
+        assert_eq!(
+            app.scroll,
+            (step + 3 + 1).saturating_sub(page),
+            "after {step} steps"
+        );
+    }
+    // Back up: the view follows only once the cursor nears the top.
+    let scroll = app.scroll;
+    press(&mut app, KeyCode::Char('k'));
+    assert_eq!(app.scroll, scroll);
+    for _ in 0..page {
+        press(&mut app, KeyCode::Char('k'));
+    }
+    assert_eq!((app.cursor, app.scroll), (0, 0));
+
+    // The wheel moves the view and pulls the cursor inside the margin.
+    app.handle_mouse(MouseEvent {
+        kind: MouseEventKind::ScrollDown,
+        column: 60,
+        row: 5,
+        modifiers: KeyModifiers::NONE,
+    });
+    assert_eq!((app.scroll, app.cursor), (3, 6));
+}
+
+#[test]
+fn the_sidebar_follows_the_cursor_to_the_last_file() {
+    let mut app = app(DiffStyle::Unified);
+    render(&mut app, 110, 30);
+    press(&mut app, KeyCode::Char('G'));
+    assert_eq!(
+        app.selected,
+        app.state.files.len() - 1,
+        "README.md, which can't reach the top"
+    );
+    press(&mut app, KeyCode::Char('p'));
+    assert_eq!(
+        app.cursor,
+        app.rows.item_starts[app.state.files.len() - 1],
+        "p goes to its header first"
+    );
+}
+
+#[test]
+fn o_moves_the_cursor_between_sides_of_a_split_diff() {
+    let mut app = app(DiffStyle::Split);
+    render(&mut app, 120, 30);
+    press(&mut app, KeyCode::Char('n'));
+    while app.target_at(app.cursor, false).is_none() {
+        press(&mut app, KeyCode::Char('j'));
+    }
+    press(&mut app, KeyCode::Char('a'));
+    assert_eq!(
+        app.composer.take().unwrap().target.label(),
+        "src/lib.rs:1",
+        "new by default"
+    );
+    press(&mut app, KeyCode::Char('o'));
+    press(&mut app, KeyCode::Char('a'));
+    assert_eq!(
+        app.composer.take().unwrap().target.label(),
+        "src/lib.rs:1 (old)"
+    );
+
+    // The reversed line numbers show the side.
+    let mut terminal = Terminal::new(TestBackend::new(120, 30)).unwrap();
+    terminal.draw(|frame| view::draw(frame, &mut app)).unwrap();
+    let y = app.diff_area.y + (app.cursor - app.scroll) as u16;
+    let reversed = |x: u16| {
+        terminal.backend().buffer()[(x, y)]
+            .modifier
+            .contains(ratatui::style::Modifier::REVERSED)
+    };
+    let right = app.diff_area.x + app.diff_area.width.saturating_sub(1) / 2 + 1;
+    assert!(reversed(app.diff_area.x) && !reversed(right));
+}
+
+#[test]
+fn viewed_in_a_walkthrough_follows_the_cursor() {
+    let mut app = walkthrough_app();
+    render(&mut app, 110, 40);
+    // The second stop has two cards for src/lib.rs: staged, then unstaged.
+    press(&mut app, KeyCode::Char('n'));
+    let second = app
+        .rows
+        .rows
+        .iter()
+        .enumerate()
+        .skip(app.cursor)
+        .filter(|(_, row)| matches!(row, super::rows::Row::Card { file: 1, .. }))
+        .nth(1)
+        .unwrap()
+        .0;
+    // Two rows into the card's code.
+    while app.cursor < second + 2 {
+        press(&mut app, KeyCode::Char('j'));
+    }
+    press(&mut app, KeyCode::Char('v'));
+    let screen = render(&mut app, 110, 40);
+    assert!(screen.contains("▾ src/lib.rs · staged") && screen.contains("▸ src/lib.rs · unstaged"));
+    assert!(
+        matches!(
+            app.rows.rows[app.cursor],
+            super::rows::Row::Card { viewed: true, .. }
+        ),
+        "the cursor rests on the collapsed card"
+    );
+
+    // From the stop's title, v takes the whole stop.
+    press(&mut app, KeyCode::Char('p'));
+    press(&mut app, KeyCode::Char('v'));
+    assert!(app.marks.files[1]);
 }

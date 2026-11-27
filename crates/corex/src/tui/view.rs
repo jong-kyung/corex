@@ -6,7 +6,7 @@ use corex_core::summary::LineCount;
 use corex_core::walkthrough::Importance;
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Position, Rect};
-use ratatui::style::{Color, Style, Stylize};
+use ratatui::style::{Color, Modifier, Style, Stylize};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Clear, Paragraph};
 
@@ -59,6 +59,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
             .len()
             .saturating_sub(usize::from(diff.height).max(1)),
     );
+    app.reveal_cursor();
     draw_diff(frame, app, diff);
     draw_hints(frame, app, bottom);
     if app.show_help {
@@ -399,6 +400,39 @@ fn draw_diff(frame: &mut Frame, app: &App, area: Rect) {
         })
         .collect();
     frame.render_widget(Paragraph::new(lines), area);
+    draw_cursor(frame, app, area);
+}
+
+/// Marks the cursor's row: the line numbers on its side are reversed, and a row without
+/// them shows a bar in its first cell, or reverses that cell when it holds text.
+fn draw_cursor(frame: &mut Frame, app: &App, area: Rect) {
+    let Some(offset) = app
+        .cursor
+        .checked_sub(app.scroll)
+        .filter(|offset| *offset < usize::from(area.height))
+    else {
+        return;
+    };
+    let y = area.y + offset as u16;
+    let numbers = app.rows.number_width as u16;
+    let (from, cells) = match app.rows.rows.get(app.cursor) {
+        Some(Row::Line(_)) => (area.x, 2 * numbers + 1),
+        Some(Row::Pair(..)) if app.cursor_old => (area.x, numbers),
+        Some(Row::Pair(..)) => (area.x + area.width.saturating_sub(1) / 2 + 1, numbers),
+        _ => {
+            let cell = &mut frame.buffer_mut()[(area.x, y)];
+            if cell.symbol() == " " {
+                cell.set_symbol("▌");
+            } else {
+                cell.modifier.insert(Modifier::REVERSED);
+            }
+            return;
+        }
+    };
+    let buffer = frame.buffer_mut();
+    for x in from..from.saturating_add(cells).min(area.right()) {
+        buffer[(x, y)].modifier.insert(Modifier::REVERSED);
+    }
 }
 
 /// A stop's number and title, with a badge for critical or context stops.
@@ -757,7 +791,7 @@ fn status_letter(status: FileStatus) -> Span<'static> {
 fn draw_hints(frame: &mut Frame, app: &App, area: Rect) {
     let hints: &[(&[Action], &str)] = match (app.focus, app.view) {
         (Focus::Diff, View::Walkthrough) => &[
-            (&[Action::ScrollDown, Action::ScrollUp], "scroll"),
+            (&[Action::ScrollDown, Action::ScrollUp], "move"),
             (&[Action::NextFile, Action::PreviousFile], "stop"),
             (&[Action::NextChapter, Action::PreviousChapter], "chapter"),
             (&[Action::NextHunk, Action::PreviousHunk], "hunk"),
@@ -767,7 +801,7 @@ fn draw_hints(frame: &mut Frame, app: &App, area: Rect) {
             (&[Action::Quit], "quit"),
         ],
         (Focus::Diff, View::Tree) if app.walkthrough.is_some() => &[
-            (&[Action::ScrollDown, Action::ScrollUp], "scroll"),
+            (&[Action::ScrollDown, Action::ScrollUp], "move"),
             (&[Action::NextFile, Action::PreviousFile], "file"),
             (&[Action::NextHunk, Action::PreviousHunk], "hunk"),
             (&[Action::ToggleView], "walkthrough"),
@@ -776,7 +810,7 @@ fn draw_hints(frame: &mut Frame, app: &App, area: Rect) {
             (&[Action::Quit], "quit"),
         ],
         (Focus::Diff, View::Tree) => &[
-            (&[Action::ScrollDown, Action::ScrollUp], "scroll"),
+            (&[Action::ScrollDown, Action::ScrollUp], "move"),
             (&[Action::ScrollLeft, Action::ScrollRight], "pan"),
             (&[Action::NextFile, Action::PreviousFile], "file"),
             (&[Action::NextHunk, Action::PreviousHunk], "hunk"),

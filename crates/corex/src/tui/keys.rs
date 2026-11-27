@@ -31,6 +31,7 @@ pub enum Action {
     Refresh,
     Ask,
     ShowAnswer,
+    SwitchSide,
     ToggleDiffStyle,
     ToggleFocus,
     Select,
@@ -39,7 +40,7 @@ pub enum Action {
 }
 
 impl Action {
-    pub const ALL: [Action; 27] = [
+    pub const ALL: [Action; 28] = [
         Action::ScrollDown,
         Action::ScrollUp,
         Action::ScrollLeft,
@@ -62,6 +63,7 @@ impl Action {
         Action::Refresh,
         Action::Ask,
         Action::ShowAnswer,
+        Action::SwitchSide,
         Action::ToggleDiffStyle,
         Action::ToggleFocus,
         Action::Select,
@@ -75,12 +77,12 @@ impl Action {
             Action::ScrollDown => (
                 "scroll_down",
                 &["j", "down"],
-                "scroll down, or select the next file",
+                "move down, or select the next file",
             ),
             Action::ScrollUp => (
                 "scroll_up",
                 &["k", "up"],
-                "scroll up, or select the previous file",
+                "move up, or select the previous file",
             ),
             Action::ScrollLeft => ("scroll_left", &["h", "left"], "scroll the code left"),
             Action::ScrollRight => ("scroll_right", &["l", "right"], "scroll the code right"),
@@ -104,12 +106,9 @@ impl Action {
             ),
             Action::Regenerate => ("regenerate", &["R"], "write the walkthrough again"),
             Action::Refresh => ("refresh", &["r"], "read the changes again"),
-            Action::Ask => (
-                "ask",
-                &["a"],
-                "ask the agent about the first code line shown",
-            ),
+            Action::Ask => ("ask", &["a"], "ask the agent about the cursor's line"),
             Action::ShowAnswer => ("show_answer", &["A"], "show the last answer again"),
+            Action::SwitchSide => ("switch_side", &["o"], "move the cursor to the other side"),
             Action::ToggleDiffStyle => ("toggle_diff_style", &["s"], "switch split and unified"),
             Action::ToggleFocus => (
                 "toggle_focus",
@@ -331,6 +330,13 @@ mod tests {
 
     fn key(code: KeyCode, modifiers: KeyModifiers) -> KeyEvent {
         KeyEvent::new(code, modifiers)
+    }
+
+    #[test]
+    fn descriptions_fit_the_help() {
+        for action in Action::ALL {
+            assert!(action.description().len() <= 40, "{action:?}");
+        }
     }
 
     #[test]
