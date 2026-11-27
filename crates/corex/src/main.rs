@@ -37,7 +37,10 @@ fn run(cli: Cli) -> Result<()> {
         Some(path) => format!("invalid {}", path.display()),
         None => "invalid config".to_owned(),
     })?;
-    let state = read_state(&target.repo, target.source.as_ref(), Options::default())?;
+    let options = Options {
+        show_whitespace: config.show_whitespace,
+    };
+    let state = read_state(&target.repo, target.source.as_ref(), options)?;
 
     let walkthrough = match &cli.walkthrough_file {
         Some(path) => {
@@ -55,10 +58,11 @@ fn run(cli: Cli) -> Result<()> {
     tui::run(
         state,
         describe(target.source.as_ref()),
-        tui::DiffStyle::Split,
+        config.diff_style,
         keymap,
         walkthrough,
         viewed,
+        config.theme.mode(),
     )
 }
 

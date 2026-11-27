@@ -10,8 +10,10 @@ use super::highlight::{Highlighter, LineColors, changed_words};
 use super::text::{sanitize, width};
 use super::viewed::Marks;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum DiffStyle {
+    #[default]
     Split,
     Unified,
 }
