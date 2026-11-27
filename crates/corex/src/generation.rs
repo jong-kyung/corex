@@ -100,17 +100,23 @@ impl Generator {
         prompt::request(state, self.source.as_ref(), custom, previous)
     }
 
-    /// Names the answer by everything that shapes it. The previous walkthrough is left
-    /// out, so regenerating replaces the answer for the review rather than adding one.
+    /// Names the answer by everything that shapes it, and by every file's whole diff,
+    /// which the prompt only shows cut to a budget. The previous walkthrough is left out,
+    /// so regenerating replaces the answer for the review rather than adding one.
     fn cache_path(&self, state: &ReviewState) -> Option<PathBuf> {
-        let key = viewed::hash(&[
+        let mut parts = vec![
             CACHE_VERSION.to_owned(),
             self.settings.agent.name().to_owned(),
             self.settings.model.clone().unwrap_or_default(),
             self.settings.effort.clone().unwrap_or_default(),
             prompt::response_schema().to_string(),
             self.request(state, None).prompt,
-        ]);
+        ];
+        for file in &state.files {
+            parts.push(file.path.clone());
+            parts.push(viewed::fingerprint(file));
+        }
+        let key = viewed::hash(&parts);
         Some(self.cache.as_ref()?.join(format!("{key}.json")))
     }
 }
@@ -168,5 +174,59 @@ fn parse_answer(answer: &str) -> anyhow::Result<serde_json::Value> {
     match (start, end) {
         (Some(start), Some(end)) if start < end => Ok(serde_json::from_str(&answer[start..=end])?),
         _ => anyhow::bail!("The agent did not return JSON."),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use corex_core::repo::{ChangedFile, FileStatus, LoadState, Section, SectionKind};
+
+    use super::*;
+    use crate::agent::Agent;
+
+    fn state(patch: &str) -> ReviewState {
+        let section = Section {
+            id: "a.rs:unstaged".into(),
+            kind: SectionKind::Unstaged,
+            patch: patch.into(),
+            binary: false,
+            load_state: LoadState::Ready,
+            summary: None,
+            identity: None,
+        };
+        let file = ChangedFile {
+            path: "a.rs".into(),
+            old_path: None,
+            status: FileStatus::Modified,
+            generated: false,
+            sections: vec![section],
+        };
+        ReviewState {
+            root: "/repo".into(),
+            files: vec![file],
+        }
+    }
+
+    #[test]
+    fn the_cache_key_sees_changes_past_the_prompt_excerpts() {
+        let generator = Generator {
+            source: None,
+            settings: Settings {
+                agent: Agent::Claude,
+                model: None,
+                effort: None,
+            },
+            custom_prompt: None,
+            cache: Some("/cache".into()),
+        };
+        // The prompt keeps the first 8,000 characters of this hunk, so the last line
+        // differs only past the excerpt.
+        let patch = |last: &str| format!("@@ -1,2 +1,2 @@\n-{}\n+{last}\n", "x".repeat(9_000));
+        let (before, after) = (state(&patch("one")), state(&patch("two")));
+        assert_eq!(
+            generator.request(&before, None).prompt,
+            generator.request(&after, None).prompt
+        );
+        assert_ne!(generator.cache_path(&before), generator.cache_path(&after));
     }
 }
