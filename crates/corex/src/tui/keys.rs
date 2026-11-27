@@ -1,7 +1,5 @@
 //! Key bindings in herdr's format: an action maps to one key or a list of keys, as in
-//! `scroll_down = ["j", "down", "ㅓ"]`. Letter defaults also list the Hangul jamo on
-//! the same key of the 2-set layout so they work with Korean input. Shifted letters
-//! skip it, because `g` and `G` both type `ㅎ`.
+//! `scroll_down = ["j", "down"]`.
 
 use std::collections::HashMap;
 
@@ -60,35 +58,27 @@ impl Action {
         match self {
             Action::ScrollDown => (
                 "scroll_down",
-                &["j", "down", "ㅓ"],
+                &["j", "down"],
                 "scroll down, or select the next file",
             ),
             Action::ScrollUp => (
                 "scroll_up",
-                &["k", "up", "ㅏ"],
+                &["k", "up"],
                 "scroll up, or select the previous file",
             ),
-            Action::ScrollLeft => ("scroll_left", &["h", "left", "ㅗ"], "scroll the code left"),
-            Action::ScrollRight => (
-                "scroll_right",
-                &["l", "right", "ㅣ"],
-                "scroll the code right",
-            ),
+            Action::ScrollLeft => ("scroll_left", &["h", "left"], "scroll the code left"),
+            Action::ScrollRight => ("scroll_right", &["l", "right"], "scroll the code right"),
             Action::HalfPageDown => ("half_page_down", &["ctrl+d"], "scroll half a page down"),
             Action::HalfPageUp => ("half_page_up", &["ctrl+u"], "scroll half a page up"),
             Action::PageDown => ("page_down", &["pagedown"], "scroll a page down"),
             Action::PageUp => ("page_up", &["pageup"], "scroll a page up"),
-            Action::Top => ("top", &["g", "home", "ㅎ"], "jump to the top"),
+            Action::Top => ("top", &["g", "home"], "jump to the top"),
             Action::Bottom => ("bottom", &["G", "end"], "jump to the bottom"),
-            Action::NextFile => ("next_file", &["n", "ㅜ"], "next file"),
-            Action::PreviousFile => ("previous_file", &["p", "ㅔ"], "previous file"),
+            Action::NextFile => ("next_file", &["n"], "next file"),
+            Action::PreviousFile => ("previous_file", &["p"], "previous file"),
             Action::NextHunk => ("next_hunk", &["]"], "next hunk"),
             Action::PreviousHunk => ("previous_hunk", &["["], "previous hunk"),
-            Action::ToggleDiffStyle => (
-                "toggle_diff_style",
-                &["s", "ㄴ"],
-                "switch split and unified",
-            ),
+            Action::ToggleDiffStyle => ("toggle_diff_style", &["s"], "switch split and unified"),
             Action::ToggleFocus => (
                 "toggle_focus",
                 &["tab", "shift+tab"],
@@ -96,7 +86,7 @@ impl Action {
             ),
             Action::Select => ("select", &["enter"], "show the selected file"),
             Action::Help => ("help", &["?"], "show this help"),
-            Action::Quit => ("quit", &["q", "ㅂ"], "quit"),
+            Action::Quit => ("quit", &["q"], "quit"),
         }
     }
 
@@ -377,7 +367,8 @@ mod tests {
         );
         assert_eq!(
             keymap.action(key(KeyCode::Char('ㅓ'), KeyModifiers::NONE)),
-            Some(Action::ScrollDown)
+            None,
+            "Korean input is left to the Rex integration"
         );
         assert_eq!(
             keymap.action(key(KeyCode::Char('d'), KeyModifiers::CONTROL)),

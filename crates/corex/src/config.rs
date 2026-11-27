@@ -80,16 +80,16 @@ mod tests {
     fn reads_keys_like_herdr() {
         let config = parse(
             r#"
-            # Letter chords also bind the Hangul jamo on the same key.
+            # Each action takes one key or a list.
             [keys]
-            next_file = ["n", "ㅜ"]
+            next_file = ["n", "f"]
             quit = "q"
             "#,
         )
         .unwrap();
         assert_eq!(
             config.keys["next_file"],
-            Binding::Many(vec!["n".into(), "ㅜ".into()])
+            Binding::Many(vec!["n".into(), "f".into()])
         );
         assert_eq!(config.keys["quit"], Binding::One("q".into()));
         assert!(

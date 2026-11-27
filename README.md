@@ -12,9 +12,9 @@ corex reads key bindings from `config.toml` in `$XDG_CONFIG_HOME/corex`, or in `
 
 ```toml
 [keys]
-next_file = ["n", "ㅜ"]
+next_file = ["n", "f"]
 toggle_diff_style = "ctrl+s"
 help = ""
 ```
 
-A key is a character or a key name such as `enter`, `tab`, `down`, `pagedown`, or `f5`, with optional `ctrl`, `alt`, `shift`, or `cmd` modifiers joined by `+`. A capital letter means Shift. Letter defaults also list the Hangul jamo on the same key so they work with Korean input, except for shifted letters, because `g` and `G` both type `ㅎ`. Ctrl-C always quits. Press `?` in corex to see every action and its keys.
+A key is a character or a key name such as `enter`, `tab`, `down`, `pagedown`, or `f5`, with optional `ctrl`, `alt`, `shift`, or `cmd` modifiers joined by `+`. A capital letter means Shift. Ctrl-C always quits. Press `?` in corex to see every action and its keys.
