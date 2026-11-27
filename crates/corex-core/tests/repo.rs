@@ -571,3 +571,36 @@ fn the_watch_signature_changes_with_the_working_tree() {
     repo.commit_all("two");
     assert_ne!(signature(repo.path()).unwrap(), clean, "a new HEAD");
 }
+
+#[test]
+fn the_watch_signature_follows_a_submodules_head() {
+    use corex_core::watch::signature;
+    let inner = Repo::new();
+    inner.write("a.txt", "one\n");
+    inner.commit_all("one");
+    let repo = Repo::new();
+    repo.write("base.txt", "base\n");
+    repo.commit_all("base");
+    let url = inner.path().to_str().unwrap();
+    repo.git(&[
+        "-c",
+        "protocol.file.allow=always",
+        "submodule",
+        "add",
+        "-q",
+        url,
+        "sub",
+    ]);
+    repo.commit_all("add sub");
+
+    let commit_in_sub = |text: &str| {
+        repo.write("sub/a.txt", text);
+        repo.git(&["-C", "sub", "commit", "-q", "-am", text]);
+    };
+    commit_in_sub("two\n");
+    let moved = signature(repo.path()).unwrap();
+    // The status record stays the same for a second commit, so only the submodule's
+    // own HEAD tells them apart.
+    commit_in_sub("three\n");
+    assert_ne!(signature(repo.path()).unwrap(), moved);
+}

@@ -27,6 +27,7 @@ pub fn signature(root: &Path) -> Result<u64> {
         None,
     )?;
     let mut paths = BTreeSet::new();
+    let mut submodules = BTreeSet::new();
     let mut records = status.split(|byte| *byte == 0);
     while let Some(record) = records.next() {
         let path = match record {
@@ -40,6 +41,10 @@ pub fn signature(root: &Path) -> Result<u64> {
             [b'u', b' ', ..] => after_fields(record, 10),
             _ => continue,
         };
+        // The third field starts with S for a submodule.
+        if after_fields(record, 2).starts_with(b"S") {
+            submodules.insert(path.to_vec());
+        }
         paths.insert(path.to_vec());
     }
 
@@ -61,6 +66,14 @@ pub fn signature(root: &Path) -> Result<u64> {
                 .hash(&mut hasher),
             Err(_) => "missing".hash(&mut hasher),
         }
+    }
+    // Status shows a submodule's recorded commits and whether it moved, not where it is
+    // now, so a second commit inside it would go unnoticed.
+    for path in submodules {
+        let full = root.join(String::from_utf8_lossy(&path).as_ref());
+        git_bytes(&full, &["rev-parse", "HEAD"], None)
+            .unwrap_or_default()
+            .hash(&mut hasher);
     }
     Ok(hasher.finish())
 }
