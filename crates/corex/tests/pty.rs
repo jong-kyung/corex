@@ -616,3 +616,26 @@ fn a_walkthrough_file_that_no_longer_fits_says_so_after_a_refresh() {
     session.send(b"q");
     assert!(session.wait_exit().success());
 }
+
+#[test]
+fn a_refresh_that_stops_the_agent_tells_the_terminal() {
+    let repo = review();
+    let claude = fake_claude("exec sleep 30");
+    let mut session = start_generating(&repo, &claude, None);
+    session.wait_for("Writing a walkthrough with claude sonnet: starting");
+    // Undo every change, so the refreshed review has nothing to write about.
+    repo.write("src/app.rs", lines(200));
+    std::fs::remove_file(repo.path().join("README.md")).unwrap();
+    session.wait_for("Local changes detected");
+    session.send(b"r");
+    session.wait_for("No changes to review.");
+    session.send(b"q");
+    assert!(session.wait_exit().success());
+    let output = String::from_utf8_lossy(&session.output_after_exit()).into_owned();
+    let working = output.rfind("\x1b]7501;state=working").unwrap();
+    let idle = output.rfind("\x1b]7501;state=idle");
+    assert!(
+        idle.is_some_and(|idle| idle > working),
+        "the working report is replaced"
+    );
+}

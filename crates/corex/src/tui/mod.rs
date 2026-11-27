@@ -158,10 +158,16 @@ impl Session {
             return;
         }
         // An agent still writing about the old diff stops.
+        let stopped = app.generating();
         self.generation = None;
         let previous = app.walkthrough.take();
         app.reload(state);
         self.narrate(app, previous);
+        // The terminal heard the agent start, so it hears that it stopped, unless another
+        // took its place.
+        if stopped && !app.generating() {
+            report("idle", "Walkthrough stopped");
+        }
     }
 }
 
