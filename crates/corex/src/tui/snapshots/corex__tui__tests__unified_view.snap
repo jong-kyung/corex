@@ -2,7 +2,7 @@
 source: crates/corex/src/tui/tests.rs
 expression: "render(&mut app(DiffStyle::Unified), 110, 30)"
 ---
-" /work/corex  ·  Local changes                                                                unified         "
+" /work/corex  ·  Local changes                                                                       unified  "
 "assets/                          │▾ assets/logo.png                                                      +0 -0"
 "  U logo.png                +0 -0│  Binary file changed.                                                      "
 "src/                             │                                                                            "

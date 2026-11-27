@@ -4,6 +4,7 @@ use std::ops::Range;
 
 use corex_core::hunks::{DiffLine, HunkRange, LineKind, extract_patch_hunks};
 use corex_core::repo::{ChangedFile, FileStatus, LoadState, Section, SectionKind};
+use corex_core::summary::LineCount;
 
 use super::highlight::{Highlighter, LineColors, changed_words};
 use super::text::{sanitize, width};
@@ -27,6 +28,20 @@ pub enum Row {
     /// Explains a section without text lines, such as a binary file.
     Note(String),
     Spacer,
+    /// A walkthrough stop's title, by the stop's place in the walkthrough.
+    StopTitle(usize),
+    /// The heading of the walkthrough's support section.
+    SupportTitle,
+    /// One wrapped line of a stop's prose.
+    Prose(String),
+    /// A file's hunks within a walkthrough stop, with their line counts.
+    Card {
+        file: usize,
+        section: usize,
+        count: LineCount,
+    },
+    /// Lines between two hunks of a card that include hunks of other stops.
+    Skipped(u32),
 }
 
 /// A hunk line with its syntax colors and the words that changed against its pair.
@@ -143,21 +158,24 @@ fn pairs(lines: &[CodeLine]) -> Vec<(usize, usize)> {
 #[derive(Debug, Clone, Default)]
 pub struct Rows {
     pub rows: Vec<Row>,
-    /// The row of each file's header, by file index.
-    pub file_starts: Vec<usize>,
+    /// The first row of each item: files in the tree view, stops and then the support
+    /// section in the walkthrough view.
+    pub item_starts: Vec<usize>,
     /// The first row of every hunk, in order.
     pub hunk_starts: Vec<usize>,
     /// The widest line number, for the gutter.
     pub number_width: usize,
     /// The widest code line in terminal cells, which bounds sideways scrolling.
     pub longest_line: usize,
+    /// The width prose was wrapped to, or 0 when the rows don't depend on width.
+    pub wrap_width: u16,
 }
 
 pub fn build(files: &[ChangedFile], code: &Code, style: DiffStyle) -> Rows {
     let mut out = Rows::default();
     let mut largest = 0;
     for (index, file) in files.iter().enumerate() {
-        out.file_starts.push(out.rows.len());
+        out.item_starts.push(out.rows.len());
         out.rows.push(Row::File(index));
         for (section, hunks) in file.sections.iter().zip(&code[index]) {
             if file.sections.len() > 1 {
@@ -206,7 +224,7 @@ fn note(file: &ChangedFile, summary: Option<&str>) -> String {
 }
 
 /// Adds hunk lines. Split style pairs each run of deletions with the additions after it.
-fn push_lines(rows: &mut Vec<Row>, lines: Vec<CodeLine>, style: DiffStyle) {
+pub(super) fn push_lines(rows: &mut Vec<Row>, lines: Vec<CodeLine>, style: DiffStyle) {
     if style == DiffStyle::Unified {
         rows.extend(lines.into_iter().map(Row::Line));
         return;

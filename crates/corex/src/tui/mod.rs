@@ -3,6 +3,7 @@
 mod app;
 pub mod highlight;
 pub mod keys;
+mod narrative;
 mod rows;
 mod text;
 mod tree;
@@ -29,6 +30,7 @@ pub fn run(
     label: String,
     style: DiffStyle,
     keymap: keys::Keymap,
+    walkthrough: Option<corex_core::walkthrough::Walkthrough>,
 ) -> Result<()> {
     // Ask before raw mode starts, so the terminal's answer isn't read as keys.
     let mode = highlight::Mode::detect();
@@ -41,7 +43,12 @@ pub fn run(
     }));
     let result = execute!(stdout(), EnableMouseCapture)
         .map_err(Into::into)
-        .and_then(|()| event_loop(&mut terminal, App::new(state, label, style, keymap, mode)));
+        .and_then(|()| {
+            event_loop(
+                &mut terminal,
+                App::new(state, label, style, keymap, mode, walkthrough),
+            )
+        });
     let _ = execute!(stdout(), DisableMouseCapture);
     ratatui::restore();
     result

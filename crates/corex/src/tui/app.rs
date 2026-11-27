@@ -2,6 +2,7 @@
 
 use corex_core::repo::ReviewState;
 use corex_core::summary::{Category, LineCount, category, line_count};
+use corex_core::walkthrough::Walkthrough;
 use ratatui::crossterm::event::{
     KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
@@ -9,6 +10,7 @@ use ratatui::layout::{Position, Rect};
 
 use super::highlight::{Highlighter, Mode, Palette};
 use super::keys::{Action, Keymap};
+use super::narrative::{self, Outline};
 use super::rows::{self, Code, DiffStyle, Rows};
 use super::tree::{self, Entry};
 
@@ -21,6 +23,20 @@ pub enum Focus {
     Files,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum View {
+    Walkthrough,
+    Tree,
+}
+
+/// The rows and positions of the view that isn't showing, kept for switching back.
+pub struct Stash {
+    rows: Rows,
+    scroll: usize,
+    selected: usize,
+    list_scroll: usize,
+}
+
 pub struct App {
     pub state: ReviewState,
     pub keymap: Keymap,
@@ -30,7 +46,19 @@ pub struct App {
     pub palette: Palette,
     /// Highlighted hunks, kept so switching styles doesn't highlight again.
     pub code: Code,
+    pub walkthrough: Option<Walkthrough>,
+    pub view: View,
+    /// The other view's state, when there is a walkthrough to switch to.
+    pub stash: Option<Stash>,
+    /// The rows of the view that is showing.
     pub rows: Rows,
+    /// The walkthrough sidebar and the width its text wraps to.
+    pub outline: Vec<Outline>,
+    pub outline_width: u16,
+    /// Which walkthrough items, stops then support, have been shown.
+    pub visited: Vec<bool>,
+    /// The first item of each chapter, then the support item.
+    chapter_starts: Vec<usize>,
     pub tree: Vec<Entry>,
     pub counts: Vec<LineCount>,
     /// Prod, tests, other, and total line counts.
@@ -39,7 +67,7 @@ pub struct App {
     pub scroll: usize,
     /// How many cells the code is scrolled sideways.
     pub scroll_x: usize,
-    /// The file highlighted in the sidebar.
+    /// The item highlighted in the sidebar: a file in the tree, a stop in the walkthrough.
     pub selected: usize,
     pub focus: Focus,
     pub show_help: bool,
@@ -49,7 +77,7 @@ pub struct App {
     /// Where the last frame put the sidebar list and the diff, for scrolling and clicks.
     pub files_area: Rect,
     pub diff_area: Rect,
-    /// The first tree entry on screen.
+    /// The first sidebar line on screen.
     pub tree_scroll: usize,
     /// Set when the selection changes, so the next frame scrolls the tree to it. Wheel
     /// scrolling leaves it alone so the tree can move away from the selection.
@@ -63,6 +91,7 @@ impl App {
         style: DiffStyle,
         keymap: Keymap,
         mode: Mode,
+        walkthrough: Option<Walkthrough>,
     ) -> Self {
         let code = rows::highlight(&state.files, &Highlighter::new(mode));
         let counts: Vec<LineCount> = state.files.iter().map(line_count).collect();
@@ -76,8 +105,43 @@ impl App {
             totals[slot] += *count;
             totals[3] += *count;
         }
+        let tree_rows = rows::build(&state.files, &code, style);
+        let (view, rows, stash, visited, chapter_starts) = match &walkthrough {
+            Some(walkthrough) => {
+                // Built for a guessed width; the first frame rebuilds it for the real one.
+                let rows = narrative::build(&state.files, &code, walkthrough, style, 80);
+                let stash = Stash {
+                    rows: tree_rows,
+                    scroll: 0,
+                    selected: 0,
+                    list_scroll: 0,
+                };
+                let mut visited = vec![false; rows.item_starts.len()];
+                if let Some(first) = visited.first_mut() {
+                    *first = true;
+                }
+                let mut starts: Vec<usize> = Vec::new();
+                for (item, (chapter, _)) in narrative::stops(walkthrough).into_iter().enumerate() {
+                    if starts.len() <= chapter {
+                        starts.push(item);
+                    }
+                }
+                if !walkthrough.support.is_empty() {
+                    starts.push(narrative::stops(walkthrough).len());
+                }
+                (View::Walkthrough, rows, Some(stash), visited, starts)
+            }
+            None => (View::Tree, tree_rows, None, Vec::new(), Vec::new()),
+        };
         Self {
-            rows: rows::build(&state.files, &code, style),
+            rows,
+            view,
+            stash,
+            walkthrough,
+            outline: Vec::new(),
+            outline_width: 0,
+            visited,
+            chapter_starts,
             code,
             palette: Palette::new(mode),
             tree: tree::build(&state.files),
@@ -112,6 +176,20 @@ impl App {
     fn scroll_to(&mut self, row: usize) {
         self.scroll = row.min(self.max_scroll());
         self.selected = self.file_at(self.scroll).unwrap_or(0);
+        self.mark_visited();
+    }
+
+    /// Records that the selected walkthrough item has been shown.
+    fn mark_visited(&mut self) {
+        if self.view == View::Walkthrough
+            && let Some(visited) = self.visited.get_mut(self.selected)
+        {
+            *visited = true;
+        }
+    }
+
+    fn items(&self) -> usize {
+        self.rows.item_starts.len()
     }
 
     fn scroll_by(&mut self, delta: isize) {
@@ -121,30 +199,31 @@ impl App {
     /// The file whose rows contain `row`.
     fn file_at(&self, row: usize) -> Option<usize> {
         self.rows
-            .file_starts
+            .item_starts
             .partition_point(|&start| start <= row)
             .checked_sub(1)
     }
 
     fn select_file(&mut self, index: usize) {
-        let Some(&start) = self.rows.file_starts.get(index) else {
+        let Some(&start) = self.rows.item_starts.get(index) else {
             return;
         };
         self.scroll_to(start);
-        // The last files may not reach the top of the screen, so keep the choice.
+        // The last items may not reach the top of the screen, so keep the choice.
         self.selected = index;
         self.reveal_selection = true;
+        self.mark_visited();
     }
 
     fn step_file(&mut self, forward: bool) {
-        if self.state.files.is_empty() {
+        if self.items() == 0 {
             return;
         }
-        // The selection, not the top row, because the last files may not reach the top.
+        // The selection, not the top row, because the last items may not reach the top.
         let current = self.selected;
         let target = match forward {
-            true => (current + 1).min(self.state.files.len() - 1),
-            false if self.rows.file_starts[current] < self.scroll => current,
+            true => (current + 1).min(self.items() - 1),
+            false if self.rows.item_starts[current] < self.scroll => current,
             false => current.saturating_sub(1),
         };
         self.select_file(target);
@@ -183,10 +262,105 @@ impl App {
         }
     }
 
+    /// Moves to the next chapter's first stop, or back to this chapter's first stop and
+    /// then the previous chapter's. The support section counts as the last chapter.
+    fn step_chapter(&mut self, forward: bool) {
+        if self.view != View::Walkthrough {
+            return;
+        }
+        let starts = &self.chapter_starts;
+        let target = match forward {
+            true => starts.iter().find(|&&start| start > self.selected),
+            false => starts.iter().rev().find(|&&start| {
+                start < self.selected || (start == self.selected && self.item_scrolled())
+            }),
+        };
+        if let Some(&target) = target {
+            self.select_file(target);
+        }
+    }
+
+    /// Whether the view is scrolled past the start of the selected item.
+    fn item_scrolled(&self) -> bool {
+        self.rows
+            .item_starts
+            .get(self.selected)
+            .is_some_and(|&start| start < self.scroll)
+    }
+
+    fn build_walkthrough_rows(&self, width: u16) -> Option<Rows> {
+        let walkthrough = self.walkthrough.as_ref()?;
+        Some(narrative::build(
+            &self.state.files,
+            &self.code,
+            walkthrough,
+            self.style,
+            width,
+        ))
+    }
+
+    /// Rewraps the walkthrough for a new width, keeping the place within the selected item.
+    pub fn rewrap(&mut self, width: u16) {
+        if self.view != View::Walkthrough || self.rows.wrap_width == width {
+            return;
+        }
+        let offset = self
+            .rows
+            .item_starts
+            .get(self.selected)
+            .map_or(0, |&start| self.scroll.saturating_sub(start));
+        let Some(rows) = self.build_walkthrough_rows(width) else {
+            return;
+        };
+        self.rows = rows;
+        let start = self
+            .rows
+            .item_starts
+            .get(self.selected)
+            .copied()
+            .unwrap_or(0);
+        let selected = self.selected;
+        self.scroll_to(start + offset);
+        self.selected = selected;
+    }
+
     pub fn set_style(&mut self, style: DiffStyle) {
         self.style = style;
-        self.rows = rows::build(&self.state.files, &self.code, style);
+        let tree = rows::build(&self.state.files, &self.code, style);
+        match self.view {
+            View::Tree => self.rows = tree,
+            View::Walkthrough => {
+                let width = self.rows.wrap_width;
+                self.rows = self.build_walkthrough_rows(width).unwrap_or_default();
+                if let Some(stash) = &mut self.stash {
+                    stash.rows = tree;
+                }
+            }
+        }
+        if let (View::Tree, Some(stash)) = (self.view, &mut self.stash) {
+            let width = stash.rows.wrap_width;
+            if let Some(walkthrough) = &self.walkthrough {
+                stash.rows =
+                    narrative::build(&self.state.files, &self.code, walkthrough, style, width);
+            }
+        }
         self.select_file(self.selected);
+    }
+
+    /// Switches between the walkthrough and the file tree, each keeping its place.
+    pub fn toggle_view(&mut self) {
+        let Some(stash) = &mut self.stash else { return };
+        std::mem::swap(&mut self.rows, &mut stash.rows);
+        std::mem::swap(&mut self.scroll, &mut stash.scroll);
+        std::mem::swap(&mut self.selected, &mut stash.selected);
+        std::mem::swap(&mut self.tree_scroll, &mut stash.list_scroll);
+        self.view = if self.view == View::Walkthrough {
+            View::Tree
+        } else {
+            View::Walkthrough
+        };
+        self.scroll_x = 0;
+        self.reveal_selection = true;
     }
 
     pub fn handle_key(&mut self, key: KeyEvent) {
@@ -228,6 +402,7 @@ impl App {
                     DiffStyle::Split
                 });
             }
+            Action::ToggleView => self.toggle_view(),
             _ if self.focus == Focus::Files => self.handle_files_action(action),
             Action::ScrollDown => self.scroll_by(1),
             Action::ScrollUp => self.scroll_by(-1),
@@ -243,19 +418,23 @@ impl App {
             Action::PreviousFile => self.step_file(false),
             Action::NextHunk => self.step_hunk(true),
             Action::PreviousHunk => self.step_hunk(false),
+            Action::NextChapter => self.step_chapter(true),
+            Action::PreviousChapter => self.step_chapter(false),
             Action::Select => {}
         }
     }
 
     /// In the file tree, moving keys move the selection instead of the diff.
     fn handle_files_action(&mut self, action: Action) {
-        let last = self.state.files.len().saturating_sub(1);
+        let last = self.items().saturating_sub(1);
         match action {
             Action::ScrollDown => self.select_file((self.selected + 1).min(last)),
             Action::ScrollUp => self.select_file(self.selected.saturating_sub(1)),
             Action::Top => self.select_file(0),
             Action::Bottom => self.select_file(last),
             Action::Select => self.focus = Focus::Diff,
+            Action::NextChapter => self.step_chapter(true),
+            Action::PreviousChapter => self.step_chapter(false),
             _ => {}
         }
     }
@@ -283,8 +462,15 @@ impl App {
             MouseEventKind::ScrollUp => self.scroll_by(-3),
             MouseEventKind::Down(MouseButton::Left) if in_files => {
                 let entry = self.tree_scroll + usize::from(mouse.row - self.files_area.y);
-                if let Some(Entry::File { index, .. }) = self.tree.get(entry) {
-                    self.select_file(*index);
+                let item = match self.view {
+                    View::Tree => match self.tree.get(entry) {
+                        Some(Entry::File { index, .. }) => Some(*index),
+                        _ => None,
+                    },
+                    View::Walkthrough => self.outline.get(entry).and_then(Outline::item),
+                };
+                if let Some(item) = item {
+                    self.select_file(item);
                     self.focus = Focus::Files;
                 }
             }

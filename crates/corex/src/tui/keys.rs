@@ -23,6 +23,9 @@ pub enum Action {
     PreviousFile,
     NextHunk,
     PreviousHunk,
+    NextChapter,
+    PreviousChapter,
+    ToggleView,
     ToggleDiffStyle,
     ToggleFocus,
     Select,
@@ -31,7 +34,7 @@ pub enum Action {
 }
 
 impl Action {
-    pub const ALL: [Action; 19] = [
+    pub const ALL: [Action; 22] = [
         Action::ScrollDown,
         Action::ScrollUp,
         Action::ScrollLeft,
@@ -46,6 +49,9 @@ impl Action {
         Action::PreviousFile,
         Action::NextHunk,
         Action::PreviousHunk,
+        Action::NextChapter,
+        Action::PreviousChapter,
+        Action::ToggleView,
         Action::ToggleDiffStyle,
         Action::ToggleFocus,
         Action::Select,
@@ -74,10 +80,13 @@ impl Action {
             Action::PageUp => ("page_up", &["pageup"], "scroll a page up"),
             Action::Top => ("top", &["g", "home"], "jump to the top"),
             Action::Bottom => ("bottom", &["G", "end"], "jump to the bottom"),
-            Action::NextFile => ("next_file", &["n"], "next file"),
-            Action::PreviousFile => ("previous_file", &["p"], "previous file"),
+            Action::NextFile => ("next_file", &["n"], "next file or walkthrough stop"),
+            Action::PreviousFile => ("previous_file", &["p"], "previous file or walkthrough stop"),
             Action::NextHunk => ("next_hunk", &["]"], "next hunk"),
             Action::PreviousHunk => ("previous_hunk", &["["], "previous hunk"),
+            Action::NextChapter => ("next_chapter", &["}"], "next walkthrough chapter"),
+            Action::PreviousChapter => ("previous_chapter", &["{"], "previous walkthrough chapter"),
+            Action::ToggleView => ("toggle_view", &["w"], "switch walkthrough and file tree"),
             Action::ToggleDiffStyle => ("toggle_diff_style", &["s"], "switch split and unified"),
             Action::ToggleFocus => (
                 "toggle_focus",

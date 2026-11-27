@@ -3,14 +3,16 @@
 use corex_core::hunks::LineKind;
 use corex_core::repo::{FileStatus, SectionKind};
 use corex_core::summary::LineCount;
+use corex_core::walkthrough::Importance;
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Style, Stylize};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Clear, Paragraph};
 
-use super::app::{App, Focus};
+use super::app::{App, Focus, View};
 use super::keys::Action;
+use super::narrative::{self, Outline};
 use unicode_width::UnicodeWidthChar;
 
 use super::highlight::Palette;
@@ -23,17 +25,29 @@ const ADDED: Color = Color::Green;
 const DELETED: Color = Color::Red;
 
 pub fn draw(frame: &mut Frame, app: &mut App) {
-    let [top, body, bottom] = Layout::vertical([
+    let walkthrough = app.view == View::Walkthrough;
+    let [top, stepper, body, bottom] = Layout::vertical([
         Constraint::Length(1),
+        Constraint::Length(u16::from(walkthrough)),
         Constraint::Fill(1),
         Constraint::Length(1),
     ])
     .areas(frame.area());
     let sidebar_width = SIDEBAR_WIDTH.min(body.width / 3);
-    let [sidebar, diff] =
+    let [sidebar, main] =
         Layout::horizontal([Constraint::Length(sidebar_width), Constraint::Fill(1)]).areas(body);
+    let [diff, next] = Layout::vertical([
+        Constraint::Fill(1),
+        Constraint::Length(u16::from(walkthrough)),
+    ])
+    .areas(main);
 
+    app.rewrap(diff.width);
     draw_top_bar(frame, app, top);
+    if walkthrough {
+        draw_stepper(frame, app, stepper);
+        draw_next(frame, app, next);
+    }
     draw_sidebar(frame, app, sidebar);
     app.diff_area = diff;
     // A resize or a style switch can shrink how far the code may scroll.
@@ -66,14 +80,25 @@ fn draw_top_bar(frame: &mut Frame, app: &App, area: Rect) {
     if app.scroll_x > 0 {
         style.push_str(&format!(" →{}", app.scroll_x));
     }
+    if app.walkthrough.is_some() {
+        let view = if app.view == View::Walkthrough {
+            "walkthrough"
+        } else {
+            "tree"
+        };
+        style = format!("{view} · {style}");
+    }
     // The label always shows in full, and a long path gives up its start instead.
-    let room = usize::from(area.width.saturating_sub(16));
+    let room = usize::from(area.width).saturating_sub(width(&style) + 2);
     let label = format!("  ·  {}", app.label);
     let left = format!(
         " {}{label}",
         keep_end(&root, room.saturating_sub(width(&label) + 1))
     );
-    let line = Line::from(vec![Span::raw(fit(&left, room)), Span::raw(style).dim()]);
+    let line = Line::from(vec![
+        Span::raw(fit(&left, room)),
+        Span::raw(format!("{style}  ")).dim(),
+    ]);
     frame.render_widget(Paragraph::new(line).reversed(), area);
 }
 
@@ -105,12 +130,29 @@ fn draw_sidebar(frame: &mut Frame, app: &mut App, area: Rect) {
         Layout::vertical([Constraint::Fill(1), Constraint::Length(5)]).areas(inner);
     app.files_area = list;
 
-    // Bring the selected file into view after it changes.
+    let width = usize::from(list.width);
+    if app.view == View::Walkthrough && app.outline_width != list.width {
+        if let Some(walkthrough) = &app.walkthrough {
+            app.outline =
+                narrative::outline(&app.state.files, walkthrough, width.saturating_sub(1));
+        }
+        app.outline_width = list.width;
+    }
+
+    // Bring the selected item into view after it changes.
     let height = usize::from(list.height).max(1);
-    let selected_entry = app
-        .tree
-        .iter()
-        .position(|entry| matches!(entry, Entry::File { index, .. } if *index == app.selected));
+    let (entries, selected_entry) = match app.view {
+        View::Tree => (
+            app.tree.len(),
+            app.tree.iter().position(|entry| matches!(entry, Entry::File { index, .. } if *index == app.selected)),
+        ),
+        View::Walkthrough => (
+            app.outline.len(),
+            app.outline.iter().position(|line| {
+                matches!(line, Outline::Stop { item, .. } | Outline::Support { item } if *item == app.selected)
+            }),
+        ),
+    };
     if let Some(entry) = selected_entry
         && app.reveal_selection
     {
@@ -119,37 +161,63 @@ fn draw_sidebar(frame: &mut Frame, app: &mut App, area: Rect) {
             .clamp(entry.saturating_sub(height - 1), entry);
     }
     app.reveal_selection = false;
-    app.tree_scroll = app.tree_scroll.min(app.tree.len().saturating_sub(height));
+    app.tree_scroll = app.tree_scroll.min(entries.saturating_sub(height));
 
-    let width = usize::from(list.width);
-    let lines: Vec<Line> = app
-        .tree
-        .iter()
-        .skip(app.tree_scroll)
-        .take(height)
-        .map(|entry| match entry {
-            Entry::Directory { name, depth } => {
-                Line::from(fit(&format!("{}{name}", "  ".repeat(*depth)), width)).dim()
-            }
-            Entry::File { index, name, depth } => {
-                let file = &app.state.files[*index];
-                let count = counts(app.counts[*index]);
-                let label = format!(
-                    "{}{} {name}",
-                    "  ".repeat(*depth),
-                    status_letter(file.status)
-                );
-                let room = width.saturating_sub(count.width() + 1);
-                let mut line = Line::from(vec![Span::raw(fit(&label, room)), Span::raw(" ")]);
-                line.spans.extend(count.spans);
-                match (*index == app.selected, app.focus) {
-                    (true, Focus::Files) => line.reversed(),
-                    (true, Focus::Diff) => line.bold(),
-                    _ => line,
+    let highlight = |line: Line<'static>, selected: bool| match (selected, app.focus) {
+        (true, Focus::Files) => line.reversed(),
+        (true, Focus::Diff) => line.bold(),
+        _ => line,
+    };
+    let lines: Vec<Line> = match app.view {
+        View::Tree => app
+            .tree
+            .iter()
+            .skip(app.tree_scroll)
+            .take(height)
+            .map(|entry| match entry {
+                Entry::Directory { name, depth } => {
+                    Line::from(fit(&format!("{}{name}", "  ".repeat(*depth)), width)).dim()
                 }
-            }
-        })
-        .collect();
+                Entry::File { index, name, depth } => {
+                    let file = &app.state.files[*index];
+                    let label = format!(
+                        "{}{} {name}",
+                        "  ".repeat(*depth),
+                        status_letter(file.status)
+                    );
+                    highlight(
+                        with_counts(&label, app.counts[*index], width),
+                        *index == app.selected,
+                    )
+                }
+            })
+            .collect(),
+        View::Walkthrough => app
+            .outline
+            .iter()
+            .skip(app.tree_scroll)
+            .take(height)
+            .map(|line| match line {
+                Outline::Heading(text) => Line::from(fit(text, width)).bold().dim(),
+                Outline::Text(text) => Line::from(fit(text, width)),
+                Outline::Stop { item, title } => {
+                    let label = format!("{}{} {title}", visited_mark(app, *item), item + 1);
+                    highlight(Line::from(fit(&label, width)), *item == app.selected)
+                }
+                Outline::File { name, count, .. } => {
+                    with_counts(&format!("    {name}"), *count, width).dim()
+                }
+                Outline::Support { item } => {
+                    let label = format!(
+                        "{}{} Supporting changes",
+                        visited_mark(app, *item),
+                        item + 1
+                    );
+                    highlight(Line::from(fit(&label, width)), *item == app.selected)
+                }
+            })
+            .collect(),
+    };
     frame.render_widget(Paragraph::new(lines), list);
 
     let names = ["Prod", "Tests", "Other", "Total"];
@@ -210,9 +278,180 @@ fn draw_diff(frame: &mut Frame, app: &App, area: Rect) {
             }
             Row::Note(text) => Line::from(fit(&format!("  {text}"), width)).italic().dim(),
             Row::Spacer => Line::from(""),
+            Row::StopTitle(index) => stop_title(app, *index, width),
+            Row::SupportTitle => Line::from(fit(" Support", width)).bold(),
+            Row::Prose(text) => prose(text),
+            Row::Card {
+                file,
+                section,
+                count,
+            } => card_header(app, *file, *section, *count, width),
+            Row::Skipped(count) => {
+                let unit = if *count == 1 { "line" } else { "lines" };
+                Line::from(fit(&format!("  ⋯ {count} {unit} outside this stop"), width)).dim()
+            }
         })
         .collect();
     frame.render_widget(Paragraph::new(lines), area);
+}
+
+/// A stop's number and title, with a badge for critical or context stops.
+fn stop_title(app: &App, index: usize, width: usize) -> Line<'static> {
+    let Some((_, stop)) = app
+        .walkthrough
+        .as_ref()
+        .and_then(|walkthrough| narrative::stops(walkthrough).get(index).copied())
+    else {
+        return Line::from("");
+    };
+    let title = stop
+        .group
+        .title
+        .clone()
+        .unwrap_or_else(|| stop.group.id.clone());
+    let badge = match stop.importance {
+        Importance::Critical => Some(Span::raw("CRITICAL").fg(DELETED).bold()),
+        Importance::Context => Some(Span::raw("CONTEXT").dim()),
+        Importance::Normal => None,
+    };
+    let room = width.saturating_sub(badge.as_ref().map_or(0, |badge| badge.width() + 1));
+    let mut line = Line::from(Span::raw(fit(&format!(" {}  {title}", index + 1), room)).bold());
+    line.spans.extend(badge);
+    line
+}
+
+/// A line of prose, with `code` in backticks set apart.
+fn prose(text: &str) -> Line<'static> {
+    let mut spans = vec![Span::raw("   ")];
+    for (index, part) in text.split('`').enumerate() {
+        let span = Span::raw(part.to_owned());
+        spans.push(if index % 2 == 1 {
+            span.fg(Color::Cyan)
+        } else {
+            span
+        });
+    }
+    Line::from(spans)
+}
+
+/// The header of a file's hunks within a stop, naming the section when the file has more.
+fn card_header(
+    app: &App,
+    file: usize,
+    section: usize,
+    count: LineCount,
+    width: usize,
+) -> Line<'static> {
+    let changed = &app.state.files[file];
+    let mut title = format!("▾ {}", changed.path);
+    if changed.sections.len() > 1 {
+        let label = match changed.sections[section].kind {
+            SectionKind::Commit => "committed",
+            SectionKind::Staged => "staged",
+            SectionKind::Unstaged => "unstaged",
+        };
+        title.push_str(&format!(" · {label}"));
+    }
+    with_counts(&title, count, width).bold().underlined()
+}
+
+/// `label` cut to leave room for line counts at the right edge.
+fn with_counts(label: &str, count: LineCount, width: usize) -> Line<'static> {
+    let count = counts(count);
+    let room = width.saturating_sub(count.width() + 1);
+    let mut line = Line::from(vec![Span::raw(fit(label, room)), Span::raw(" ")]);
+    line.spans.extend(count.spans);
+    line
+}
+
+/// A check for walkthrough items already shown, except the selected one.
+fn visited_mark(app: &App, item: usize) -> &'static str {
+    match app.visited.get(item) {
+        Some(true) if item != app.selected => "✓ ",
+        _ => "  ",
+    }
+}
+
+/// The chapters with a node per stop, then the support section. The current node is
+/// highlighted and shown ones are checked. When the line is too long it scrolls to keep
+/// the current node in view.
+fn draw_stepper(frame: &mut Frame, app: &App, area: Rect) {
+    let Some(walkthrough) = &app.walkthrough else {
+        return;
+    };
+    let mut spans: Vec<Span<'static>> = vec![Span::raw(" ")];
+    let mut current_at = 0;
+    let node = |item: usize, spans: &mut Vec<Span<'static>>, current_at: &mut usize| {
+        if item == app.selected {
+            *current_at = spans.iter().map(Span::width).sum();
+            spans.push(Span::raw(format!(" {} ", item + 1)).reversed().bold());
+        } else if app.visited.get(item) == Some(&true) {
+            spans.push(Span::raw(" ✓ ").fg(ADDED));
+        } else {
+            spans.push(Span::raw(format!(" {} ", item + 1)).dim());
+        }
+    };
+    let mut item = 0;
+    for (index, chapter) in walkthrough.chapters.iter().enumerate() {
+        if index > 0 {
+            spans.push(Span::raw(" ─ ").dim());
+        }
+        spans.push(Span::raw(format!("{} ", chapter.title.to_uppercase())).bold());
+        for _ in &chapter.stops {
+            node(item, &mut spans, &mut current_at);
+            item += 1;
+        }
+    }
+    if !walkthrough.support.is_empty() {
+        spans.push(Span::raw(" ─ ").dim());
+        spans.push(Span::raw("SUPPORT ").bold());
+        node(item, &mut spans, &mut current_at);
+    }
+    let total: usize = spans.iter().map(Span::width).sum();
+    let skip = match total > usize::from(area.width) {
+        true => current_at
+            .saturating_sub(usize::from(area.width) / 2)
+            .min(total - usize::from(area.width)),
+        false => 0,
+    };
+    frame.render_widget(
+        Paragraph::new(Line::from(spans)).scroll((0, skip as u16)),
+        area,
+    );
+}
+
+/// What comes after the selected walkthrough item.
+fn draw_next(frame: &mut Frame, app: &App, area: Rect) {
+    let Some(walkthrough) = &app.walkthrough else {
+        return;
+    };
+    let stops = narrative::stops(walkthrough);
+    let next = app.selected + 1;
+    let (text, file) = match stops.get(next) {
+        Some((_, stop)) => {
+            let title = stop
+                .group
+                .title
+                .clone()
+                .unwrap_or_else(|| stop.group.id.clone());
+            let file = narrative::outline_files(&app.state.files, stop)
+                .into_iter()
+                .next()
+                .unwrap_or_default();
+            (format!(" Next: {title}"), file)
+        }
+        None if next == stops.len() && !walkthrough.support.is_empty() => {
+            (" Next: Support".to_owned(), String::new())
+        }
+        None => (" End of the walkthrough".to_owned(), String::new()),
+    };
+    let width = usize::from(area.width);
+    let room = width.saturating_sub(super::text::width(&file) + 2);
+    let line = Line::from(vec![
+        Span::raw(fit(&text, room)).bold(),
+        Span::raw(file).dim(),
+    ]);
+    frame.render_widget(Paragraph::new(line), area);
 }
 
 fn file_header(app: &App, index: usize, width: usize) -> Line<'static> {
@@ -394,8 +633,27 @@ fn status_letter(status: FileStatus) -> Span<'static> {
 }
 
 fn draw_hints(frame: &mut Frame, app: &App, area: Rect) {
-    let hints: &[(&[Action], &str)] = match app.focus {
-        Focus::Diff => &[
+    let hints: &[(&[Action], &str)] = match (app.focus, app.view) {
+        (Focus::Diff, View::Walkthrough) => &[
+            (&[Action::ScrollDown, Action::ScrollUp], "scroll"),
+            (&[Action::NextFile, Action::PreviousFile], "stop"),
+            (&[Action::NextChapter, Action::PreviousChapter], "chapter"),
+            (&[Action::NextHunk, Action::PreviousHunk], "hunk"),
+            (&[Action::ToggleView], "tree"),
+            (&[Action::ToggleFocus], "stops"),
+            (&[Action::Help], "help"),
+            (&[Action::Quit], "quit"),
+        ],
+        (Focus::Diff, View::Tree) if app.walkthrough.is_some() => &[
+            (&[Action::ScrollDown, Action::ScrollUp], "scroll"),
+            (&[Action::NextFile, Action::PreviousFile], "file"),
+            (&[Action::NextHunk, Action::PreviousHunk], "hunk"),
+            (&[Action::ToggleView], "walkthrough"),
+            (&[Action::ToggleFocus], "files"),
+            (&[Action::Help], "help"),
+            (&[Action::Quit], "quit"),
+        ],
+        (Focus::Diff, View::Tree) => &[
             (&[Action::ScrollDown, Action::ScrollUp], "scroll"),
             (&[Action::ScrollLeft, Action::ScrollRight], "pan"),
             (&[Action::NextFile, Action::PreviousFile], "file"),
@@ -405,7 +663,7 @@ fn draw_hints(frame: &mut Frame, app: &App, area: Rect) {
             (&[Action::Help], "help"),
             (&[Action::Quit], "quit"),
         ],
-        Focus::Files => &[
+        (Focus::Files, _) => &[
             (&[Action::ScrollDown, Action::ScrollUp], "select"),
             (&[Action::Select], "diff"),
             (&[Action::ToggleDiffStyle], "split"),
