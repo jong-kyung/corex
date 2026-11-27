@@ -216,14 +216,11 @@ fn event_loop(terminal: &mut DefaultTerminal, mut app: App, mut session: Session
             }
             app.update(update);
         }
-        if let Some(answer) = session.asking.as_ref().and_then(Asking::poll) {
-            session.asking = None;
-            app.answer(answer);
-        }
+        // A new question goes first, replacing one still waiting and stopping its agent,
+        // so an answer that just came in for the old one is dropped with it.
         if std::mem::take(&mut app.ask)
             && let Some(asked) = &app.asked
         {
-            // A new question replaces one still waiting, which stops its agent.
             session.asking = None;
             session.asking = Some(Asking::start(
                 &session.settings,
@@ -231,7 +228,12 @@ fn event_loop(terminal: &mut DefaultTerminal, mut app: App, mut session: Session
                 session.source.as_ref(),
                 &asked.target,
                 &asked.question,
+                asked.id,
             ));
+        }
+        if let Some((id, answer)) = session.asking.as_ref().and_then(Asking::poll) {
+            session.asking = None;
+            app.answer(id, answer);
         }
         if session.watcher.as_ref().is_some_and(Watcher::changed) {
             app.changed = true;

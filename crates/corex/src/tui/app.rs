@@ -58,6 +58,8 @@ pub struct Composer {
 
 /// The last question asked, and its answer once it comes.
 pub struct Asked {
+    /// Tells this question's answer from a late one to an earlier question.
+    pub id: u64,
     pub target: Target,
     pub question: String,
     /// The reply, or why there is none.
@@ -148,6 +150,7 @@ pub struct App {
     pub ask: bool,
     pub show_answer: bool,
     pub answer_scroll: usize,
+    questions: u64,
     mode: Mode,
 }
 
@@ -239,6 +242,7 @@ impl App {
             ask: false,
             show_answer: false,
             answer_scroll: 0,
+            questions: 0,
             mode,
         };
         if let Some(walkthrough) = walkthrough {
@@ -269,6 +273,7 @@ impl App {
         // The last question stays, since its answer may still be on its way.
         next.agent = std::mem::take(&mut self.agent);
         next.asked = self.asked.take();
+        next.questions = self.questions;
         next.diff_area = self.diff_area;
         if let Some(index) =
             selected.and_then(|path| next.state.files.iter().position(|file| file.path == path))
@@ -349,7 +354,9 @@ impl App {
             KeyCode::Esc => self.composer = None,
             KeyCode::Enter if !composer.text.trim().is_empty() => {
                 let Composer { target, text } = self.composer.take().expect("composing");
+                self.questions += 1;
                 self.asked = Some(Asked {
+                    id: self.questions,
                     target,
                     question: text.trim().to_owned(),
                     answer: None,
@@ -374,8 +381,9 @@ impl App {
     }
 
     /// Takes the answer to the last question.
-    pub fn answer(&mut self, answer: Result<String, String>) {
-        if let Some(asked) = &mut self.asked {
+    /// Takes the answer to question `id`, unless a newer question replaced it.
+    pub fn answer(&mut self, id: u64, answer: Result<String, String>) {
+        if let Some(asked) = self.asked.as_mut().filter(|asked| asked.id == id) {
             asked.answer = Some(answer);
         }
     }

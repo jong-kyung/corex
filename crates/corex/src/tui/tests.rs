@@ -855,7 +855,8 @@ fn asking_about_the_line_under_the_cursor() {
     assert_eq!(app.asked.as_ref().unwrap().question, "왜 a를 지웠나요");
     assert!(render(&mut app, 110, 30).contains("Waiting for claude"));
 
-    app.answer(Ok("This change replaces module a with b.".into()));
+    let id = app.asked.as_ref().unwrap().id;
+    app.answer(id, Ok("This change replaces module a with b.".into()));
     assert!(render(&mut app, 110, 30).contains("This change replaces module a with b."));
     press(&mut app, KeyCode::Esc);
     assert!(!app.show_answer);
@@ -1054,4 +1055,31 @@ fn clicks_stay_in_an_open_popup() {
         draft,
         "an open question keeps its draft"
     );
+}
+
+#[test]
+fn a_late_answer_to_an_earlier_question_is_dropped() {
+    let mut app = app(DiffStyle::Unified);
+    render(&mut app, 110, 30);
+    let ask = |app: &mut App, text: &str| {
+        while app.target_at(app.cursor, false).is_none() {
+            press(app, KeyCode::Char('j'));
+        }
+        press(app, KeyCode::Char('a'));
+        for character in text.chars() {
+            press(app, KeyCode::Char(character));
+        }
+        press(app, KeyCode::Enter);
+        press(app, KeyCode::Esc);
+        app.asked.as_ref().unwrap().id
+    };
+    let first = ask(&mut app, "first");
+    let second = ask(&mut app, "second");
+    app.answer(first, Ok("about the first".into()));
+    assert!(
+        app.asked.as_ref().unwrap().answer.is_none(),
+        "the second question still waits"
+    );
+    app.answer(second, Ok("about the second".into()));
+    assert!(app.asked.as_ref().unwrap().answer.is_some());
 }

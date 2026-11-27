@@ -181,6 +181,8 @@ fn truncate(text: &str) -> String {
 
 /// An agent answering one question on its own thread.
 pub struct Asking {
+    /// The question it answers, which its answer carries back.
+    id: u64,
     answer: Receiver<Result<String, String>>,
     cancel: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
@@ -193,6 +195,7 @@ impl Asking {
         source: Option<&Source>,
         target: &Target,
         question: &str,
+        id: u64,
     ) -> Self {
         let label = settings.agent.label();
         let prompt = prompt(state, source, target, question, label);
@@ -216,15 +219,16 @@ impl Asking {
             let _ = sender.send(result);
         });
         Self {
+            id,
             answer,
             cancel,
             thread: Some(thread),
         }
     }
 
-    /// The reply, or why there is none, once it has come.
-    pub fn poll(&self) -> Option<Result<String, String>> {
-        self.answer.try_recv().ok()
+    /// The question's id with its reply, or why there is none, once it has come.
+    pub fn poll(&self) -> Option<(u64, Result<String, String>)> {
+        self.answer.try_recv().ok().map(|answer| (self.id, answer))
     }
 }
 
