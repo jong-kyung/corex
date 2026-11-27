@@ -3,7 +3,7 @@ mod support;
 use std::process::Command;
 
 use corex::repo::{ChangedFile, Options, read_state};
-use corex::walkthrough::{GUIDE, check_hunk_ids, normalize};
+use corex::walkthrough::{check_hunk_ids, normalize};
 use serde_json::json;
 use support::{Repo, lines, replace_line};
 
@@ -107,14 +107,10 @@ fn corex(repo: &Repo, args: &[&str]) -> (bool, String, String) {
 }
 
 #[test]
-fn cli_prints_the_guide_and_checks_walkthrough_files() {
+fn cli_checks_walkthrough_files() {
     let (repo, _files) = review();
-    assert_eq!(
-        corex(&repo, &["--walkthrough-guide"]),
-        (true, GUIDE.to_owned(), String::new())
-    );
 
-    // Outside the repository, as the guide asks, so the file isn't itself a change.
+    // Outside the repository so the file isn't itself a change.
     let outside = tempfile::TempDir::new().unwrap();
     let file = outside.path().join("walkthrough.json");
     let path = file.to_str().unwrap();

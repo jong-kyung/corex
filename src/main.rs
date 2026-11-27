@@ -5,7 +5,7 @@ use clap::Parser;
 use corex::cli::Cli;
 use corex::repo::{Options, read_state};
 use corex::source::parse_target;
-use corex::walkthrough::{self, GUIDE};
+use corex::walkthrough;
 
 fn main() -> ExitCode {
     match run(Cli::parse()) {
@@ -18,10 +18,6 @@ fn main() -> ExitCode {
 }
 
 fn run(cli: Cli) -> Result<()> {
-    if cli.walkthrough_guide {
-        print!("{GUIDE}");
-        return Ok(());
-    }
     let target = parse_target(&cli.target, &std::env::current_dir()?)?;
 
     if let Some(path) = &cli.walkthrough_file {

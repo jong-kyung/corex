@@ -19,10 +19,6 @@ pub struct Cli {
     #[arg(long, value_name = "PATH", conflicts_with = "walkthrough")]
     pub walkthrough_file: Option<PathBuf>,
 
-    /// Print the narrative walkthrough authoring guide and schema, then exit.
-    #[arg(long, exclusive = true)]
-    pub walkthrough_guide: bool,
-
     /// Override the agent backend for this session.
     #[arg(long, value_enum)]
     pub agent: Option<Agent>,

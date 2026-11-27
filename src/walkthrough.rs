@@ -1,5 +1,5 @@
-//! Version 4 narrative walkthroughs: the authoring guide, hunk id checks, and the
-//! normalization that turns an authored or generated document into a review path.
+//! Version 4 narrative walkthroughs: hunk id checks and the normalization that turns
+//! an authored or generated document into a review path.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::LazyLock;
@@ -10,9 +10,6 @@ use serde_json::Value;
 
 use crate::hunks::{WalkthroughHunk, section_hunks};
 use crate::repo::ChangedFile;
-
-/// The authoring guide and JSON schema, as `codiff --walkthrough-guide` prints them.
-pub const GUIDE: &str = include_str!("../vendor/codiff/walkthrough-guide.md");
 
 const MAX_CHAPTERS: usize = 6;
 const MAX_STOPS: usize = 14;
