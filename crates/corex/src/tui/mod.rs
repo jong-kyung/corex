@@ -132,6 +132,29 @@ impl Session {
         }
     }
 
+    /// Reads a walkthrough file again for the same diff, since its author may have changed
+    /// it alone. Codiff leaves that to reloading the window, which corex doesn't have. A
+    /// walkthrough that is the same stays where the reader left it.
+    fn reread_file(&self, app: &mut App) {
+        let Narrative::File(path) = &self.narrative else {
+            return;
+        };
+        if app.state.files.is_empty() {
+            return;
+        }
+        match read_walkthrough_file(path, &app.state) {
+            Ok(walkthrough) => {
+                if matches!(app.status, Some(app::Status::Failed(_))) {
+                    app.status = None;
+                }
+                if app.walkthrough.as_ref() != Some(&walkthrough) {
+                    app.open_walkthrough(walkthrough);
+                }
+            }
+            Err(error) => app.status = Some(app::Status::Failed(format!("{error:#}"))),
+        }
+    }
+
     /// Reads the review again and, when it changed, shows it with a walkthrough for it.
     fn refresh(&mut self, app: &mut App) {
         // Watching starts before reading, so a change made meanwhile isn't missed.
@@ -149,6 +172,7 @@ impl Session {
         self.watcher = watcher;
         app.changed = false;
         if state == app.state {
+            self.reread_file(app);
             return;
         }
         // An agent still writing about the old diff stops.

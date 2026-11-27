@@ -615,15 +615,13 @@ fn a_refresh_reads_the_walkthrough_file_again() {
     session.send(b"r");
     session.wait_for("Walkthrough file could not be applied to this diff: Unresolved hunk ids");
 
-    // The author updates the file for the new diff, and the next refresh reads it.
+    // The author updates the file for the new diff, and a refresh reads it even though
+    // the diff hasn't changed since.
     std::fs::write(&walkthrough, document("The rename", "h1")).unwrap();
-    repo.write(
-        "src/app.rs",
-        replace_line(&lines(200), 3, "fn renamed_again() {}"),
-    );
-    session.wait_for("Local changes detected");
     session.send(b"r");
-    session.wait_for("The rename");
+    session.wait_until("the updated walkthrough", |frame| {
+        frame.contains("The rename") && !frame.contains("could not be applied")
+    });
     session.send(b"q");
     assert!(session.wait_exit().success());
 }
