@@ -52,7 +52,7 @@ pub(super) fn read(root: &Path, options: Options) -> Result<Vec<ChangedFile>> {
     let mut staged = read_patch_map(root, SectionKind::Staged, options)?;
     let mut unstaged = read_patch_map(root, SectionKind::Unstaged, options)?;
 
-    items
+    let files = items
         .into_iter()
         .map(|item| {
             let mut sections = Vec::new();
@@ -89,7 +89,18 @@ pub(super) fn read(root: &Path, options: Options) -> Result<Vec<ChangedFile>> {
                 sections,
             })
         })
-        .collect()
+        .collect::<Result<Vec<_>>>()?;
+
+    // `git rm --cached` leaves a path both staged as deleted and untracked. The sort keeps
+    // such entries adjacent, so join them into one file with both sections.
+    let mut joined: Vec<ChangedFile> = Vec::with_capacity(files.len());
+    for file in files {
+        match joined.last_mut() {
+            Some(last) if last.path == file.path => last.sections.extend(file.sections),
+            _ => joined.push(file),
+        }
+    }
+    Ok(joined)
 }
 
 fn parse_status(raw: &str) -> Vec<StatusItem> {
@@ -233,7 +244,7 @@ fn read_patch_map(
     if kind == SectionKind::Staged {
         args.push("--cached");
     }
-    args.extend(["--patch", "--no-ext-diff"]);
+    args.extend(["--patch", "--no-ext-diff", "--no-color"]);
     args.extend(whitespace_args(options));
     Ok(split_patch_by_path(&git(root, &args)?))
 }
@@ -321,7 +332,7 @@ fn read_file_patch(
     } else if kind == SectionKind::Staged {
         args.push("--cached");
     }
-    args.extend(["--patch", "--no-ext-diff"]);
+    args.extend(["--patch", "--no-ext-diff", "--no-color"]);
     args.extend(whitespace_args(options));
     args.push("--");
     if kind == SectionKind::Staged && !conflicted {
@@ -378,7 +389,8 @@ fn read_working_tree_file(path: &Path) -> Content {
 /// Builds the one-hunk patch Codiff shows for an untracked file.
 fn create_patch_for_new_file(path: &str, contents: &str) -> String {
     let trimmed = contents.strip_suffix('\n').unwrap_or(contents);
-    let lines: Vec<&str> = if trimmed.is_empty() {
+    // Check the original contents so a file holding one blank line keeps that line.
+    let lines: Vec<&str> = if contents.is_empty() {
         Vec::new()
     } else {
         trimmed.split('\n').collect()
@@ -482,6 +494,7 @@ mod tests {
             create_patch_for_new_file("a.txt", "x")
                 .ends_with("@@ -0,0 +1,1 @@\n+x\n\\ No newline at end of file\n")
         );
+        assert!(create_patch_for_new_file("n.txt", "\n").ends_with("@@ -0,0 +1,1 @@\n+\n"));
         assert!(
             create_patch_for_new_file("e.txt", "")
                 .ends_with("@@ -0,0 +1,0 @@\n\\ No newline at end of file\n")

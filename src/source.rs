@@ -57,7 +57,8 @@ pub fn parse_target(args: &[String], cwd: &Path) -> Result<Target> {
             range_candidate = Some((arg, range));
             continue;
         }
-        if source_candidate.is_none() && !is_explicit_path(arg) {
+        // A parsed range already fills the source slot, so the next argument is a path.
+        if source_candidate.is_none() && range_candidate.is_none() && !is_explicit_path(arg) {
             source_candidate = Some(arg);
         } else if requested_path.is_none() {
             requested_path = Some(arg);

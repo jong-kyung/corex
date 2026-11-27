@@ -62,6 +62,8 @@ fn resolves_targets_like_codiff() {
         (in_sub.repo, in_sub.source),
         (repo.path().join("sub"), None)
     );
+    let range_in_sub = parse(&repo, &["HEAD~1..HEAD", "sub"]).unwrap();
+    assert_eq!(range_in_sub.repo, repo.path().join("sub"));
     let explicit = parse(&repo, &["topic", "./sub"]).unwrap();
     assert_eq!(
         (explicit.repo, explicit.source),

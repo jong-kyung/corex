@@ -216,6 +216,7 @@ fn patch_args<'a>(comparison: &'a Comparison, paths: &[&'a str]) -> Vec<&'a str>
             "diff",
             "--patch",
             "--no-ext-diff",
+            "--no-color",
             "--find-renames",
             old_ref,
             &comparison.new_ref,
@@ -225,6 +226,7 @@ fn patch_args<'a>(comparison: &'a Comparison, paths: &[&'a str]) -> Vec<&'a str>
             "--format=",
             "--patch",
             "--no-ext-diff",
+            "--no-color",
             "--find-renames",
             &comparison.new_ref,
         ],
@@ -234,8 +236,8 @@ fn patch_args<'a>(comparison: &'a Comparison, paths: &[&'a str]) -> Vec<&'a str>
     args
 }
 
-/// Reads patches in path chunks. Pathspecs name only new paths, so a rename shows as an
-/// added file, which is what Codiff anchors its hunk ids against.
+/// Reads patches in path chunks. Each file's patch must match a single-path diff, where a
+/// rename shows as an added file, because that is what Codiff anchors its hunk ids against.
 fn read_patches(
     root: &Path,
     comparison: &Comparison,
@@ -244,7 +246,17 @@ fn read_patches(
     let mut patches = HashMap::new();
     for chunk in paths.chunks(PATH_CHUNK) {
         let raw = git(root, &patch_args(comparison, chunk))?;
-        let mut split = split_patch_by_path(&raw);
+        // A batch can pair two of its paths into a rename that a single-path diff wouldn't,
+        // which leaves fewer patches than paths. Read each path on its own then.
+        let file_count = raw
+            .lines()
+            .filter(|line| line.starts_with("diff --git "))
+            .count();
+        let mut split = if file_count == chunk.len() {
+            split_patch_by_path(&raw)
+        } else {
+            HashMap::new()
+        };
         for &path in chunk {
             let patch = match split.remove(path) {
                 Some(patch) => patch,

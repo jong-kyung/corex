@@ -181,3 +181,76 @@ fn paths_with_spaces_and_binary_mentions_keep_their_own_patches() {
     assert!(patch("x b").contains("+x2"));
     assert!(patch("notes.txt").contains("+Binary files a/foo and b/foo differ"));
 }
+
+#[test]
+fn colored_git_config_does_not_break_patches() {
+    let repo = Repo::new();
+    repo.git(&["config", "color.ui", "always"]);
+    repo.write("a.txt", "one\n");
+    repo.commit_all("one");
+    repo.write("a.txt", "two\n");
+    repo.commit_all("two");
+    repo.write("a.txt", "three\n");
+
+    let local = read_state(repo.path(), None, Options::default()).unwrap();
+    let commit = read_state(
+        repo.path(),
+        Some(&Source::Commit("HEAD".into())),
+        Options::default(),
+    )
+    .unwrap();
+    insta::assert_snapshot!(format!("{}{}", render(&local), render(&commit).replace(&commit.files[0].sections[0].id, "a.txt:<sha>")), @r"
+    Modified a.txt
+      a.txt:unstaged Ready
+        a.txt:unstaged:h1 Patch +1 -1
+    Modified a.txt
+      a.txt:<sha> Ready
+        a.txt:<sha>:h1 Patch +1 -1
+    ");
+}
+
+#[test]
+fn batched_commit_patches_keep_single_path_rename_semantics() {
+    let repo = Repo::new();
+    repo.write("a.txt", lines(5));
+    repo.write("z.txt", lines(5));
+    repo.commit_all("base");
+    repo.git(&["mv", "a.txt", "b.txt"]);
+    repo.git(&["rm", "-q", "z.txt"]);
+    let head = repo.commit_all("rename and delete identical file");
+
+    let state = read_state(
+        repo.path(),
+        Some(&Source::Commit("HEAD".into())),
+        Options::default(),
+    )
+    .unwrap();
+    insta::assert_snapshot!(render(&state).replace(&head, "<sha>"), @r"
+    Renamed b.txt <- a.txt
+      b.txt:<sha> Ready
+        b.txt:<sha>:h1 Patch +5 -0
+    Deleted z.txt
+      z.txt:<sha> Ready
+        z.txt:<sha>:h1 Patch +0 -5
+    ");
+}
+
+#[test]
+fn cached_removal_keeps_staged_deletion_and_untracked_file() {
+    let repo = Repo::new();
+    repo.write("f.txt", "secret\n");
+    repo.commit_all("base");
+    repo.git(&["switch", "-q", "-c", "topic"]);
+    repo.git(&["rm", "-q", "--cached", "f.txt"]);
+
+    let expected = "Deleted f.txt\n  f.txt:staged Ready\n    f.txt:staged:h1 Patch +0 -1\n  f.txt:unstaged Ready\n    f.txt:unstaged:h1 Patch +1 -0\n";
+    let local = read_state(repo.path(), None, Options::default()).unwrap();
+    assert_eq!(render(&local), expected);
+    let branch = read_state(
+        repo.path(),
+        Some(&Source::Branch("main".into())),
+        Options::default(),
+    )
+    .unwrap();
+    assert_eq!(render(&branch), expected);
+}
