@@ -1,0 +1,162 @@
+mod support;
+
+use corex::repo::{Options, read_state, read_walkthrough_state};
+use corex::source::Source;
+use support::{Repo, lines, render, replace_line};
+
+#[test]
+fn working_tree_sections_and_hunks() {
+    let repo = Repo::new();
+    let base = lines(40);
+    repo.write("a.txt", &base);
+    repo.write("gone.txt", "bye\n");
+    repo.write("old.txt", lines(5));
+    repo.write("Cargo.lock", "version = 1\n");
+    repo.write("spaces.txt", "a b\n");
+    repo.commit_all("base");
+
+    // Staged edit near the top, then an unstaged edit near the bottom on top of it.
+    let staged = replace_line(&base, 2, "staged");
+    repo.write("a.txt", &staged);
+    repo.git(&["add", "a.txt"]);
+    repo.write("a.txt", replace_line(&staged, 38, "unstaged"));
+    repo.git(&["mv", "old.txt", "new.txt"]);
+    std::fs::remove_file(repo.path().join("gone.txt")).unwrap();
+    repo.write("Cargo.lock", "version = 2\n");
+    repo.write("spaces.txt", "a   b\n");
+    repo.write("notes.md", "one\ntwo\n");
+    repo.write("blob.bin", [0u8, 1, 2]);
+    repo.write("big.txt", "x".repeat(1536 * 1024));
+    repo.write("node_modules/pkg/index.js", "module.exports = 1;\n");
+
+    let state = read_state(repo.path(), None, Options::default()).unwrap();
+    insta::assert_snapshot!(render(&state));
+}
+
+#[test]
+fn whitespace_changes_appear_when_shown() {
+    let repo = Repo::new();
+    repo.write("spaces.txt", "a b\n");
+    repo.commit_all("base");
+    repo.write("spaces.txt", "a   b\n");
+
+    let state = read_state(
+        repo.path(),
+        None,
+        Options {
+            show_whitespace: true,
+        },
+    )
+    .unwrap();
+    insta::assert_snapshot!(render(&state), @r"
+    Modified spaces.txt
+      spaces.txt:unstaged Ready
+        spaces.txt:unstaged:h1 Patch +1 -1
+    ");
+}
+
+#[test]
+fn commit_and_root_commit() {
+    let repo = Repo::new();
+    repo.write("a.txt", lines(40));
+    repo.write("move-me.txt", lines(3));
+    let root = repo.commit_all("root");
+
+    repo.write(
+        "a.txt",
+        replace_line(&replace_line(&lines(40), 3, "top"), 37, "bottom"),
+    );
+    repo.git(&["mv", "move-me.txt", "moved.txt"]);
+    repo.write("image.png", [0u8, 159, 146, 150]);
+    repo.write("dist/app.min.js", "a();\n");
+    repo.commit_all("change");
+
+    let head = read_state(
+        repo.path(),
+        Some(&Source::Commit("HEAD".into())),
+        Options::default(),
+    )
+    .unwrap();
+    let first = read_state(
+        repo.path(),
+        Some(&Source::Commit(root[..7].into())),
+        Options::default(),
+    )
+    .unwrap();
+    insta::assert_snapshot!(format!("HEAD\n{}\nroot\n{}", render(&head), render(&first)));
+}
+
+#[test]
+fn ranges_and_branch_with_local_changes() {
+    let repo = Repo::new();
+    repo.write("shared.txt", lines(20));
+    repo.commit_all("base");
+    repo.git(&["switch", "-q", "-c", "feature"]);
+    repo.write("feature.txt", "feature\n");
+    repo.write("shared.txt", replace_line(&lines(20), 1, "feature"));
+    repo.commit_all("feature work");
+    repo.git(&["switch", "-q", "main"]);
+    repo.write("main.txt", "main\n");
+    repo.commit_all("main work");
+    repo.git(&["switch", "-q", "feature"]);
+    repo.write(
+        "shared.txt",
+        replace_line(&replace_line(&lines(20), 1, "feature"), 20, "local"),
+    );
+
+    let options = Options::default();
+    let range = |symmetric| Source::Range {
+        base: "main".into(),
+        head: "feature".into(),
+        symmetric,
+    };
+    let direct = read_state(repo.path(), Some(&range(false)), options).unwrap();
+    let symmetric = read_state(repo.path(), Some(&range(true)), options).unwrap();
+    let branch = read_state(repo.path(), Some(&Source::Branch("main".into())), options).unwrap();
+    insta::assert_snapshot!(format!(
+        "main..feature\n{}\nmain...feature\n{}\nbranch main\n{}",
+        render(&direct),
+        render(&symmetric),
+        render(&branch)
+    ));
+}
+
+#[test]
+fn walkthrough_falls_back_to_head_when_clean() {
+    let repo = Repo::new();
+    repo.write("a.txt", "one\n");
+    repo.commit_all("one");
+    repo.write("a.txt", "two\n");
+    let head = repo.commit_all("two");
+
+    let clean = read_walkthrough_state(repo.path(), None, Options::default()).unwrap();
+    assert_eq!(clean.files[0].sections[0].id, format!("a.txt:{head}"));
+
+    repo.write("a.txt", "three\n");
+    let dirty = read_walkthrough_state(repo.path(), None, Options::default()).unwrap();
+    assert_eq!(dirty.files[0].sections[0].id, "a.txt:unstaged");
+}
+
+#[test]
+fn generated_attribute_overrides_path_rules() {
+    let repo = Repo::new();
+    repo.write(
+        ".gitattributes",
+        "schema.ts linguist-generated\nCargo.lock -linguist-generated\n",
+    );
+    repo.write("schema.ts", "a\n");
+    repo.write("Cargo.lock", "a\n");
+    repo.commit_all("base");
+    repo.write("schema.ts", "b\n");
+    repo.write("Cargo.lock", "b\n");
+
+    let state = read_state(repo.path(), None, Options::default()).unwrap();
+    insta::assert_snapshot!(render(&state), @r"
+    Modified Cargo.lock
+      Cargo.lock:unstaged Ready
+        Cargo.lock:unstaged:h1 Patch +1 -1
+    Modified schema.ts [generated]
+      schema.ts:unstaged Ready
+        schema.ts:unstaged:h1 Synthetic +1 -1 (Generated file collapsed into one review unit.)
+    ");
+}

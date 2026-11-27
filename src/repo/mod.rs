@@ -1,0 +1,396 @@
+//! Reads the changed files of a review source with the same Git commands Codiff uses,
+//! so section ids and hunk ordinals match Codiff's walkthrough hunk ids.
+
+mod comparison;
+mod generated;
+mod working_tree;
+
+use std::cmp::Ordering;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
+
+use anyhow::Result;
+use regex::Regex;
+
+pub use generated::{generated_summary, is_generated_path};
+
+use crate::git::git;
+use crate::source::Source;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FileStatus {
+    Added,
+    Deleted,
+    Modified,
+    Renamed,
+    Untracked,
+    Conflicted,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LoadState {
+    Ready,
+    Binary,
+    Deferred,
+    TooLarge,
+    Directory,
+    Error,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SectionKind {
+    Staged,
+    Unstaged,
+    Commit,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Section {
+    /// `<path>:<scope>`, the prefix of every walkthrough hunk id in this section.
+    pub id: String,
+    pub kind: SectionKind,
+    pub patch: String,
+    pub binary: bool,
+    pub load_state: LoadState,
+    pub summary: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChangedFile {
+    pub path: String,
+    pub old_path: Option<String>,
+    pub status: FileStatus,
+    pub generated: bool,
+    pub sections: Vec<Section>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReviewState {
+    pub root: PathBuf,
+    pub files: Vec<ChangedFile>,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Options {
+    /// When false, working-tree diffs ignore whitespace, which is Codiff's default.
+    pub show_whitespace: bool,
+}
+
+/// Reads the review state for `source`, or for local changes when it is `None`.
+pub fn read_state(repo: &Path, source: Option<&Source>, options: Options) -> Result<ReviewState> {
+    let root = repo_root(repo)?;
+    let files = match source {
+        None => generated::annotate(&root, working_tree::read(&root, options)?, None),
+        Some(Source::Branch(reference)) => {
+            let comparison = comparison::resolve_branch(&root, reference)?;
+            let branch = comparison::read(&root, &comparison)?;
+            let local = working_tree::read(&root, options)?;
+            generated::annotate(&root, merge_files(branch, local), None)
+        }
+        Some(source) => {
+            let comparison = comparison::resolve(&root, source)?;
+            let files = comparison::read(&root, &comparison)?;
+            generated::annotate(&root, files, Some(&comparison.new_ref))
+        }
+    };
+    Ok(ReviewState { root, files })
+}
+
+/// Like [`read_state`], but an implicit source reviews local changes when there are
+/// any and otherwise the HEAD commit, as `codiff -w` does.
+pub fn read_walkthrough_state(
+    repo: &Path,
+    source: Option<&Source>,
+    options: Options,
+) -> Result<ReviewState> {
+    if source.is_some() {
+        return read_state(repo, source, options);
+    }
+    let root = repo_root(repo)?;
+    if !git(&root, &["status", "--porcelain=v1", "-z", "-uall"])?.is_empty() {
+        return read_state(&root, None, options);
+    }
+    match git(&root, &["rev-parse", "--verify", "HEAD^{commit}"]) {
+        Ok(head) => read_state(
+            &root,
+            Some(&Source::Commit(head.trim().to_owned())),
+            options,
+        ),
+        Err(_) => Ok(ReviewState {
+            root,
+            files: Vec::new(),
+        }),
+    }
+}
+
+fn repo_root(repo: &Path) -> Result<PathBuf> {
+    Ok(PathBuf::from(
+        git(repo, &["rev-parse", "--show-toplevel"])?.trim(),
+    ))
+}
+
+/// Joins branch commit sections and local sections per path, branch sections first.
+fn merge_files(branch: Vec<ChangedFile>, local: Vec<ChangedFile>) -> Vec<ChangedFile> {
+    let mut local: HashMap<String, ChangedFile> = local
+        .into_iter()
+        .map(|file| (file.path.clone(), file))
+        .collect();
+    let mut files: Vec<ChangedFile> = branch
+        .into_iter()
+        .map(|mut file| {
+            if let Some(local_file) = local.remove(&file.path) {
+                file.sections.extend(local_file.sections);
+                file.old_path = local_file.old_path.or(file.old_path);
+                file.status = local_file.status;
+            }
+            file
+        })
+        .collect();
+    files.extend(local.into_values());
+    files.sort_by(|left, right| file_sort(&left.path, &right.path));
+    files
+}
+
+/// Orders paths like Codiff's file tree: directories before files at each level.
+pub fn file_sort(left: &str, right: &str) -> Ordering {
+    let left_parts: Vec<&str> = left.split('/').collect();
+    let right_parts: Vec<&str> = right.split('/').collect();
+    for (index, (left_part, right_part)) in left_parts.iter().zip(&right_parts).enumerate() {
+        if left_part == right_part {
+            continue;
+        }
+        let left_is_directory = index < left_parts.len() - 1;
+        let right_is_directory = index < right_parts.len() - 1;
+        if left_is_directory != right_is_directory {
+            return if left_is_directory {
+                Ordering::Less
+            } else {
+                Ordering::Greater
+            };
+        }
+        // shortcut: approximates JS localeCompare with a case-insensitive compare; display order only.
+        return left_part
+            .to_lowercase()
+            .cmp(&right_part.to_lowercase())
+            .then_with(|| left_part.cmp(right_part));
+    }
+    left_parts.len().cmp(&right_parts.len())
+}
+
+const EAGER_TEXT_FILE_LIMIT: u64 = 1024 * 1024;
+const MANUAL_TEXT_FILE_LIMIT: u64 = 2 * 1024 * 1024;
+
+static BINARY_PATCH: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"Binary files .* differ").unwrap());
+
+fn is_binary_patch(patch: &str) -> bool {
+    BINARY_PATCH.is_match(patch)
+}
+
+/// One side of a file as far as the diff needs it: whether it can be shown, and why not.
+#[derive(Debug, Clone)]
+struct Content {
+    binary: bool,
+    load_state: LoadState,
+    summary: Option<String>,
+    text: Option<String>,
+}
+
+impl Content {
+    fn empty() -> Self {
+        Self::from_bytes(Vec::new())
+    }
+
+    fn from_bytes(bytes: Vec<u8>) -> Self {
+        if bytes.contains(&0) {
+            return Self::unavailable(LoadState::Binary, "Binary file changed.".into(), true);
+        }
+        Self {
+            binary: false,
+            load_state: LoadState::Ready,
+            summary: None,
+            text: Some(String::from_utf8_lossy(&bytes).into_owned()),
+        }
+    }
+
+    fn large(size: u64, subject: &str) -> Self {
+        if size > MANUAL_TEXT_FILE_LIMIT {
+            let reason = format!(
+                "{subject} is {}, so corex skipped rendering it.",
+                format_bytes(size)
+            );
+            Self::unavailable(LoadState::TooLarge, reason, false)
+        } else {
+            let reason = format!(
+                "{subject} is {} and will be loaded on demand.",
+                format_bytes(size)
+            );
+            Self::unavailable(LoadState::Deferred, reason, false)
+        }
+    }
+
+    fn unavailable(load_state: LoadState, reason: String, binary: bool) -> Self {
+        Self {
+            binary,
+            load_state,
+            summary: Some(reason),
+            text: None,
+        }
+    }
+
+    /// Combines both sides of a file into one load state, binary first.
+    fn summarize(sides: &[&Content]) -> (bool, LoadState, Option<String>) {
+        if sides.iter().any(|side| side.binary) {
+            return (true, LoadState::Binary, Some("Binary file changed.".into()));
+        }
+        match sides
+            .iter()
+            .find(|side| side.load_state != LoadState::Ready)
+        {
+            Some(side) => (false, side.load_state, side.summary.clone()),
+            None => (false, LoadState::Ready, None),
+        }
+    }
+}
+
+fn format_bytes(size: u64) -> String {
+    if size < 1024 {
+        return format!("{size} B");
+    }
+    let mut value = size as f64 / 1024.0;
+    for unit in ["KiB", "MiB", "GiB"] {
+        if value < 1024.0 || unit == "GiB" {
+            let precision = if value < 10.0 { 1 } else { 0 };
+            return format!("{value:.precision$} {unit}");
+        }
+        value /= 1024.0;
+    }
+    unreachable!()
+}
+
+/// Splits a multi-file patch into per-file patches keyed by the new path.
+fn split_patch_by_path(raw: &str) -> HashMap<String, String> {
+    let mut starts: Vec<usize> = Vec::new();
+    let mut offset = 0;
+    for line in raw.split_inclusive('\n') {
+        if line.starts_with("diff --git ") {
+            starts.push(offset);
+        }
+        offset += line.len();
+    }
+    let mut patches = HashMap::new();
+    for (index, &start) in starts.iter().enumerate() {
+        let patch = &raw[start..starts.get(index + 1).copied().unwrap_or(raw.len())];
+        let header = patch.lines().next().unwrap_or_default();
+        if let Some(path) = new_path_from_header(header) {
+            patches.insert(path, patch.to_owned());
+        }
+    }
+    patches
+}
+
+/// Reads `b/<path>` from a `diff --git a/<old> b/<new>` header line.
+fn new_path_from_header(header: &str) -> Option<String> {
+    let mut rest = header.strip_prefix("diff --git ")?;
+    let mut paths = Vec::new();
+    while paths.len() < 2 && !rest.is_empty() {
+        rest = rest.trim_start_matches(' ');
+        if rest.starts_with('"') {
+            let (path, remainder) = unquote_c_style(rest)?;
+            paths.push(path);
+            rest = remainder;
+        } else if let Some((path, remainder)) = rest.split_once(' ') {
+            paths.push(path.to_owned());
+            rest = remainder;
+        } else {
+            paths.push(rest.to_owned());
+            rest = "";
+        }
+    }
+    let path = paths.get(1)?;
+    Some(
+        path.strip_prefix("a/")
+            .or_else(|| path.strip_prefix("b/"))
+            .unwrap_or(path)
+            .to_owned(),
+    )
+}
+
+/// Decodes a Git C-style quoted path at the start of `value` and returns it with the rest.
+fn unquote_c_style(value: &str) -> Option<(String, &str)> {
+    let bytes = value.as_bytes();
+    let mut decoded = Vec::new();
+    let mut index = 1;
+    while index < bytes.len() {
+        match bytes[index] {
+            b'"' => {
+                return Some((
+                    String::from_utf8_lossy(&decoded).into_owned(),
+                    &value[index + 1..],
+                ));
+            }
+            b'\\' => {
+                let escaped = *bytes.get(index + 1)?;
+                index += 2;
+                match escaped {
+                    b'0'..=b'7' => {
+                        let digits = value.get(index - 1..index + 2)?;
+                        decoded.push(u8::from_str_radix(digits, 8).ok()?);
+                        index += 2;
+                    }
+                    b'n' => decoded.push(b'\n'),
+                    b't' => decoded.push(b'\t'),
+                    b'r' => decoded.push(b'\r'),
+                    b'a' => decoded.push(0x07),
+                    b'b' => decoded.push(0x08),
+                    b'f' => decoded.push(0x0c),
+                    b'v' => decoded.push(0x0b),
+                    other => decoded.push(other),
+                }
+            }
+            byte => {
+                decoded.push(byte);
+                index += 1;
+            }
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_new_path_from_plain_and_quoted_headers() {
+        assert_eq!(
+            new_path_from_header("diff --git a/src/a.rs b/src/b.rs").as_deref(),
+            Some("src/b.rs")
+        );
+        assert_eq!(
+            new_path_from_header(r#"diff --git "a/caf\303\251.txt" "b/caf\303\251.txt""#)
+                .as_deref(),
+            Some("café.txt")
+        );
+        assert_eq!(
+            new_path_from_header(r#"diff --git a/x "b/tab\there""#).as_deref(),
+            Some("tab\there")
+        );
+    }
+
+    #[test]
+    fn sorts_directories_before_files() {
+        let mut paths = vec!["b.txt", "a/z.txt", "A.txt", "a/b/c.txt"];
+        paths.sort_by(|left, right| file_sort(left, right));
+        assert_eq!(paths, ["a/b/c.txt", "a/z.txt", "A.txt", "b.txt"]);
+    }
+
+    #[test]
+    fn formats_sizes_like_codiff() {
+        assert_eq!(format_bytes(512), "512 B");
+        assert_eq!(format_bytes(1536), "1.5 KiB");
+        assert_eq!(format_bytes(3 * 1024 * 1024), "3.0 MiB");
+        assert_eq!(format_bytes(20 * 1024 * 1024), "20 MiB");
+    }
+}
