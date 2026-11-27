@@ -237,3 +237,65 @@ fn joins_single_directory_chains() {
         ]
     );
 }
+
+#[test]
+fn next_file_reaches_every_file_when_the_review_fits_on_screen() {
+    let mut app = app(DiffStyle::Split);
+    render(&mut app, 110, 40);
+    for expected in [1, 2, 3, 3] {
+        press(&mut app, KeyCode::Char('n'));
+        assert_eq!(app.selected, expected);
+    }
+    for expected in [2, 1, 0] {
+        press(&mut app, KeyCode::Char('p'));
+        assert_eq!(app.selected, expected);
+    }
+}
+
+#[test]
+fn wheel_scrolling_the_tree_is_not_undone_by_the_selection() {
+    // Four of the six tree rows fit, so the tree scrolls at most two rows.
+    let mut app = app(DiffStyle::Split);
+    render(&mut app, 110, 11);
+    let at = |kind, row| MouseEvent {
+        kind,
+        column: 2,
+        row,
+        modifiers: KeyModifiers::NONE,
+    };
+    app.handle_mouse(at(MouseEventKind::Down(MouseButton::Left), 2));
+    assert_eq!(app.selected, 0);
+    render(&mut app, 110, 11);
+
+    app.handle_mouse(at(MouseEventKind::ScrollDown, 2));
+    render(&mut app, 110, 11);
+    assert_eq!(
+        app.tree_scroll, 2,
+        "the tree stays where the wheel moved it"
+    );
+}
+
+#[test]
+fn committed_sections_are_labeled_apart_from_local_ones() {
+    let committed = section("a.rs:0123", SectionKind::Commit, "@@ -1 +1 @@\n-a\n+b\n");
+    let local = section(
+        "a.rs:unstaged",
+        SectionKind::Unstaged,
+        "@@ -1 +1 @@\n-b\n+c\n",
+    );
+    let state = ReviewState {
+        root: PathBuf::from("/work/corex"),
+        files: vec![file("a.rs", FileStatus::Modified, vec![committed, local])],
+    };
+    let screen = render(
+        &mut App::new(state, "Branch".into(), DiffStyle::Unified),
+        80,
+        12,
+    );
+    let labels: Vec<&str> = screen
+        .lines()
+        .filter(|line| line.contains("Committed") || line.contains("Unstaged"))
+        .collect();
+    assert_eq!(labels.len(), 2);
+    assert!(labels[0].contains("Committed") && labels[1].contains("Unstaged"));
+}

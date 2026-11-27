@@ -38,6 +38,9 @@ pub struct App {
     pub diff_area: Rect,
     /// The first tree entry on screen.
     pub tree_scroll: usize,
+    /// Set when the selection changes, so the next frame scrolls the tree to it. Wheel
+    /// scrolling leaves it alone so the tree can move away from the selection.
+    pub reveal_selection: bool,
 }
 
 impl App {
@@ -69,6 +72,7 @@ impl App {
             files_area: Rect::default(),
             diff_area: Rect::default(),
             tree_scroll: 0,
+            reveal_selection: false,
         }
     }
 
@@ -104,12 +108,15 @@ impl App {
         self.scroll_to(start);
         // The last files may not reach the top of the screen, so keep the choice.
         self.selected = index;
+        self.reveal_selection = true;
     }
 
     fn step_file(&mut self, forward: bool) {
-        let Some(current) = self.file_at(self.scroll) else {
+        if self.state.files.is_empty() {
             return;
-        };
+        }
+        // The selection, not the top row, because the last files may not reach the top.
+        let current = self.selected;
         let target = match forward {
             true => (current + 1).min(self.state.files.len() - 1),
             false if self.rows.file_starts[current] < self.scroll => current,
@@ -130,12 +137,9 @@ impl App {
     }
 
     pub fn set_style(&mut self, style: DiffStyle) {
-        let file = self.file_at(self.scroll);
         self.style = style;
         self.rows = rows::build(&self.state.files, style);
-        if let Some(file) = file {
-            self.select_file(file);
-        }
+        self.select_file(self.selected);
     }
 
     pub fn handle_key(&mut self, key: KeyEvent) {

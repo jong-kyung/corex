@@ -76,19 +76,20 @@ fn draw_sidebar(frame: &mut Frame, app: &mut App, area: Rect) {
         Layout::vertical([Constraint::Fill(1), Constraint::Length(5)]).areas(inner);
     app.files_area = list;
 
-    // Keep the selected file in view after keyboard moves.
+    // Bring the selected file into view after it changes.
     let height = usize::from(list.height).max(1);
     let selected_entry = app
         .tree
         .iter()
         .position(|entry| matches!(entry, Entry::File { index, .. } if *index == app.selected));
     if let Some(entry) = selected_entry
-        && app.focus == Focus::Files
+        && app.reveal_selection
     {
         app.tree_scroll = app
             .tree_scroll
             .clamp(entry.saturating_sub(height - 1), entry);
     }
+    app.reveal_selection = false;
     app.tree_scroll = app.tree_scroll.min(app.tree.len().saturating_sub(height));
 
     let width = usize::from(list.width);
@@ -145,10 +146,10 @@ fn draw_diff(frame: &mut Frame, app: &App, area: Rect) {
         .map(|row| match row {
             Row::File(index) => file_header(app, *index, width),
             Row::Section(kind) => {
-                let label = if *kind == SectionKind::Staged {
-                    "Staged"
-                } else {
-                    "Unstaged"
+                let label = match kind {
+                    SectionKind::Commit => "Committed",
+                    SectionKind::Staged => "Staged",
+                    SectionKind::Unstaged => "Unstaged",
                 };
                 Line::from(format!("  {label}")).italic().dim()
             }

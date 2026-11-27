@@ -63,6 +63,8 @@ impl HunkRange {
 
 impl PatchHunk {
     /// Splits the body into numbered lines, skipping `\ No newline at end of file` markers.
+    /// It reads as many lines as the header counts, so a blank context line without its
+    /// leading space, as `diff.suppressBlankEmpty` prints it, still counts.
     pub fn lines(&self) -> Vec<DiffLine> {
         let mut old = self.range.old_start();
         let mut new = if self.range.addition_count == 0 {
@@ -70,14 +72,25 @@ impl PatchHunk {
         } else {
             self.range.addition_start
         };
+        let (mut old_left, mut new_left) = (self.range.deletion_count, self.range.addition_count);
         let mut lines = Vec::new();
         for line in self.patch.split('\n').skip(1) {
+            if old_left == 0 && new_left == 0 {
+                break;
+            }
             let (kind, text) = match line.split_at_checked(1) {
                 Some(("+", text)) => (LineKind::Added, text),
                 Some(("-", text)) => (LineKind::Deleted, text),
                 Some((" ", text)) => (LineKind::Context, text),
+                None => (LineKind::Context, ""),
                 _ => continue,
             };
+            if kind != LineKind::Added {
+                old_left = old_left.saturating_sub(1);
+            }
+            if kind != LineKind::Deleted {
+                new_left = new_left.saturating_sub(1);
+            }
             let old_number = (kind != LineKind::Added).then_some(old);
             let new_number = (kind != LineKind::Deleted).then_some(new);
             old += u32::from(old_number.is_some());

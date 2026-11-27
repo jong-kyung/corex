@@ -56,3 +56,23 @@ fn ends_hunks_at_the_next_file_block() {
     assert_eq!(hunks[0].patch, "@@ -1,2 +0,0 @@\n-a\n-b");
     assert_eq!((hunks[1].added, hunks[1].deleted), (1, 0));
 }
+
+#[test]
+fn counts_blank_context_lines_without_a_leading_space() {
+    // `diff.suppressBlankEmpty` drops the space before an empty context line.
+    let hunk = &extract_patch_hunks("@@ -1,3 +1,3 @@\n a\n\n-b\n+B\n")[0];
+    let numbers: Vec<_> = hunk
+        .lines()
+        .iter()
+        .map(|line| (line.kind, line.old, line.new))
+        .collect();
+    assert_eq!(
+        numbers,
+        [
+            (LineKind::Context, Some(1), Some(1)),
+            (LineKind::Context, Some(2), Some(2)),
+            (LineKind::Deleted, Some(3), None),
+            (LineKind::Added, None, Some(3)),
+        ]
+    );
+}
