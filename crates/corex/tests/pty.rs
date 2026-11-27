@@ -20,8 +20,14 @@ const TIMEOUT: Duration = Duration::from_secs(10);
 /// Answering it at once tells corex that colors can't be queried, so it doesn't wait.
 const DEVICE_ATTRIBUTES_QUERY: &[u8] = b"\x1b[c";
 
+/// corex ends every frame with this synchronized-update marker, so a screen read right
+/// after it is a whole frame rather than one cut off between two reads.
+const FRAME_END: &[u8] = b"\x1b[?2026l";
+
 struct Session {
     screen: Arc<Mutex<vt100::Parser>>,
+    /// The screen as of the last complete frame.
+    frame: Arc<Mutex<Option<String>>>,
     output: Arc<Mutex<Vec<u8>>>,
     writer: Arc<Mutex<Box<dyn Write + Send>>>,
     child: Box<dyn Child + Send + Sync>,
@@ -57,19 +63,39 @@ impl Session {
             COLS.try_into().unwrap(),
             0,
         )));
+        let frame = Arc::new(Mutex::new(None));
         let output = Arc::new(Mutex::new(Vec::new()));
         let writer = Arc::new(Mutex::new(pair.master.take_writer().unwrap()));
         let mut reader = pair.master.try_clone_reader().unwrap();
-        let (thread_screen, thread_output, thread_writer) =
-            (screen.clone(), output.clone(), writer.clone());
+        let (thread_screen, thread_frame, thread_output, thread_writer) = (
+            screen.clone(),
+            frame.clone(),
+            output.clone(),
+            writer.clone(),
+        );
         std::thread::spawn(move || {
             let mut buffer = [0; 4096];
             let mut answered = 0;
+            // The end of the previous read, in case a frame marker spans two reads.
+            let mut tail: Vec<u8> = Vec::new();
             while let Ok(read) = reader.read(&mut buffer) {
                 if read == 0 {
                     break;
                 }
-                thread_screen.lock().unwrap().process(&buffer[..read]);
+                let chunk = &buffer[..read];
+                let joined = [tail.as_slice(), chunk].concat();
+                let mut processed = 0;
+                for end in (FRAME_END.len()..=joined.len())
+                    .filter(|&end| &joined[end - FRAME_END.len()..end] == FRAME_END)
+                {
+                    let cut = end - tail.len();
+                    let mut parser = thread_screen.lock().unwrap();
+                    parser.process(&chunk[processed..cut]);
+                    *thread_frame.lock().unwrap() = Some(parser.screen().contents());
+                    processed = cut;
+                }
+                thread_screen.lock().unwrap().process(&chunk[processed..]);
+                tail = joined[joined.len().saturating_sub(FRAME_END.len() - 1)..].to_vec();
                 let mut output = thread_output.lock().unwrap();
                 output.extend_from_slice(&buffer[..read]);
                 let queries = output
@@ -84,6 +110,7 @@ impl Session {
         });
         Self {
             screen,
+            frame,
             output,
             writer,
             child,
@@ -96,17 +123,35 @@ impl Session {
         self.screen.lock().unwrap().screen().contents()
     }
 
-    /// Waits until the screen shows `text`, and returns the screen.
-    fn wait_for(&self, text: &str) -> String {
+    /// Waits until a complete frame satisfies `check`, and returns that frame.
+    fn wait_until(&self, what: &str, check: impl Fn(&str) -> bool) -> String {
         let started = Instant::now();
         loop {
-            let contents = self.contents();
-            if contents.contains(text) {
-                return contents;
+            let frame = self.frame.lock().unwrap().clone();
+            if let Some(frame) = frame.filter(|frame| check(frame)) {
+                return frame;
             }
             assert!(
                 started.elapsed() < TIMEOUT,
-                "the screen never showed {text:?}:\n{contents}"
+                "no frame showed {what}:\n{}",
+                self.contents()
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    fn wait_for(&self, text: &str) -> String {
+        self.wait_until(&format!("{text:?}"), |frame| frame.contains(text))
+    }
+
+    /// Waits for `text` anywhere on the screen, for output printed outside the TUI.
+    fn wait_for_output(&self, text: &str) {
+        let started = Instant::now();
+        while !self.contents().contains(text) {
+            assert!(
+                started.elapsed() < TIMEOUT,
+                "the screen never showed {text:?}:\n{}",
+                self.contents()
             );
             std::thread::sleep(Duration::from_millis(20));
         }
@@ -190,21 +235,26 @@ fn shows_the_review_and_restores_the_terminal_on_quit() {
 fn keys_and_the_mouse_move_through_the_review() {
     let repo = review();
     let session = Session::start(&repo, &[], None);
-    session.wait_for("fn top() {}");
+    let first = session.wait_for("fn top() {}");
+    assert!(
+        !first.contains("# demo"),
+        "README.md starts below the screen"
+    );
 
     session.send(b"G");
-    session.wait_for("fn bottom() {}");
+    session.wait_until("the bottom", |frame| {
+        frame.contains("# demo") && !frame.contains("fn top() {}")
+    });
     session.send(b"g");
-    session.wait_for("fn top() {}");
+    let top = session.wait_until("the top again", |frame| {
+        frame.contains("fn top() {}") && !frame.contains("# demo")
+    });
 
     // SGR mouse reports: wheel down three times over the diff.
-    let before = session.contents();
     session.send(b"\x1b[<65;60;10M\x1b[<65;60;10M\x1b[<65;60;10M");
-    let started = Instant::now();
-    while session.contents() == before {
-        assert!(started.elapsed() < TIMEOUT, "the wheel did not scroll");
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    session.wait_until("a scrolled diff", |frame| {
+        frame != top && !frame.contains("fn top() {}")
+    });
 
     session.send(b"\t");
     session.wait_for(" select ");
@@ -226,7 +276,7 @@ fn an_invalid_config_stops_with_a_message() {
     let repo = review();
     let mut session = Session::start(&repo, &[], Some("[keys]\nnext_file = \"j\"\n"));
     assert!(!session.wait_exit().success());
-    session.wait_for("keys.scroll_down and keys.next_file both use \"j\"");
+    session.wait_for_output("keys.scroll_down and keys.next_file both use \"j\"");
 }
 
 #[test]
