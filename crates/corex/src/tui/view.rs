@@ -10,6 +10,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Clear, Paragraph};
 
 use super::app::{App, Focus};
+use super::keys::Action;
 use super::rows::{DiffStyle, Row};
 use super::text::{fit, sanitize, skip_cells};
 use super::tree::Entry;
@@ -45,7 +46,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     draw_diff(frame, app, diff);
     draw_hints(frame, app, bottom);
     if app.show_help {
-        draw_help(frame);
+        draw_help(frame, app);
     }
 }
 
@@ -276,43 +277,78 @@ fn status_letter(status: FileStatus) -> Span<'static> {
 }
 
 fn draw_hints(frame: &mut Frame, app: &App, area: Rect) {
-    let hints = match app.focus {
-        Focus::Diff => {
-            " j/k scroll  h/l pan  n/p file  ]/[ hunk  s split  Tab files  ? help  q quit"
-        }
-        Focus::Files => " j/k select  Enter diff  s split  Tab diff  ? help  q quit",
+    let hints: &[(&[Action], &str)] = match app.focus {
+        Focus::Diff => &[
+            (&[Action::ScrollDown, Action::ScrollUp], "scroll"),
+            (&[Action::ScrollLeft, Action::ScrollRight], "pan"),
+            (&[Action::NextFile, Action::PreviousFile], "file"),
+            (&[Action::NextHunk, Action::PreviousHunk], "hunk"),
+            (&[Action::ToggleDiffStyle], "split"),
+            (&[Action::ToggleFocus], "files"),
+            (&[Action::Help], "help"),
+            (&[Action::Quit], "quit"),
+        ],
+        Focus::Files => &[
+            (&[Action::ScrollDown, Action::ScrollUp], "select"),
+            (&[Action::Select], "diff"),
+            (&[Action::ToggleDiffStyle], "split"),
+            (&[Action::ToggleFocus], "diff"),
+            (&[Action::Help], "help"),
+            (&[Action::Quit], "quit"),
+        ],
     };
+    // Each hint shows the first key of its actions, and drops out when one is unbound.
+    let mut text = String::new();
+    for (actions, name) in hints {
+        let keys: Option<Vec<&str>> = actions
+            .iter()
+            .map(|action| app.keymap.labels(*action).first().map(String::as_str))
+            .collect();
+        if let Some(keys) = keys {
+            text.push_str(&format!(" {} {name} ", keys.join("/")));
+        }
+    }
     frame.render_widget(
-        Paragraph::new(fit(hints, usize::from(area.width))).dim(),
+        Paragraph::new(fit(&text, usize::from(area.width))).dim(),
         area,
     );
 }
 
-const HELP: &[(&str, &str)] = &[
-    ("j / k", "scroll down or up"),
-    ("Ctrl-d / Ctrl-u", "scroll half a page"),
-    ("g / G", "jump to the top or bottom"),
-    ("n / p", "next or previous file"),
-    ("] / [", "next or previous hunk"),
-    ("h / l", "scroll the code sideways"),
-    ("s", "switch split and unified"),
-    ("Tab", "move between files and diff"),
-    ("Enter", "show the selected file"),
-    ("q", "quit"),
-];
-
-fn draw_help(frame: &mut Frame) {
-    let lines: Vec<Line> = HELP
+fn draw_help(frame: &mut Frame, app: &mut App) {
+    let keymap = &app.keymap;
+    let mut lines: Vec<Line> = Action::ALL
         .iter()
-        .map(|(keys, action)| {
+        .map(|action| {
+            let keys = keymap.labels(*action).join(", ");
+            let keys = if keys.is_empty() {
+                "(unbound)".to_owned()
+            } else {
+                keys
+            };
             Line::from(vec![
-                Span::raw(format!(" {keys:<16}")).bold(),
-                Span::raw(*action),
+                Span::raw(format!(" {} ", fit(&keys, 20))).bold(),
+                Span::raw(action.description()),
             ])
         })
         .collect();
-    let height = lines.len() as u16 + 2;
+    lines.push(Line::from(vec![
+        Span::raw(format!(" {} ", fit("ctrl+c", 20))).bold(),
+        Span::raw("quit, always"),
+    ]));
+
     let area = frame.area();
+    let height = (lines.len() as u16 + 2).min(area.height);
+    let visible = usize::from(height.saturating_sub(2));
+    app.help_scroll = app.help_scroll.min(lines.len().saturating_sub(visible));
+    let title = if visible < lines.len() {
+        let keys: Vec<&str> = [Action::ScrollDown, Action::ScrollUp]
+            .iter()
+            .filter_map(|action| keymap.labels(*action).first().map(String::as_str))
+            .collect();
+        format!(" Keys · {} to scroll ", keys.join("/"))
+    } else {
+        " Keys ".to_owned()
+    };
     let [_, middle, _] = Layout::vertical([
         Constraint::Fill(1),
         Constraint::Length(height),
@@ -321,13 +357,13 @@ fn draw_help(frame: &mut Frame) {
     .areas(area);
     let [_, popup, _] = Layout::horizontal([
         Constraint::Fill(1),
-        Constraint::Length(48),
+        Constraint::Length(64),
         Constraint::Fill(1),
     ])
     .areas(middle);
     frame.render_widget(Clear, popup);
-    frame.render_widget(
-        Paragraph::new(lines).block(Block::bordered().title(" Keys ")),
-        popup,
-    );
+    let help = Paragraph::new(lines)
+        .block(Block::bordered().title(title))
+        .scroll((app.help_scroll as u16, 0));
+    frame.render_widget(help, popup);
 }

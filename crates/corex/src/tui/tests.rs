@@ -8,6 +8,7 @@ use ratatui::crossterm::event::{
 };
 
 use super::app::{App, Focus};
+use super::keys::Keymap;
 use super::rows::DiffStyle;
 use super::view;
 
@@ -84,7 +85,7 @@ fn review() -> ReviewState {
 }
 
 fn app(style: DiffStyle) -> App {
-    App::new(review(), "Local changes".into(), style)
+    App::new(review(), "Local changes".into(), style, Keymap::default())
 }
 
 fn render(app: &mut App, width: u16, height: u16) -> String {
@@ -124,7 +125,12 @@ fn empty_review() {
         root: PathBuf::from("/work/corex"),
         files: Vec::new(),
     };
-    let mut app = App::new(state, "Local changes".into(), DiffStyle::Split);
+    let mut app = App::new(
+        state,
+        "Local changes".into(),
+        DiffStyle::Split,
+        Keymap::default(),
+    );
     let screen = render(&mut app, 60, 6);
     assert!(screen.contains("No changes to review."));
     press(&mut app, KeyCode::Char('n'));
@@ -245,7 +251,12 @@ fn committed_sections_are_labeled_apart_from_local_ones() {
         files: vec![file("a.rs", FileStatus::Modified, vec![committed, local])],
     };
     let screen = render(
-        &mut App::new(state, "Branch".into(), DiffStyle::Unified),
+        &mut App::new(
+            state,
+            "Branch".into(),
+            DiffStyle::Unified,
+            Keymap::default(),
+        ),
         80,
         12,
     );
@@ -269,7 +280,12 @@ fn long_lines_scroll_sideways_to_their_end() {
             vec![section("a.rs:unstaged", SectionKind::Unstaged, &patch)],
         )],
     };
-    let mut app = App::new(state, "Local changes".into(), DiffStyle::Unified);
+    let mut app = App::new(
+        state,
+        "Local changes".into(),
+        DiffStyle::Unified,
+        Keymap::default(),
+    );
     let screen = render(&mut app, 80, 10);
     assert!(
         !screen.contains("FIN"),
@@ -298,4 +314,57 @@ fn long_lines_scroll_sideways_to_their_end() {
     app.handle_mouse(at(MouseEventKind::ScrollLeft, KeyModifiers::NONE));
     press(&mut app, KeyCode::Char('h'));
     assert_eq!(app.scroll_x, max - 24);
+}
+
+#[test]
+fn configured_keys_drive_actions_and_hints() {
+    let config =
+        crate::config::parse("[keys]\nnext_file = [\"x\", \"ㅌ\"]\nhelp = \"\"\n").unwrap();
+    let keymap = Keymap::new(&config.keys).unwrap();
+    let mut app = App::new(review(), "Local changes".into(), DiffStyle::Unified, keymap);
+    let screen = render(&mut app, 110, 12);
+    assert!(
+        screen.contains(" x/p file "),
+        "the hint shows the configured key"
+    );
+    assert!(!screen.contains("help"), "an unbound action drops its hint");
+
+    press(&mut app, KeyCode::Char('n'));
+    assert_eq!(app.selected, 0, "the replaced default no longer works");
+    press(&mut app, KeyCode::Char('ㅌ'));
+    assert_eq!(app.selected, 1);
+    press(&mut app, KeyCode::Char('?'));
+    assert!(!app.show_help);
+
+    // Ctrl-C quits even though no action lists it.
+    app.handle_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL));
+    assert!(app.quit);
+}
+
+#[test]
+fn help_scrolls_in_short_terminals() {
+    let mut app = app(DiffStyle::Split);
+    press(&mut app, KeyCode::Char('?'));
+    let screen = render(&mut app, 110, 14);
+    assert!(screen.contains("Keys · j/k to scroll"));
+    assert!(
+        !screen.contains("quit, always"),
+        "the last line starts below the screen"
+    );
+
+    for _ in 0..30 {
+        press(&mut app, KeyCode::Char('j'));
+    }
+    let screen = render(&mut app, 110, 14);
+    assert!(
+        app.show_help && screen.contains("quit, always"),
+        "scrolling reaches the last line"
+    );
+    assert_eq!(app.help_scroll, 20 - 12, "scrolling stops at the last line");
+
+    press(&mut app, KeyCode::Char('x'));
+    assert!(!app.show_help, "other keys close the help");
+    press(&mut app, KeyCode::Char('?'));
+    app.handle_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL));
+    assert!(app.quit, "Ctrl-C quits even with the help open");
 }

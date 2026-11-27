@@ -1,4 +1,5 @@
 mod cli;
+mod config;
 mod tui;
 
 use std::process::ExitCode;
@@ -49,11 +50,22 @@ fn run(cli: Cli) -> Result<()> {
     if cli.walkthrough {
         bail!("generating walkthroughs is not implemented yet");
     }
+    let location = config::location();
+    let config = location
+        .as_deref()
+        .map(config::load)
+        .transpose()?
+        .unwrap_or_default();
+    let keymap = tui::keys::Keymap::new(&config.keys).with_context(|| match &location {
+        Some(path) => format!("invalid {}", path.display()),
+        None => "invalid config".to_owned(),
+    })?;
     let state = read_state(&target.repo, target.source.as_ref(), Options::default())?;
     tui::run(
         state,
         describe(target.source.as_ref()),
         tui::DiffStyle::Split,
+        keymap,
     )
 }
 
