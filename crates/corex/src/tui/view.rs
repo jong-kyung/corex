@@ -180,13 +180,16 @@ fn draw_sidebar(frame: &mut Frame, app: &mut App, area: Rect) {
                 }
                 Entry::File { index, name, depth } => {
                     let file = &app.state.files[*index];
-                    let label = format!(
-                        "{}{} {name}",
-                        "  ".repeat(*depth),
+                    let viewed = app.marks.files[*index];
+                    let status = if viewed {
+                        "✓".dim()
+                    } else {
                         status_letter(file.status)
-                    );
+                    };
+                    let label = format!("{}{status} {name}", "  ".repeat(*depth));
+                    let line = with_counts(&label, app.counts[*index], width);
                     highlight(
-                        with_counts(&label, app.counts[*index], width),
+                        if viewed { line.dim() } else { line },
                         *index == app.selected,
                     )
                 }
@@ -285,7 +288,9 @@ fn draw_diff(frame: &mut Frame, app: &App, area: Rect) {
                 file,
                 section,
                 count,
-            } => card_header(app, *file, *section, *count, width),
+                viewed,
+                ..
+            } => card_header(app, *file, *section, *count, *viewed, width),
             Row::Skipped(count) => {
                 let unit = if *count == 1 { "line" } else { "lines" };
                 Line::from(fit(&format!("  ⋯ {count} {unit} outside this stop"), width)).dim()
@@ -340,10 +345,11 @@ fn card_header(
     file: usize,
     section: usize,
     count: LineCount,
+    viewed: bool,
     width: usize,
 ) -> Line<'static> {
     let changed = &app.state.files[file];
-    let mut title = format!("▾ {}", changed.path);
+    let mut title = changed.path.clone();
     if changed.sections.len() > 1 {
         let label = match changed.sections[section].kind {
             SectionKind::Commit => "committed",
@@ -352,7 +358,29 @@ fn card_header(
         };
         title.push_str(&format!(" · {label}"));
     }
-    with_counts(&title, count, width).bold().underlined()
+    header(&title, count, viewed, width)
+}
+
+/// A file or card header. A viewed one is collapsed, dimmed, and says so.
+fn header(title: &str, count: LineCount, viewed: bool, width: usize) -> Line<'static> {
+    let (arrow, mark) = if viewed {
+        ("▸", "✓ viewed ")
+    } else {
+        ("▾", "")
+    };
+    let count = counts(count);
+    let room = width.saturating_sub(count.width() + 1 + mark.len());
+    let mut line = Line::from(vec![
+        Span::raw(fit(&format!("{arrow} {title}"), room)),
+        Span::raw(" "),
+        Span::raw(mark),
+    ]);
+    line.spans.extend(count.spans);
+    if viewed {
+        line.dim()
+    } else {
+        line.bold().underlined()
+    }
 }
 
 /// `label` cut to leave room for line counts at the right edge.
@@ -453,15 +481,11 @@ fn draw_next(frame: &mut Frame, app: &App, area: Rect) {
 
 fn file_header(app: &App, index: usize, width: usize) -> Line<'static> {
     let file = &app.state.files[index];
-    let mut title = format!("▾ {}", file.path);
+    let mut title = file.path.clone();
     if let (Some(old_path), FileStatus::Renamed) = (&file.old_path, file.status) {
         title.push_str(&format!(" ← {old_path}"));
     }
-    let count = counts(app.counts[index]);
-    let room = width.saturating_sub(count.width() + 1);
-    let mut line = Line::from(vec![Span::raw(fit(&title, room)).bold(), Span::raw(" ")]);
-    line.spans.extend(count.spans);
-    line.underlined()
+    header(&title, app.counts[index], app.marks.files[index], width)
 }
 
 fn number(value: Option<u32>, width: usize) -> String {

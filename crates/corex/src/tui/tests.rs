@@ -12,6 +12,7 @@ use super::highlight::Mode;
 use super::keys::Keymap;
 use super::rows::DiffStyle;
 use super::view;
+use super::viewed::Viewed;
 
 fn section(id: &str, kind: SectionKind, patch: &str) -> Section {
     Section {
@@ -93,6 +94,7 @@ fn app(style: DiffStyle) -> App {
         Keymap::default(),
         Mode::Dark,
         None,
+        Viewed::in_memory(),
     )
 }
 
@@ -140,6 +142,7 @@ fn empty_review() {
         Keymap::default(),
         Mode::Dark,
         None,
+        Viewed::in_memory(),
     );
     let screen = render(&mut app, 60, 6);
     assert!(screen.contains("No changes to review."));
@@ -268,6 +271,7 @@ fn committed_sections_are_labeled_apart_from_local_ones() {
             Keymap::default(),
             Mode::Dark,
             None,
+            Viewed::in_memory(),
         ),
         80,
         12,
@@ -299,6 +303,7 @@ fn long_lines_scroll_sideways_to_their_end() {
         Keymap::default(),
         Mode::Dark,
         None,
+        Viewed::in_memory(),
     );
     let screen = render(&mut app, 80, 10);
     assert!(
@@ -342,6 +347,7 @@ fn configured_keys_drive_actions_and_hints() {
         keymap,
         Mode::Dark,
         None,
+        Viewed::in_memory(),
     );
     let screen = render(&mut app, 110, 12);
     assert!(
@@ -412,6 +418,7 @@ fn changed_lines_get_syntax_colors_and_marked_words() {
         Keymap::default(),
         Mode::Light,
         None,
+        Viewed::in_memory(),
     );
     let mut terminal = Terminal::new(TestBackend::new(90, 8)).unwrap();
     terminal.draw(|frame| view::draw(frame, &mut app)).unwrap();
@@ -502,6 +509,7 @@ fn walkthrough_app() -> App {
         Keymap::default(),
         Mode::Dark,
         Some(walkthrough),
+        Viewed::in_memory(),
     )
 }
 
@@ -581,6 +589,7 @@ fn long_walkthrough_notes_wrap_instead_of_being_cut() {
         Keymap::default(),
         Mode::Dark,
         Some(walkthrough),
+        Viewed::in_memory(),
     );
     let screen = render(&mut app, 80, 30);
     assert!(
@@ -626,6 +635,7 @@ fn prose_wraps_to_narrow_panes_without_losing_characters() {
         Keymap::default(),
         Mode::Dark,
         Some(walkthrough),
+        Viewed::in_memory(),
     );
     // A 30-column terminal leaves a 20-cell main pane, less the prose indent.
     let screen = render(&mut app, 30, 20);
@@ -633,4 +643,67 @@ fn prose_wraps_to_narrow_panes_without_losing_characters() {
         screen.contains("RST"),
         "the end of the word wraps instead of being cut:\n{screen}"
     );
+}
+
+#[test]
+fn viewed_files_collapse_in_the_tree() {
+    let mut app = app(DiffStyle::Unified);
+    render(&mut app, 110, 30);
+    press(&mut app, KeyCode::Char('n'));
+    let rows = app.rows.rows.len();
+    press(&mut app, KeyCode::Char('v'));
+    let screen = render(&mut app, 110, 30);
+    assert!(app.marks.files[1], "the file on top, src/lib.rs, is viewed");
+    assert!(app.rows.rows.len() < rows, "its rows collapse");
+    assert!(screen.contains("▸ src/lib.rs") && screen.contains("✓ viewed"));
+    assert!(screen.contains("✓ lib.rs"), "the tree marks it");
+
+    press(&mut app, KeyCode::Char('v'));
+    assert!(!app.marks.files[1]);
+    assert_eq!(app.rows.rows.len(), rows);
+}
+
+#[test]
+fn viewed_stops_and_clicked_cards_mark_hunks_and_the_tree_follows() {
+    let mut app = walkthrough_app();
+    render(&mut app, 110, 40);
+    // The second stop has two cards for src/lib.rs: staged, then unstaged.
+    press(&mut app, KeyCode::Char('n'));
+    press(&mut app, KeyCode::Char('v'));
+    assert!(
+        app.marks.files[1],
+        "both of the stop's cards cover the whole file"
+    );
+    let screen = render(&mut app, 110, 40);
+    let staged = screen
+        .lines()
+        .position(|line| line.contains("▸ src/lib.rs · staged"))
+        .unwrap();
+    assert!(screen.contains("▸ src/lib.rs · unstaged"));
+
+    // Clicking a card header toggles just that card.
+    app.handle_mouse(MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: 60,
+        row: staged as u16,
+        modifiers: KeyModifiers::NONE,
+    });
+    let screen = render(&mut app, 110, 40);
+    assert!(!app.marks.files[1]);
+    assert!(screen.contains("▾ src/lib.rs · staged") && screen.contains("▸ src/lib.rs · unstaged"));
+
+    press(&mut app, KeyCode::Char('v'));
+    assert!(
+        app.marks.files[1],
+        "a stop with an unviewed card is marked whole"
+    );
+    press(&mut app, KeyCode::Char('w'));
+    let screen = render(&mut app, 110, 40);
+    assert!(
+        screen.contains("▸ src/lib.rs"),
+        "the tree shows the file collapsed"
+    );
+    press(&mut app, KeyCode::Char('w'));
+    press(&mut app, KeyCode::Char('v'));
+    assert!(!app.marks.files[1], "a fully viewed stop is unmarked");
 }

@@ -51,12 +51,14 @@ fn run(cli: Cli) -> Result<()> {
         }
         None => None,
     };
+    let viewed = tui::viewed::Viewed::load(tui::viewed::Viewed::default_store(), &state.root);
     tui::run(
         state,
         describe(target.source.as_ref()),
         tui::DiffStyle::Split,
         keymap,
         walkthrough,
+        viewed,
     )
 }
 

@@ -10,6 +10,7 @@ use corex_core::walkthrough::{HunkGroup, Stop, Walkthrough};
 
 use super::rows::{Code, DiffStyle, Row, Rows, push_lines};
 use super::text::{sanitize, width, wrap};
+use super::viewed::Marks;
 
 pub const SUPPORT_PROSE: &str = "Supporting changes grouped outside the main sequence.";
 
@@ -65,6 +66,7 @@ pub fn build(
     walkthrough: &Walkthrough,
     style: DiffStyle,
     wrap_width: u16,
+    marks: &Marks,
 ) -> Rows {
     let places = places(files);
     let mut out = Rows {
@@ -79,6 +81,7 @@ pub fn build(
         style,
         largest: 0,
         note_width: usize::from(wrap_width).saturating_sub(2).max(1),
+        marks,
     };
 
     for (index, (_, stop)) in stops(walkthrough).into_iter().enumerate() {
@@ -112,6 +115,7 @@ struct Builder<'a> {
     largest: u32,
     /// The width notes wrap to.
     note_width: usize,
+    marks: &'a Marks,
 }
 
 impl Builder<'_> {
@@ -144,11 +148,19 @@ impl Builder<'_> {
             for (_, place) in &run {
                 count += place.count;
             }
+            let hunks: Vec<String> = run.iter().map(|(id, _)| (*id).to_owned()).collect();
+            let viewed = self.marks.hunks(&hunks);
             out.rows.push(Row::Card {
                 file,
                 section,
                 count,
+                hunks,
+                viewed,
             });
+            if viewed {
+                out.rows.push(Row::Spacer);
+                continue;
+            }
             if let Some(note) = note.take() {
                 self.push_note(out, &note);
             }

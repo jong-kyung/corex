@@ -18,3 +18,7 @@ help = ""
 ```
 
 A key is a character or a key name such as `enter`, `tab`, `down`, `pagedown`, or `f5`, with optional `ctrl`, `alt`, `shift`, or `cmd` modifiers joined by `+`. A capital letter means Shift. Ctrl-C always quits. Press `?` in corex to see every action and its keys.
+
+## Viewed files
+
+Press `v` to mark the selected file, or every card of the selected walkthrough stop, as viewed, and click a file or card header to toggle just that one. Viewed files and cards collapse. Marks are saved per repository in `$XDG_STATE_HOME/corex/viewed.json`, or `~/.local/state/corex/viewed.json`, and a mark lapses once the file's diff changes.
