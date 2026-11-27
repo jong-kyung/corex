@@ -791,7 +791,7 @@ fn status_letter(status: FileStatus) -> Span<'static> {
 fn draw_hints(frame: &mut Frame, app: &App, area: Rect) {
     let hints: &[(&[Action], &str)] = match (app.focus, app.view) {
         (Focus::Diff, View::Walkthrough) => &[
-            (&[Action::ScrollDown, Action::ScrollUp], "move"),
+            (&[Action::MoveDown, Action::MoveUp], "move"),
             (&[Action::NextFile, Action::PreviousFile], "stop"),
             (&[Action::NextChapter, Action::PreviousChapter], "chapter"),
             (&[Action::NextHunk, Action::PreviousHunk], "hunk"),
@@ -801,7 +801,7 @@ fn draw_hints(frame: &mut Frame, app: &App, area: Rect) {
             (&[Action::Quit], "quit"),
         ],
         (Focus::Diff, View::Tree) if app.walkthrough.is_some() => &[
-            (&[Action::ScrollDown, Action::ScrollUp], "move"),
+            (&[Action::MoveDown, Action::MoveUp], "move"),
             (&[Action::NextFile, Action::PreviousFile], "file"),
             (&[Action::NextHunk, Action::PreviousHunk], "hunk"),
             (&[Action::ToggleView], "walkthrough"),
@@ -810,7 +810,7 @@ fn draw_hints(frame: &mut Frame, app: &App, area: Rect) {
             (&[Action::Quit], "quit"),
         ],
         (Focus::Diff, View::Tree) => &[
-            (&[Action::ScrollDown, Action::ScrollUp], "move"),
+            (&[Action::MoveDown, Action::MoveUp], "move"),
             (&[Action::ScrollLeft, Action::ScrollRight], "pan"),
             (&[Action::NextFile, Action::PreviousFile], "file"),
             (&[Action::NextHunk, Action::PreviousHunk], "hunk"),
@@ -820,7 +820,7 @@ fn draw_hints(frame: &mut Frame, app: &App, area: Rect) {
             (&[Action::Quit], "quit"),
         ],
         (Focus::Files, _) => &[
-            (&[Action::ScrollDown, Action::ScrollUp], "select"),
+            (&[Action::MoveDown, Action::MoveUp], "select"),
             (&[Action::Select], "diff"),
             (&[Action::ToggleDiffStyle], "split"),
             (&[Action::ToggleFocus], "diff"),
@@ -931,7 +931,7 @@ fn draw_help(frame: &mut Frame, app: &mut App) {
     let visible = usize::from(height.saturating_sub(2));
     app.help_scroll = app.help_scroll.min(lines.len().saturating_sub(visible));
     let title = if visible < lines.len() {
-        let keys: Vec<&str> = [Action::ScrollDown, Action::ScrollUp]
+        let keys: Vec<&str> = [Action::MoveDown, Action::MoveUp]
             .iter()
             .filter_map(|action| keymap.labels(*action).first().map(String::as_str))
             .collect();

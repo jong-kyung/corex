@@ -1,5 +1,5 @@
 //! Key bindings in herdr's format: an action maps to one key or a list of keys, as in
-//! `scroll_down = ["j", "down"]`.
+//! `move_down = ["j", "down"]`.
 
 use std::collections::HashMap;
 
@@ -9,8 +9,8 @@ use serde::Deserialize;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Action {
-    ScrollDown,
-    ScrollUp,
+    MoveDown,
+    MoveUp,
     ScrollLeft,
     ScrollRight,
     HalfPageDown,
@@ -41,8 +41,8 @@ pub enum Action {
 
 impl Action {
     pub const ALL: [Action; 28] = [
-        Action::ScrollDown,
-        Action::ScrollUp,
+        Action::MoveDown,
+        Action::MoveUp,
         Action::ScrollLeft,
         Action::ScrollRight,
         Action::HalfPageDown,
@@ -74,13 +74,13 @@ impl Action {
     /// The name used in `[keys]`, and its default keys and help text.
     fn spec(self) -> (&'static str, &'static [&'static str], &'static str) {
         match self {
-            Action::ScrollDown => (
-                "scroll_down",
+            Action::MoveDown => (
+                "move_down",
                 &["j", "down"],
                 "move down, or select the next file",
             ),
-            Action::ScrollUp => (
-                "scroll_up",
+            Action::MoveUp => (
+                "move_up",
                 &["k", "up"],
                 "move up, or select the previous file",
             ),
@@ -453,11 +453,23 @@ mod tests {
         );
         assert!(keymap.labels(Action::ToggleDiffStyle).is_empty());
 
+        // The cursor keys are rebound like any other, under the names of what they do.
+        let keymap =
+            Keymap::new(&overrides(&[("move_down", Binding::One("ctrl+n".into()))])).unwrap();
+        assert_eq!(
+            keymap.action(key(KeyCode::Char('n'), KeyModifiers::CONTROL)),
+            Some(Action::MoveDown)
+        );
+        assert_eq!(
+            keymap.action(key(KeyCode::Char('j'), KeyModifiers::NONE)),
+            None
+        );
+
         let error =
             |entries: &[(&str, Binding)]| Keymap::new(&overrides(entries)).unwrap_err().to_string();
         assert!(
-            error(&[("scroll_dwon", Binding::One("j".into()))])
-                .starts_with("keys.scroll_dwon: unknown action")
+            error(&[("scroll_down", Binding::One("j".into()))])
+                .starts_with("keys.scroll_down: unknown action")
         );
         assert_eq!(
             error(&[("next_file", Binding::One("prefix+n".into()))]),
@@ -465,7 +477,7 @@ mod tests {
         );
         assert_eq!(
             error(&[("next_file", Binding::One("j".into()))]),
-            "keys.scroll_down and keys.next_file both use \"j\""
+            "keys.move_down and keys.next_file both use \"j\""
         );
     }
 

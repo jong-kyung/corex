@@ -37,12 +37,14 @@ Key bindings go in the `[keys]` table of the same file. The format follows [herd
 
 ```toml
 [keys]
+move_down = ["j", "down"]  # the defaults for the cursor
+move_up = ["k", "up"]
 next_file = ["n", "f"]
 toggle_diff_style = "ctrl+s"
 help = ""
 ```
 
-A key is a character or a key name such as `enter`, `tab`, `down`, `pagedown`, or `f5`, with optional `ctrl`, `alt`, `shift`, or `cmd` modifiers joined by `+`. A capital letter means Shift. Ctrl-C always quits. Press `?` in corex to see every action and its keys.
+A key is a character or a key name such as `enter`, `tab`, `down`, `pagedown`, or `f5`, with optional `ctrl`, `alt`, `shift`, or `cmd` modifiers joined by `+`. A capital letter means Shift. Press `?` in corex to see every action and its keys, all of which can be rebound. A few keys stay fixed: Ctrl-C always quits, the question box takes Enter to ask, Esc to cancel, and Backspace to erase, and any key other than `move_down` and `move_up` closes a popup.
 
 ## Moving around
 

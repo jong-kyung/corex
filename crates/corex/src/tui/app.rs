@@ -825,8 +825,8 @@ impl App {
         }
         if self.show_answer {
             match self.keymap.action(key) {
-                Some(Action::ScrollDown) => self.answer_scroll += 1,
-                Some(Action::ScrollUp) => self.answer_scroll = self.answer_scroll.saturating_sub(1),
+                Some(Action::MoveDown) => self.answer_scroll += 1,
+                Some(Action::MoveUp) => self.answer_scroll = self.answer_scroll.saturating_sub(1),
                 _ => self.show_answer = false,
             }
             return;
@@ -834,8 +834,8 @@ impl App {
         if self.show_help {
             // The scrolling keys move through a help too tall for the screen; others close it.
             match self.keymap.action(key) {
-                Some(Action::ScrollDown) => self.help_scroll += 1,
-                Some(Action::ScrollUp) => self.help_scroll = self.help_scroll.saturating_sub(1),
+                Some(Action::MoveDown) => self.help_scroll += 1,
+                Some(Action::MoveUp) => self.help_scroll = self.help_scroll.saturating_sub(1),
                 _ => self.show_help = false,
             }
             return;
@@ -883,8 +883,8 @@ impl App {
                 self.answer_scroll = 0;
             }
             _ if self.focus == Focus::Files => self.handle_files_action(action),
-            Action::ScrollDown => self.step_cursor(1),
-            Action::ScrollUp => self.step_cursor(-1),
+            Action::MoveDown => self.step_cursor(1),
+            Action::MoveUp => self.step_cursor(-1),
             Action::ScrollLeft => self.pan(-PAN),
             Action::ScrollRight => self.pan(PAN),
             Action::HalfPageDown => self.page_by(half_page),
@@ -910,8 +910,8 @@ impl App {
     fn handle_files_action(&mut self, action: Action) {
         let last = self.items().saturating_sub(1);
         match action {
-            Action::ScrollDown => self.select_file((self.selected + 1).min(last)),
-            Action::ScrollUp => self.select_file(self.selected.saturating_sub(1)),
+            Action::MoveDown => self.select_file((self.selected + 1).min(last)),
+            Action::MoveUp => self.select_file(self.selected.saturating_sub(1)),
             Action::Top => self.select_file(0),
             Action::Bottom => self.select_file(last),
             Action::Select => self.focus = Focus::Diff,

@@ -293,7 +293,7 @@ fn an_invalid_config_stops_with_a_message() {
     let repo = review();
     let mut session = Session::start(&repo, &[], Some("[keys]\nnext_file = \"j\"\n"));
     assert!(!session.wait_exit().success());
-    session.wait_for_output("keys.scroll_down and keys.next_file both use \"j\"");
+    session.wait_for_output("keys.move_down and keys.next_file both use \"j\"");
 }
 
 #[test]
