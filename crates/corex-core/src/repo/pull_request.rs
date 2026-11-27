@@ -253,13 +253,23 @@ fn patch_from_file(file: &Value, path: &str, old_path: &str) -> String {
 /// head is the one GitHub reports, such as an SSH host alias.
 fn check_remote(root: &Path, reference: &PullRequestRef, head_sha: &str) -> Result<()> {
     let names = git(root, &["remote"]).unwrap_or_default();
+    // The configured URLs, not `git remote -v`, which applies insteadOf rewrites. Push
+    // URLs count too, since a number resolves through them.
     let mut remotes: Vec<(String, String)> = names
         .lines()
         .filter(|name| !name.trim().is_empty())
-        .filter_map(|name| {
-            // The configured URL, not `git remote -v`, which applies insteadOf rewrites.
-            let url = git(root, &["config", "--get", &format!("remote.{name}.url")]).ok()?;
-            Some((name.to_owned(), url.lines().next()?.trim().to_owned()))
+        .flat_map(|name| {
+            ["url", "pushurl"].into_iter().flat_map(move |key| {
+                let urls = git(
+                    root,
+                    &["config", "--get-all", &format!("remote.{name}.{key}")],
+                );
+                urls.unwrap_or_default()
+                    .lines()
+                    .map(|url| (name.to_owned(), url.trim().to_owned()))
+                    .filter(|(_, url)| !url.is_empty())
+                    .collect::<Vec<_>>()
+            })
         })
         .collect();
     remotes.sort_by_key(|(name, _)| name != "origin");
@@ -469,6 +479,48 @@ mod tests {
             patch.contains("new file mode 120000") && !patch.contains("deleted file mode"),
             "{patch}"
         );
+    }
+
+    #[test]
+    fn a_push_url_counts_as_a_remote() {
+        let directory = tempfile::TempDir::new().unwrap();
+        let root = directory.path();
+        let git = |args: &[&str]| {
+            assert!(
+                Command::new("git")
+                    .arg("-C")
+                    .arg(root)
+                    .args(args)
+                    .status()
+                    .unwrap()
+                    .success()
+            )
+        };
+        git(&["init", "-q"]);
+        git(&[
+            "remote",
+            "add",
+            "origin",
+            "https://gitlab.com/company/mirror.git",
+        ]);
+        git(&[
+            "remote",
+            "set-url",
+            "--push",
+            "origin",
+            "https://github.com/owner/project.git",
+        ]);
+        let reference = PullRequestRef {
+            owner: "owner".into(),
+            repo: "project".into(),
+            number: 3,
+        };
+        check_remote(root, &reference, "").unwrap();
+        let other = PullRequestRef {
+            owner: "someone".into(),
+            ..reference
+        };
+        assert!(check_remote(root, &other, "").is_err());
     }
 
     #[test]
