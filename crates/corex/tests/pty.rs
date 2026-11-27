@@ -395,7 +395,7 @@ fn an_agent_writes_the_walkthrough_while_the_diff_shows() {
     let repo = review();
     let answer = r#"{"version":4,"kind":"narrative","title":"Rename","focus":"Names.","chapters":[{"id":"c1","title":"Core","icon":"path","blurb":"Names.","stops":[{"id":"s1","title":"Name the top","importance":"critical","prose":"Renames the top function.","hunkIds":["h1"]}]}]}"#;
     let claude = fake_claude(&format!(
-        "echo '{}'\nsleep 1\necho '{{\"type\":\"result\",\"is_error\":false,\"result\":\"\",\"structured_output\":{answer}}}'",
+        "echo '{}'\nwhile [ ! -e \"$(dirname \"$0\")/go\" ]; do sleep 0.05; done\necho '{{\"type\":\"result\",\"is_error\":false,\"result\":\"\",\"structured_output\":{answer}}}'",
         r#"{"type":"stream_event","event":{"type":"content_block_start","content_block":{"type":"thinking"}}}"#
     ));
     let mut session = start_generating(
@@ -404,6 +404,8 @@ fn an_agent_writes_the_walkthrough_while_the_diff_shows() {
         Some("claude_effort = \"high\"\nwalkthrough_prompt = \"Answer in Korean.\"\n"),
     );
     session.wait_for("Writing a walkthrough with claude sonnet: thinking");
+    // The stand-in answers once the test has seen it thinking.
+    std::fs::write(claude.path().join("go"), "").unwrap();
     session.wait_for("Name the top");
     let screen = session.wait_for("Renames the top function.");
     assert!(
