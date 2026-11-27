@@ -82,7 +82,7 @@ impl Generator {
                     walkthrough::normalize_with_aliases(&input, &files, &request.aliases)?;
                 if let Some(path) = &cache {
                     // A walkthrough that can't be cached still shows.
-                    let _ = write(path, &answer);
+                    let _ = viewed::replace_file(path, &answer);
                 }
                 Ok(walkthrough)
             });
@@ -130,15 +130,6 @@ pub fn default_cache() -> Option<PathBuf> {
         .filter(|home| !home.is_empty())
         .map(|home| Path::new(&home).join(".cache"));
     Some(xdg.or(home)?.join("corex").join("walkthroughs"))
-}
-
-fn write(path: &Path, answer: &str) -> std::io::Result<()> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    let temporary = path.with_extension("json.tmp");
-    std::fs::write(&temporary, answer)?;
-    std::fs::rename(temporary, path)
 }
 
 pub struct Generation {
@@ -205,6 +196,15 @@ mod tests {
             root: "/repo".into(),
             files: vec![file],
         }
+    }
+
+    #[test]
+    fn caching_keeps_clear_of_another_writers_temporary_file() {
+        let directory = tempfile::TempDir::new().unwrap();
+        let path = directory.path().join("walkthroughs/key.json");
+        std::fs::create_dir_all(path.with_extension("json.tmp")).unwrap();
+        viewed::replace_file(&path, "{}").unwrap();
+        assert_eq!(std::fs::read_to_string(path).unwrap(), "{}");
     }
 
     #[test]

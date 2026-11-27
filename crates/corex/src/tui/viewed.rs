@@ -26,6 +26,17 @@ pub fn fingerprint(file: &ChangedFile) -> String {
     hash(&parts)
 }
 
+/// Writes `text` to `path` whole, through a temporary file that is this process's own,
+/// so another corex writing the same file can't interleave with it.
+pub fn replace_file(path: &Path, text: &str) -> std::io::Result<()> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let temporary = path.with_extension(format!("json.{}.tmp", std::process::id()));
+    std::fs::write(&temporary, text)?;
+    std::fs::rename(temporary, path)
+}
+
 /// The FNV-1a hash of `parts`, each ended by a zero byte, in hex. It is the same in
 /// every build, so it can name things on disk.
 pub fn hash(parts: &[String]) -> String {
@@ -185,15 +196,8 @@ impl Viewed {
         let Ok(text) = serde_json::to_string_pretty(&repositories) else {
             return;
         };
-        let temporary = path.with_extension("json.tmp");
-        let written = path
-            .parent()
-            .map_or(Ok(()), std::fs::create_dir_all)
-            .and_then(|()| std::fs::write(&temporary, text));
         // Viewed marks are a convenience, so a failed save only loses them for later runs.
-        if written.is_ok() {
-            let _ = std::fs::rename(&temporary, path);
-        }
+        let _ = replace_file(path, &text);
     }
 }
 
@@ -325,5 +329,17 @@ mod tests {
             Viewed::load(Some(store.clone()), Path::new("/repo/one")).file(&file, &fingerprint)
         );
         assert!(!Viewed::load(Some(store), Path::new("/repo/three")).file(&file, &fingerprint));
+    }
+
+    #[test]
+    fn saving_keeps_clear_of_another_writers_temporary_file() {
+        let directory = tempfile::TempDir::new().unwrap();
+        let store = directory.path().join("viewed.json");
+        // What another corex would write through, in the way.
+        std::fs::create_dir(directory.path().join("viewed.json.tmp")).unwrap();
+        let file = file(TWO_HUNKS);
+        let fingerprint = fingerprint(&file);
+        Viewed::load(Some(store.clone()), Path::new("/repo")).toggle_file(&file, &fingerprint);
+        assert!(Viewed::load(Some(store), Path::new("/repo")).file(&file, &fingerprint));
     }
 }
