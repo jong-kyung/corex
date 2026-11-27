@@ -1,6 +1,6 @@
 mod support;
 
-use corex::source::{Source, Target, parse_target};
+use corex_core::source::{Source, Target, parse_target};
 use support::Repo;
 
 fn parse(repo: &Repo, args: &[&str]) -> anyhow::Result<Target> {

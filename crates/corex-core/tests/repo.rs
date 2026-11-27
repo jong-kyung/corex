@@ -1,7 +1,7 @@
 mod support;
 
-use corex::repo::{Options, read_state, read_walkthrough_state};
-use corex::source::Source;
+use corex_core::repo::{Options, read_state, read_walkthrough_state};
+use corex_core::source::Source;
 use support::{Repo, lines, render, replace_line};
 
 #[test]
@@ -339,7 +339,7 @@ fn unreadable_untracked_file_is_an_error_not_empty() {
     let state = read_state(repo.path(), None, Options::default()).unwrap();
     std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o644)).unwrap();
     let section = &state.files[0].sections[0];
-    assert_eq!(section.load_state, corex::repo::LoadState::Error);
+    assert_eq!(section.load_state, corex_core::repo::LoadState::Error);
     assert!(section.patch.is_empty());
 }
 

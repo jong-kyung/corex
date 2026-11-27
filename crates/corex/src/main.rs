@@ -1,11 +1,14 @@
+mod cli;
+
 use std::process::ExitCode;
 
 use anyhow::{Context, Result, bail};
 use clap::Parser;
-use corex::cli::Cli;
-use corex::repo::{Options, read_state};
-use corex::source::parse_target;
-use corex::walkthrough;
+use corex_core::repo::{Options, read_state};
+use corex_core::source::parse_target;
+use corex_core::walkthrough;
+
+use crate::cli::Cli;
 
 fn main() -> ExitCode {
     match run(Cli::parse()) {

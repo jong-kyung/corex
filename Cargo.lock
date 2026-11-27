@@ -142,6 +142,17 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
+ "corex-core",
+ "insta",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
+name = "corex-core"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
  "insta",
  "regex",
  "serde_json",
