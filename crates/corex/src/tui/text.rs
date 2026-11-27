@@ -41,33 +41,12 @@ pub fn fit(text: &str, width: usize) -> String {
     out
 }
 
-/// Drops the first `cells` terminal cells of `text`. A wide character cut in half
-/// leaves a space for its visible half.
-pub fn skip_cells(text: &str, cells: usize) -> String {
-    let mut skipped = 0;
-    let mut out = String::new();
-    for character in text.chars() {
-        if skipped >= cells {
-            out.push(character);
-            continue;
-        }
-        skipped += character.width().unwrap_or(0);
-        if skipped > cells {
-            out.push(' ');
-        }
-    }
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn skips_and_fits_by_cells() {
-        assert_eq!(skip_cells("abcdef", 2), "cdef");
-        assert_eq!(skip_cells("가나다", 1), " 나다");
-        assert_eq!(skip_cells("ab", 5), "");
+    fn fits_and_measures_by_cells() {
         assert_eq!(fit("가나다", 5), "가나 ");
         assert_eq!(width(&sanitize("\tx\u{1b}")), 6);
     }

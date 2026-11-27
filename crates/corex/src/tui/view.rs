@@ -1,6 +1,6 @@
 //! Draws the review: a top bar, the file sidebar, the diff, and a key hint line.
 
-use corex_core::hunks::{DiffLine, LineKind};
+use corex_core::hunks::LineKind;
 use corex_core::repo::{FileStatus, SectionKind};
 use corex_core::summary::LineCount;
 use ratatui::Frame;
@@ -11,15 +11,16 @@ use ratatui::widgets::{Block, Borders, Clear, Paragraph};
 
 use super::app::{App, Focus};
 use super::keys::Action;
-use super::rows::{DiffStyle, Row};
-use super::text::{fit, sanitize, skip_cells};
+use unicode_width::UnicodeWidthChar;
+
+use super::highlight::Palette;
+use super::rows::{CodeLine, DiffStyle, Row};
+use super::text::{fit, sanitize};
 use super::tree::Entry;
 
 const SIDEBAR_WIDTH: u16 = 34;
 const ADDED: Color = Color::Green;
 const DELETED: Color = Color::Red;
-const ADDED_BACKGROUND: Color = Color::Indexed(22);
-const DELETED_BACKGROUND: Color = Color::Indexed(52);
 
 pub fn draw(frame: &mut Frame, app: &mut App) {
     let [top, body, bottom] = Layout::vertical([
@@ -164,13 +165,21 @@ fn draw_diff(frame: &mut Frame, app: &App, area: Rect) {
                 let unit = if *count == 1 { "line" } else { "lines" };
                 Line::from(fit(&format!("  ⋯ {count} unmodified {unit}"), width)).dim()
             }
-            Row::Line(line) => unified_line(line, number_width, width, app.scroll_x),
+            Row::Line(line) => unified_line(line, &app.palette, number_width, width, app.scroll_x),
             Row::Pair(left, right) => {
                 let half = width.saturating_sub(1) / 2;
-                let mut spans = split_side(left.as_ref(), number_width, half, true, app.scroll_x);
+                let mut spans = split_side(
+                    left.as_ref(),
+                    &app.palette,
+                    number_width,
+                    half,
+                    true,
+                    app.scroll_x,
+                );
                 spans.push(Span::raw("│").dim());
                 spans.extend(split_side(
                     right.as_ref(),
+                    &app.palette,
                     number_width,
                     width - half - 1,
                     false,
@@ -198,63 +207,124 @@ fn file_header(app: &App, index: usize, width: usize) -> Line<'static> {
     line.underlined()
 }
 
-fn sign_and_style(kind: LineKind) -> (char, Style) {
-    match kind {
-        LineKind::Added => ('+', Style::new().fg(ADDED).bg(ADDED_BACKGROUND)),
-        LineKind::Deleted => ('-', Style::new().fg(DELETED).bg(DELETED_BACKGROUND)),
-        LineKind::Context => (' ', Style::new()),
-    }
-}
-
 fn number(value: Option<u32>, width: usize) -> String {
     value.map_or_else(|| " ".repeat(width), |value| format!("{value:>width$}"))
 }
 
-/// The sign and code of a line, with the code shifted left by `scroll_x` cells.
-fn code(line: &DiffLine, sign: char, scroll_x: usize) -> String {
-    format!("{sign}{}", skip_cells(&sanitize(&line.text), scroll_x))
+/// The sign and code of a line in exactly `width` cells. Syntax colors sit on the
+/// line's background, changed words on a stronger one, and the code is shifted left
+/// by `scroll_x` cells. File content is sanitized as in [`sanitize`].
+fn code_spans(
+    code: &CodeLine,
+    palette: &Palette,
+    width: usize,
+    scroll_x: usize,
+) -> Vec<Span<'static>> {
+    let (sign, sign_color, line, word) = match code.line.kind {
+        LineKind::Added => (
+            '+',
+            Some(palette.added_sign),
+            Some(palette.added_line),
+            Some(palette.added_word),
+        ),
+        LineKind::Deleted => (
+            '-',
+            Some(palette.deleted_sign),
+            Some(palette.deleted_line),
+            Some(palette.deleted_word),
+        ),
+        LineKind::Context => (' ', None, None, None),
+    };
+    let base = line.map_or(Style::new(), |color| Style::new().bg(color));
+    let mut cells: Vec<(char, Style)> =
+        vec![(sign, sign_color.map_or(base, |color| base.fg(color)))];
+    let mut skipped = 0;
+    let text = code.line.text.strip_suffix('\r').unwrap_or(&code.line.text);
+    for (at, character) in text.char_indices() {
+        let mut style = base;
+        if let Some((_, color)) = code.colors.iter().find(|(range, _)| range.contains(&at)) {
+            style = style.fg(*color);
+        }
+        if let Some(color) = word
+            && code.changed.iter().any(|range| range.contains(&at))
+        {
+            style = style.bg(color);
+        }
+        for shown in sanitize(character.encode_utf8(&mut [0; 4])).chars() {
+            let cells_wide = shown.width().unwrap_or(0);
+            if skipped < scroll_x {
+                skipped += cells_wide;
+                // A wide character cut in half leaves a space for its visible half.
+                if skipped > scroll_x {
+                    cells.push((' ', style));
+                }
+                continue;
+            }
+            cells.push((shown, style));
+        }
+    }
+
+    let mut spans: Vec<Span<'static>> = Vec::new();
+    let mut used = 0;
+    let mut push = |character: char, style: Style| match spans.last_mut() {
+        Some(span) if span.style == style => span.content.to_mut().push(character),
+        _ => spans.push(Span::styled(character.to_string(), style)),
+    };
+    for (character, style) in cells {
+        let cells_wide = character.width().unwrap_or(0);
+        if used + cells_wide > width {
+            break;
+        }
+        push(character, style);
+        used += cells_wide;
+    }
+    for _ in used..width {
+        push(' ', base);
+    }
+    spans
 }
 
 fn unified_line(
-    line: &DiffLine,
+    code: &CodeLine,
+    palette: &Palette,
     number_width: usize,
     width: usize,
     scroll_x: usize,
 ) -> Line<'static> {
-    let (sign, style) = sign_and_style(line.kind);
     let gutter = format!(
         "{} {} ",
-        number(line.old, number_width),
-        number(line.new, number_width)
+        number(code.line.old, number_width),
+        number(code.line.new, number_width)
     );
     let room = width.saturating_sub(gutter.len());
-    Line::from(vec![
-        Span::raw(gutter).dim(),
-        Span::styled(fit(&code(line, sign, scroll_x), room), style),
-    ])
+    let mut spans = vec![Span::raw(gutter).dim()];
+    spans.extend(code_spans(code, palette, room, scroll_x));
+    Line::from(spans)
 }
 
 /// One half of a split row. The old side shows old line numbers, the new side new ones.
 fn split_side(
-    line: Option<&DiffLine>,
+    code: Option<&CodeLine>,
+    palette: &Palette,
     number_width: usize,
     width: usize,
     old: bool,
     scroll_x: usize,
 ) -> Vec<Span<'static>> {
-    let Some(line) = line else {
+    let Some(code) = code else {
         return vec![Span::raw(" ".repeat(width))];
     };
-    let (sign, style) = sign_and_style(line.kind);
     let gutter = format!(
         "{} ",
-        number(if old { line.old } else { line.new }, number_width)
+        number(
+            if old { code.line.old } else { code.line.new },
+            number_width
+        )
     );
     let room = width.saturating_sub(gutter.len());
-    vec![
-        Span::raw(gutter).dim(),
-        Span::styled(fit(&code(line, sign, scroll_x), room), style),
-    ]
+    let mut spans = vec![Span::raw(gutter).dim()];
+    spans.extend(code_spans(code, palette, room, scroll_x));
+    spans
 }
 
 fn counts(count: LineCount) -> Line<'static> {

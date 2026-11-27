@@ -1,6 +1,7 @@
 //! The terminal UI.
 
 mod app;
+pub mod highlight;
 pub mod keys;
 mod rows;
 mod text;
@@ -16,6 +17,7 @@ use ratatui::crossterm::event::{
     self, DisableMouseCapture, EnableMouseCapture, Event, KeyEventKind,
 };
 use ratatui::crossterm::execute;
+use ratatui::crossterm::terminal::{BeginSynchronizedUpdate, EndSynchronizedUpdate};
 
 pub use rows::DiffStyle;
 
@@ -28,6 +30,8 @@ pub fn run(
     style: DiffStyle,
     keymap: keys::Keymap,
 ) -> Result<()> {
+    // Ask before raw mode starts, so the terminal's answer isn't read as keys.
+    let mode = highlight::Mode::detect();
     let mut terminal = ratatui::try_init()?;
     // ratatui's panic hook restores the screen but not mouse reporting.
     let hook = std::panic::take_hook();
@@ -37,7 +41,7 @@ pub fn run(
     }));
     let result = execute!(stdout(), EnableMouseCapture)
         .map_err(Into::into)
-        .and_then(|()| event_loop(&mut terminal, App::new(state, label, style, keymap)));
+        .and_then(|()| event_loop(&mut terminal, App::new(state, label, style, keymap, mode)));
     let _ = execute!(stdout(), DisableMouseCapture);
     ratatui::restore();
     result
@@ -45,7 +49,11 @@ pub fn run(
 
 fn event_loop(terminal: &mut DefaultTerminal, mut app: App) -> Result<()> {
     while !app.quit {
-        terminal.draw(|frame| view::draw(frame, &mut app))?;
+        // Synchronized output shows each frame at once instead of line by line.
+        execute!(stdout(), BeginSynchronizedUpdate)?;
+        let drawn = terminal.draw(|frame| view::draw(frame, &mut app));
+        execute!(stdout(), EndSynchronizedUpdate)?;
+        drawn?;
         match event::read()? {
             Event::Key(key) if key.kind == KeyEventKind::Press => app.handle_key(key),
             Event::Mouse(mouse) => app.handle_mouse(mouse),

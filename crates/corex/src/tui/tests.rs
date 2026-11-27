@@ -8,6 +8,7 @@ use ratatui::crossterm::event::{
 };
 
 use super::app::{App, Focus};
+use super::highlight::Mode;
 use super::keys::Keymap;
 use super::rows::DiffStyle;
 use super::view;
@@ -85,7 +86,13 @@ fn review() -> ReviewState {
 }
 
 fn app(style: DiffStyle) -> App {
-    App::new(review(), "Local changes".into(), style, Keymap::default())
+    App::new(
+        review(),
+        "Local changes".into(),
+        style,
+        Keymap::default(),
+        Mode::Dark,
+    )
 }
 
 fn render(app: &mut App, width: u16, height: u16) -> String {
@@ -130,6 +137,7 @@ fn empty_review() {
         "Local changes".into(),
         DiffStyle::Split,
         Keymap::default(),
+        Mode::Dark,
     );
     let screen = render(&mut app, 60, 6);
     assert!(screen.contains("No changes to review."));
@@ -256,6 +264,7 @@ fn committed_sections_are_labeled_apart_from_local_ones() {
             "Branch".into(),
             DiffStyle::Unified,
             Keymap::default(),
+            Mode::Dark,
         ),
         80,
         12,
@@ -285,6 +294,7 @@ fn long_lines_scroll_sideways_to_their_end() {
         "Local changes".into(),
         DiffStyle::Unified,
         Keymap::default(),
+        Mode::Dark,
     );
     let screen = render(&mut app, 80, 10);
     assert!(
@@ -321,7 +331,13 @@ fn configured_keys_drive_actions_and_hints() {
     let config =
         crate::config::parse("[keys]\nnext_file = [\"x\", \"ㅌ\"]\nhelp = \"\"\n").unwrap();
     let keymap = Keymap::new(&config.keys).unwrap();
-    let mut app = App::new(review(), "Local changes".into(), DiffStyle::Unified, keymap);
+    let mut app = App::new(
+        review(),
+        "Local changes".into(),
+        DiffStyle::Unified,
+        keymap,
+        Mode::Dark,
+    );
     let screen = render(&mut app, 110, 12);
     assert!(
         screen.contains(" x/p file "),
@@ -367,4 +383,62 @@ fn help_scrolls_in_short_terminals() {
     press(&mut app, KeyCode::Char('?'));
     app.handle_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL));
     assert!(app.quit, "Ctrl-C quits even with the help open");
+}
+
+#[test]
+fn changed_lines_get_syntax_colors_and_marked_words() {
+    let patch = "@@ -1 +1 @@\n-let total = price * 2;\n+let total = price * quantity;\n";
+    let state = ReviewState {
+        root: PathBuf::from("/work/corex"),
+        files: vec![file(
+            "a.rs",
+            FileStatus::Modified,
+            vec![section("a.rs:unstaged", SectionKind::Unstaged, patch)],
+        )],
+    };
+    let mut app = App::new(
+        state,
+        "Local changes".into(),
+        DiffStyle::Unified,
+        Keymap::default(),
+        Mode::Light,
+    );
+    let mut terminal = Terminal::new(TestBackend::new(90, 8)).unwrap();
+    terminal.draw(|frame| view::draw(frame, &mut app)).unwrap();
+    let buffer = terminal.backend().buffer();
+    let palette = super::highlight::Palette::new(Mode::Light);
+
+    let row = |needle: &str| {
+        (0..buffer.area.height)
+            .find_map(|y| {
+                let line: String = (0..buffer.area.width)
+                    .map(|x| buffer[(x, y)].symbol())
+                    .collect();
+                line.find(needle)
+                    .map(|at| (line[..at].chars().count() as u16, y))
+            })
+            .unwrap()
+    };
+    let (x, y) = row("quantity");
+    assert_eq!(
+        buffer[(x, y)].bg,
+        palette.added_word,
+        "the changed word is marked"
+    );
+    let (x, y) = row("+let");
+    assert_eq!(buffer[(x, y)].fg, palette.added_sign);
+    assert_eq!(
+        buffer[(x + 1, y)].bg,
+        palette.added_line,
+        "unchanged words keep the line color"
+    );
+    assert!(
+        matches!(buffer[(x + 1, y)].fg, ratatui::style::Color::Rgb(..)),
+        "code gets syntax colors"
+    );
+    let (x, y) = row("2;");
+    assert_eq!(
+        (buffer[(x, y)].bg, buffer[(x + 1, y)].bg),
+        (palette.deleted_word, palette.deleted_line)
+    );
 }

@@ -1,8 +1,11 @@
 //! Flattens a review into the rows of the main diff view.
 
-use corex_core::hunks::{DiffLine, LineKind, extract_patch_hunks};
-use corex_core::repo::{ChangedFile, FileStatus, LoadState, SectionKind};
+use std::ops::Range;
 
+use corex_core::hunks::{DiffLine, HunkRange, LineKind, extract_patch_hunks};
+use corex_core::repo::{ChangedFile, FileStatus, LoadState, Section, SectionKind};
+
+use super::highlight::{Highlighter, LineColors, changed_words};
 use super::text::{sanitize, width};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -19,11 +22,117 @@ pub enum Row {
     Section(SectionKind),
     /// Unchanged lines that the patch leaves out.
     Gap(u32),
-    Line(DiffLine),
-    Pair(Option<DiffLine>, Option<DiffLine>),
+    Line(CodeLine),
+    Pair(Option<CodeLine>, Option<CodeLine>),
     /// Explains a section without text lines, such as a binary file.
     Note(String),
     Spacer,
+}
+
+/// A hunk line with its syntax colors and the words that changed against its pair.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CodeLine {
+    pub line: DiffLine,
+    pub colors: LineColors,
+    /// Byte ranges of `line.text` that differ from the paired line.
+    pub changed: Vec<Range<usize>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Hunk {
+    pub range: HunkRange,
+    pub lines: Vec<CodeLine>,
+}
+
+/// The hunks of every section by file and section, highlighted once so switching
+/// styles only regroups rows. Sections without text have no hunks.
+pub type Code = Vec<Vec<Vec<Hunk>>>;
+
+fn has_text(section: &Section) -> bool {
+    section.load_state == LoadState::Ready && !section.binary
+}
+
+// shortcut: highlights every hunk up front; highlight on demand if large reviews open slowly.
+pub fn highlight(files: &[ChangedFile], highlighter: &Highlighter) -> Code {
+    files
+        .iter()
+        .map(|file| {
+            file.sections
+                .iter()
+                .map(|section| match has_text(section) {
+                    false => Vec::new(),
+                    true => extract_patch_hunks(&section.patch)
+                        .into_iter()
+                        .map(|hunk| Hunk {
+                            range: hunk.range,
+                            lines: code_lines(&file.path, hunk.lines(), highlighter),
+                        })
+                        .collect(),
+                })
+                .collect()
+        })
+        .collect()
+}
+
+/// Colors each side of a hunk as continuous text, so multi-line constructs keep their
+/// colors, and marks changed words between each deleted line and its added pair.
+fn code_lines(path: &str, lines: Vec<DiffLine>, highlighter: &Highlighter) -> Vec<CodeLine> {
+    let old_side = lines
+        .iter()
+        .filter(|line| line.kind != LineKind::Added)
+        .map(|line| line.text.as_str());
+    let new_side = lines
+        .iter()
+        .filter(|line| line.kind != LineKind::Deleted)
+        .map(|line| line.text.as_str());
+    let mut old_colors = highlighter.lines(path, old_side).into_iter();
+    let mut new_colors = highlighter.lines(path, new_side).into_iter();
+    let mut code: Vec<CodeLine> = lines
+        .into_iter()
+        .map(|line| {
+            let colors = match line.kind {
+                LineKind::Deleted => old_colors.next(),
+                LineKind::Added => new_colors.next(),
+                LineKind::Context => {
+                    old_colors.next();
+                    new_colors.next()
+                }
+            };
+            CodeLine {
+                line,
+                colors: colors.unwrap_or_default(),
+                changed: Vec::new(),
+            }
+        })
+        .collect();
+    for (deleted, added) in pairs(&code) {
+        let (old, new) = changed_words(&code[deleted].line.text, &code[added].line.text);
+        code[deleted].changed = old;
+        code[added].changed = new;
+    }
+    code
+}
+
+/// Pairs each deleted line with the added line at the same place in the run that
+/// follows it, which is how split style lines them up.
+fn pairs(lines: &[CodeLine]) -> Vec<(usize, usize)> {
+    let mut pairs = Vec::new();
+    let mut index = 0;
+    while index < lines.len() {
+        let deleted_start = index;
+        while index < lines.len() && lines[index].line.kind == LineKind::Deleted {
+            index += 1;
+        }
+        let added_start = index;
+        while index < lines.len() && lines[index].line.kind == LineKind::Added {
+            index += 1;
+        }
+        pairs.extend((deleted_start..added_start).zip(added_start..index));
+        if index == deleted_start {
+            index += 1;
+        }
+    }
+    pairs
 }
 
 #[derive(Debug, Clone, Default)]
@@ -39,18 +148,17 @@ pub struct Rows {
     pub longest_line: usize,
 }
 
-pub fn build(files: &[ChangedFile], style: DiffStyle) -> Rows {
+pub fn build(files: &[ChangedFile], code: &Code, style: DiffStyle) -> Rows {
     let mut out = Rows::default();
     let mut largest = 0;
     for (index, file) in files.iter().enumerate() {
         out.file_starts.push(out.rows.len());
         out.rows.push(Row::File(index));
-        for section in &file.sections {
+        for (section, hunks) in file.sections.iter().zip(&code[index]) {
             if file.sections.len() > 1 {
                 out.rows.push(Row::Section(section.kind));
             }
-            let hunks = extract_patch_hunks(&section.patch);
-            if section.load_state != LoadState::Ready || section.binary || hunks.is_empty() {
+            if !has_text(section) || hunks.is_empty() {
                 out.rows
                     .push(Row::Note(note(file, section.summary.as_deref())));
                 continue;
@@ -63,17 +171,15 @@ pub fn build(files: &[ChangedFile], style: DiffStyle) -> Rows {
                 }
                 next_old = hunk.range.old_end();
                 out.hunk_starts.push(out.rows.len());
-                let lines = hunk.lines();
-                out.longest_line = lines
-                    .iter()
-                    .map(|line| width(&sanitize(&line.text)))
-                    .fold(out.longest_line, usize::max);
-                largest = lines
-                    .iter()
-                    .flat_map(|line| [line.old, line.new])
-                    .flatten()
-                    .fold(largest, u32::max);
-                push_lines(&mut out.rows, lines, style);
+                for code_line in &hunk.lines {
+                    let line = &code_line.line;
+                    out.longest_line = out.longest_line.max(width(&sanitize(&line.text)));
+                    largest = [line.old, line.new]
+                        .into_iter()
+                        .flatten()
+                        .fold(largest, u32::max);
+                }
+                push_lines(&mut out.rows, hunk.lines.clone(), style);
             }
         }
         out.rows.push(Row::Spacer);
@@ -95,14 +201,14 @@ fn note(file: &ChangedFile, summary: Option<&str>) -> String {
 }
 
 /// Adds hunk lines. Split style pairs each run of deletions with the additions after it.
-fn push_lines(rows: &mut Vec<Row>, lines: Vec<DiffLine>, style: DiffStyle) {
+fn push_lines(rows: &mut Vec<Row>, lines: Vec<CodeLine>, style: DiffStyle) {
     if style == DiffStyle::Unified {
         rows.extend(lines.into_iter().map(Row::Line));
         return;
     }
-    let mut deleted: Vec<DiffLine> = Vec::new();
-    let mut added: Vec<DiffLine> = Vec::new();
-    let flush = |rows: &mut Vec<Row>, deleted: &mut Vec<DiffLine>, added: &mut Vec<DiffLine>| {
+    let mut deleted: Vec<CodeLine> = Vec::new();
+    let mut added: Vec<CodeLine> = Vec::new();
+    let flush = |rows: &mut Vec<Row>, deleted: &mut Vec<CodeLine>, added: &mut Vec<CodeLine>| {
         let count = deleted.len().max(added.len());
         let mut left = deleted.drain(..);
         let mut right = added.drain(..);
@@ -111,7 +217,7 @@ fn push_lines(rows: &mut Vec<Row>, lines: Vec<DiffLine>, style: DiffStyle) {
         }
     };
     for line in lines {
-        match line.kind {
+        match line.line.kind {
             LineKind::Deleted if !added.is_empty() => {
                 flush(rows, &mut deleted, &mut added);
                 deleted.push(line);
