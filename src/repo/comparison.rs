@@ -7,8 +7,8 @@ use anyhow::{Context, Result, anyhow};
 
 use super::working_tree::normalize_status;
 use super::{
-    ChangedFile, Content, EAGER_TEXT_FILE_LIMIT, FileStatus, LoadState, Section, SectionKind,
-    file_sort, is_binary_patch, literal, patch_for_path, split_patch_by_path,
+    ChangedFile, Content, EAGER_TEXT_FILE_LIMIT, FileStatus, LoadState, PATCH_FLAGS, Section,
+    SectionKind, file_sort, is_binary_patch, literal, patch_for_path, split_patch_by_path,
 };
 use crate::git::{git, git_bytes};
 use crate::source::Source;
@@ -211,28 +211,14 @@ pub(super) fn read(root: &Path, comparison: &Comparison) -> Result<Vec<ChangedFi
 }
 
 fn patch_args(comparison: &Comparison, paths: &[&str]) -> Vec<String> {
-    let new_ref = comparison.new_ref.as_str();
-    let command = match &comparison.old_ref {
-        Some(old_ref) => vec![
-            "diff",
-            "--patch",
-            "--no-ext-diff",
-            "--no-color",
-            "--find-renames",
-            old_ref,
-            new_ref,
-        ],
-        None => vec![
-            "show",
-            "--format=",
-            "--patch",
-            "--no-ext-diff",
-            "--no-color",
-            "--find-renames",
-            new_ref,
-        ],
+    let mut args: Vec<String> = match &comparison.old_ref {
+        Some(_) => vec!["diff".into()],
+        None => vec!["show".into(), "--format=".into()],
     };
-    let mut args: Vec<String> = command.into_iter().map(String::from).collect();
+    args.extend(PATCH_FLAGS.map(String::from));
+    args.push("--find-renames".into());
+    args.extend(comparison.old_ref.iter().cloned());
+    args.push(comparison.new_ref.clone());
     args.push("--".into());
     args.extend(paths.iter().map(|path| literal(path)));
     args

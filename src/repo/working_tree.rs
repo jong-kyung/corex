@@ -6,8 +6,8 @@ use std::path::Path;
 use anyhow::Result;
 
 use super::{
-    ChangedFile, Content, EAGER_TEXT_FILE_LIMIT, FileStatus, LoadState, Options, Section,
-    SectionKind, file_sort, is_binary_patch, literal, split_patch_by_path,
+    ChangedFile, Content, EAGER_TEXT_FILE_LIMIT, FileStatus, LoadState, Options, PATCH_FLAGS,
+    Section, SectionKind, file_sort, is_binary_patch, literal, split_patch_by_path,
 };
 use crate::git::git;
 
@@ -248,7 +248,7 @@ fn read_patch_map(
     if kind == SectionKind::Staged {
         args.push("--cached");
     }
-    args.extend(["--patch", "--no-ext-diff", "--no-color"]);
+    args.extend(PATCH_FLAGS);
     args.extend(whitespace_args(options));
     Ok(split_patch_by_path(&git(root, &args)?))
 }
@@ -338,7 +338,7 @@ fn read_file_patch(
     } else if kind == SectionKind::Staged {
         args.push("--cached");
     }
-    args.extend(["--patch", "--no-ext-diff", "--no-color"]);
+    args.extend(PATCH_FLAGS);
     args.extend(whitespace_args(options));
     args.push("--");
     let mut pathspecs = Vec::new();

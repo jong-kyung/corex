@@ -152,31 +152,32 @@ fn merge_files(branch: Vec<ChangedFile>, local: Vec<ChangedFile>) -> Vec<Changed
     files
 }
 
-/// Orders paths like Codiff's file tree: directories before files at each level.
+/// Orders paths like Codiff's file tree: directories before files at each level. Each
+/// component counts as a directory or a file even when names match, which keeps the order
+/// total when a review holds both `a` and `a/x`.
 pub fn file_sort(left: &str, right: &str) -> Ordering {
-    let left_parts: Vec<&str> = left.split('/').collect();
-    let right_parts: Vec<&str> = right.split('/').collect();
-    for (index, (left_part, right_part)) in left_parts.iter().zip(&right_parts).enumerate() {
-        if left_part == right_part {
-            continue;
-        }
-        let left_is_directory = index < left_parts.len() - 1;
-        let right_is_directory = index < right_parts.len() - 1;
-        if left_is_directory != right_is_directory {
-            return if left_is_directory {
-                Ordering::Less
-            } else {
-                Ordering::Greater
-            };
-        }
-        // shortcut: approximates JS localeCompare with a case-insensitive compare; display order only.
-        return left_part
-            .to_lowercase()
-            .cmp(&right_part.to_lowercase())
-            .then_with(|| left_part.cmp(right_part));
-    }
-    left_parts.len().cmp(&right_parts.len())
+    // shortcut: approximates JS localeCompare with a case-insensitive compare; display order only.
+    let components = |path: &str| {
+        let parts: Vec<&str> = path.split('/').collect();
+        let last = parts.len() - 1;
+        parts
+            .into_iter()
+            .enumerate()
+            .map(move |(index, part)| (index == last, part.to_lowercase(), part.to_owned()))
+            .collect::<Vec<_>>()
+    };
+    components(left).cmp(&components(right))
 }
+
+/// Flags for every patch command. User config can turn on color or change the `a/` and `b/`
+/// prefixes, and the patch parser relies on neither.
+const PATCH_FLAGS: [&str; 5] = [
+    "--patch",
+    "--no-ext-diff",
+    "--no-color",
+    "--src-prefix=a/",
+    "--dst-prefix=b/",
+];
 
 const EAGER_TEXT_FILE_LIMIT: u64 = 1024 * 1024;
 const MANUAL_TEXT_FILE_LIMIT: u64 = 2 * 1024 * 1024;
@@ -456,6 +457,25 @@ mod tests {
         let mut paths = vec!["b.txt", "a/z.txt", "A.txt", "a/b/c.txt"];
         paths.sort_by(|left, right| file_sort(left, right));
         assert_eq!(paths, ["a/b/c.txt", "a/z.txt", "A.txt", "b.txt"]);
+
+        // A file replaced by a directory puts `a` and `a/x` in one review.
+        let mut replaced = vec!["a", "b/y", "a/x", "b"];
+        replaced.sort_by(|left, right| file_sort(left, right));
+        assert_eq!(replaced, ["a/x", "b/y", "a", "b"]);
+    }
+
+    #[test]
+    fn file_sort_is_a_total_order() {
+        let paths = ["a", "a/x", "a/x/y", "b", "b/y", "A", "a.txt", "a/b.txt"];
+        for left in paths {
+            for middle in paths {
+                for right in paths {
+                    if file_sort(left, middle).is_le() && file_sort(middle, right).is_le() {
+                        assert!(file_sort(left, right).is_le(), "{left} {middle} {right}");
+                    }
+                }
+            }
+        }
     }
 
     #[test]

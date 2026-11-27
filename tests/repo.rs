@@ -445,14 +445,42 @@ fn file_replaced_by_directory_keeps_child_hunks_out_of_the_file() {
     )
     .unwrap();
     insta::assert_snapshot!(render(&state).replace(&head, "<sha>"), @r"
-    Deleted foo
-      foo:<sha> Ready
-        foo:<sha>:h1 Patch +0 -2
     Added foo/bar
       foo/bar:<sha> Deferred
         foo/bar:<sha>:h1 Synthetic +0 -0 (File is 1.5 MiB and will be loaded on demand.)
     Added foo/small.txt
       foo/small.txt:<sha> Ready
         foo/small.txt:<sha>:h1 Patch +1 -0
+    Deleted foo
+      foo:<sha> Ready
+        foo:<sha>:h1 Patch +0 -2
+    ");
+}
+
+#[test]
+fn prefix_settings_do_not_hide_patches() {
+    let repo = Repo::new();
+    repo.git(&["config", "diff.noprefix", "true"]);
+    repo.git(&["config", "diff.mnemonicPrefix", "true"]);
+    repo.write("a.txt", "one\n");
+    repo.commit_all("one");
+    repo.write("a.txt", "two\n");
+    let head = repo.commit_all("two");
+    repo.write("a.txt", "three\n");
+
+    let local = read_state(repo.path(), None, Options::default()).unwrap();
+    let commit = read_state(
+        repo.path(),
+        Some(&Source::Commit("HEAD".into())),
+        Options::default(),
+    )
+    .unwrap();
+    insta::assert_snapshot!(format!("{}{}", render(&local), render(&commit).replace(&head, "<sha>")), @r"
+    Modified a.txt
+      a.txt:unstaged Ready
+        a.txt:unstaged:h1 Patch +1 -1
+    Modified a.txt
+      a.txt:<sha> Ready
+        a.txt:<sha>:h1 Patch +1 -1
     ");
 }
