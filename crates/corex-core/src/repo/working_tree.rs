@@ -277,6 +277,7 @@ fn create_section(
             binary,
             load_state,
             summary,
+            identity: None,
         };
     let needs_working_tree_baseline =
         item.status == Some(FileStatus::Conflicted) && item.conflict_stage.is_none();
@@ -289,12 +290,17 @@ fn create_section(
         // Tracked patches skip the size limits on purpose. Codiff keeps them whole too, so a
         // large file still gets the same text hunk ids instead of one synthetic hunk.
         return Ok(if is_binary_patch(&patch) {
-            section(
+            // The binary patch names the old and new blobs, which identify the content.
+            let binary = section(
                 String::new(),
                 true,
                 LoadState::Binary,
                 Some("Binary file changed.".into()),
-            )
+            );
+            Section {
+                identity: Some(patch),
+                ..binary
+            }
         } else {
             section(patch, false, LoadState::Ready, None)
         });
@@ -314,7 +320,11 @@ fn create_section(
     };
     let (binary, load_state, summary) = Content::summarize(&[&content]);
     if load_state != LoadState::Ready {
-        return Ok(section(String::new(), binary, load_state, summary));
+        let unread = section(String::new(), binary, load_state, summary);
+        return Ok(Section {
+            identity: file_identity(&root.join(&item.path)),
+            ..unread
+        });
     }
     let patch = create_patch_for_new_file(&item.path, content.text.as_deref().unwrap_or_default());
     Ok(section(patch, false, LoadState::Ready, None))
@@ -356,6 +366,22 @@ fn read_file_patch(
         .find("diff --git ")
         .map(|start| raw[start..].to_owned())
         .unwrap_or_default())
+}
+
+/// The size and modification time of a file whose content isn't shown, which change
+/// when it does.
+fn file_identity(path: &Path) -> Option<String> {
+    let metadata = std::fs::symlink_metadata(path).ok()?;
+    let modified = metadata
+        .modified()
+        .ok()?
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()?;
+    Some(format!(
+        "{} bytes, modified {}",
+        metadata.len(),
+        modified.as_nanos()
+    ))
 }
 
 fn read_working_tree_file(path: &Path) -> Content {

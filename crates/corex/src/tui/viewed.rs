@@ -25,6 +25,7 @@ pub fn fingerprint(file: &ChangedFile) -> String {
         feed(section.id.as_bytes());
         feed(format!("{:?}", section.load_state).as_bytes());
         feed(section.summary.as_deref().unwrap_or_default().as_bytes());
+        feed(section.identity.as_deref().unwrap_or_default().as_bytes());
         feed(section.patch.as_bytes());
     }
     format!("{hash:016x}")
@@ -229,6 +230,7 @@ mod tests {
             binary: false,
             load_state: LoadState::Ready,
             summary: None,
+            identity: None,
         };
         ChangedFile {
             path: "a.rs".into(),
@@ -283,6 +285,23 @@ mod tests {
             fingerprint(&file(TWO_HUNKS)),
             "fingerprints are stable"
         );
+    }
+
+    #[test]
+    fn binary_marks_lapse_when_only_the_content_identity_changes() {
+        let binary = |identity: &str| {
+            let mut file = file("");
+            file.sections[0].binary = true;
+            file.sections[0].load_state = LoadState::Binary;
+            file.sections[0].identity = Some(identity.to_owned());
+            file
+        };
+        let mut viewed = Viewed::in_memory();
+        let before = binary("index 1111111..2222222");
+        viewed.toggle_file(&before, &fingerprint(&before));
+        let after = binary("index 1111111..3333333");
+        assert!(viewed.file(&before, &fingerprint(&before)));
+        assert!(!viewed.file(&after, &fingerprint(&after)));
     }
 
     #[test]

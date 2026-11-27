@@ -202,6 +202,8 @@ pub(super) fn read(root: &Path, comparison: &Comparison) -> Result<Vec<ChangedFi
                     load_state,
                     patch,
                     summary,
+                    // The section id names the commit, so the patch-less content is fixed.
+                    identity: None,
                 }],
             }
         })

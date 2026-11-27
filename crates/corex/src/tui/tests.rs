@@ -22,6 +22,7 @@ fn section(id: &str, kind: SectionKind, patch: &str) -> Section {
         binary: false,
         load_state: LoadState::Ready,
         summary: None,
+        identity: None,
     }
 }
 

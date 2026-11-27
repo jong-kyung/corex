@@ -484,3 +484,30 @@ fn prefix_settings_do_not_hide_patches() {
         a.txt:<sha>:h1 Patch +1 -1
     ");
 }
+
+#[test]
+fn binary_and_unread_changes_carry_a_content_identity() {
+    let repo = Repo::new();
+    repo.write("image.bin", [0u8, 1, 2]);
+    repo.commit_all("base");
+    repo.write("image.bin", [0u8, 1, 3]);
+    repo.write("new.bin", [0u8, 9]);
+    let identities = |repo: &Repo| -> Vec<Option<String>> {
+        let state = read_state(repo.path(), None, Options::default()).unwrap();
+        state
+            .files
+            .iter()
+            .map(|file| file.sections[0].identity.clone())
+            .collect()
+    };
+    let before = identities(&repo);
+    assert!(before.iter().all(Option::is_some), "{before:?}");
+
+    // Same sizes, different bytes, and a later modification time.
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    repo.write("image.bin", [0u8, 1, 4]);
+    repo.write("new.bin", [0u8, 8]);
+    let after = identities(&repo);
+    assert_ne!(before[0], after[0], "the tracked binary's blob changed");
+    assert_ne!(before[1], after[1], "the untracked binary changed");
+}
