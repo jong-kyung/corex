@@ -254,3 +254,22 @@ fn cached_removal_keeps_staged_deletion_and_untracked_file() {
     .unwrap();
     assert_eq!(render(&branch), expected);
 }
+
+#[test]
+fn repository_directory_may_end_in_a_space() {
+    let outer = Repo::new();
+    let inner = outer.path().join("inner ");
+    std::fs::create_dir(&inner).unwrap();
+    let init = std::process::Command::new("git")
+        .arg("-C")
+        .arg(&inner)
+        .args(["init", "-q"])
+        .status()
+        .unwrap();
+    assert!(init.success());
+    std::fs::write(inner.join("a.txt"), "a\n").unwrap();
+
+    let state = read_state(&inner, None, Options::default()).unwrap();
+    assert!(state.root.ends_with("inner "), "{:?}", state.root);
+    assert_eq!(state.files[0].path, "a.txt");
+}

@@ -282,6 +282,8 @@ fn create_section(
             Some(patch) => patch,
             None => read_file_patch(root, item, kind, options)?,
         };
+        // Tracked patches skip the size limits on purpose. Codiff keeps them whole too, so a
+        // large file still gets the same text hunk ids instead of one synthetic hunk.
         return Ok(if is_binary_patch(&patch) {
             section(
                 String::new(),

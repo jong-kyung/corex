@@ -125,9 +125,9 @@ pub fn read_walkthrough_state(
 }
 
 fn repo_root(repo: &Path) -> Result<PathBuf> {
-    Ok(PathBuf::from(
-        git(repo, &["rev-parse", "--show-toplevel"])?.trim(),
-    ))
+    let output = git(repo, &["rev-parse", "--show-toplevel"])?;
+    // Strip only the line ending, because a directory name may end in a space.
+    Ok(PathBuf::from(output.strip_suffix('\n').unwrap_or(&output)))
 }
 
 /// Joins branch commit sections and local sections per path, branch sections first.
