@@ -541,3 +541,33 @@ fn patchless_comparisons_with_another_base_carry_another_identity() {
         "the same head with another base differs"
     );
 }
+
+#[test]
+fn the_watch_signature_changes_with_the_working_tree() {
+    use corex_core::watch::signature;
+    let repo = Repo::new();
+    repo.write("a.txt", "one\n");
+    repo.commit_all("one");
+    let clean = signature(repo.path()).unwrap();
+    assert_eq!(signature(repo.path()).unwrap(), clean, "nothing changed");
+
+    repo.write("a.txt", "two\n");
+    let edited = signature(repo.path()).unwrap();
+    assert_ne!(edited, clean);
+    // Same size, so only the modification time tells.
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    repo.write("a.txt", "TWO\n");
+    let edited_again = signature(repo.path()).unwrap();
+    assert_ne!(edited_again, edited, "an edit to an already changed file");
+
+    repo.git(&["add", "a.txt"]);
+    let staged = signature(repo.path()).unwrap();
+    assert_ne!(staged, edited_again, "staging");
+
+    repo.write("new dir/b.txt", "b\n");
+    let untracked = signature(repo.path()).unwrap();
+    assert_ne!(untracked, staged, "a new file");
+
+    repo.commit_all("two");
+    assert_ne!(signature(repo.path()).unwrap(), clean, "a new HEAD");
+}

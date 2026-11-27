@@ -714,16 +714,24 @@ fn draw_hints(frame: &mut Frame, app: &App, area: Rect) {
             line.push_span(Span::raw(fit(&status, width)).yellow());
         }
         Some(Status::Failed(error)) => {
-            let status = format!(" Walkthrough failed: {error} ");
-            line.push_span(Span::raw(fit(&status, width)).red());
+            line.push_span(Span::raw(fit(&format!(" {error} "), width)).red());
         }
         None => {}
+    }
+    if app.changed {
+        let key = app.keymap.labels(Action::Refresh).first().cloned();
+        let notice = match key {
+            Some(key) => format!(" Local changes detected: {key} refreshes "),
+            None => " Local changes detected ".to_owned(),
+        };
+        let room = width.saturating_sub(line.width());
+        line.push_span(Span::raw(fit(&notice, room)).yellow());
     }
     // Each hint shows the first key of its actions, and drops out when one is unbound.
     let mut text = String::new();
     // Writing the walkthrough again goes before help, while no agent is at work.
     let regenerate: &[(&[Action], &str)] = &[(&[Action::Regenerate], "regenerate")];
-    let regenerate = match app.can_regenerate && !app.generating() && app.focus == Focus::Diff {
+    let regenerate = match app.may_regenerate() && app.focus == Focus::Diff {
         true => regenerate,
         false => &[],
     };

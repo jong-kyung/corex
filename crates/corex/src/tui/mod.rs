@@ -14,7 +14,9 @@ use std::io::{Write, stdout};
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
-use corex_core::repo::ReviewState;
+use corex_core::repo::{Options, ReviewState, read_state};
+use corex_core::source::Source;
+use corex_core::walkthrough::{self, Walkthrough};
 use ratatui::DefaultTerminal;
 use ratatui::crossterm::event::{
     self, DisableMouseCapture, EnableMouseCapture, Event, KeyEventKind,
@@ -28,17 +30,45 @@ use self::app::App;
 use crate::agent::Progress;
 use crate::config::Config;
 use crate::generation::{Generation, Generator, Update};
+use crate::watcher::Watcher;
 
-/// Shows the review until the user quits.
+/// Where the review's walkthrough comes from, which decides what a refresh does to it.
+pub enum Narrative {
+    None,
+    /// A walkthrough file's document, applied again to each diff.
+    File(serde_json::Value),
+    /// An agent, which writes a walkthrough for each diff.
+    Agent(Generator),
+}
+
+/// What is under review, as read from where.
+pub struct Review {
+    pub state: ReviewState,
+    pub source: Option<Source>,
+    /// Describes the source for the top bar, such as `Local changes`.
+    pub label: String,
+}
+
+/// Whether a source can change under the review: only local changes can.
+pub fn watched(source: Option<&Source>) -> bool {
+    matches!(source, None | Some(Source::Branch(_)))
+}
+
+/// Shows the review until the user quits. `watcher` watches the working tree from when
+/// the review was read.
 pub fn run(
-    state: ReviewState,
-    label: String,
+    review: Review,
     config: &Config,
     keymap: keys::Keymap,
-    walkthrough: Option<corex_core::walkthrough::Walkthrough>,
+    narrative: Narrative,
     viewed: viewed::Viewed,
-    generator: Option<Generator>,
+    watcher: Option<Watcher>,
 ) -> Result<()> {
+    let Review {
+        state,
+        source,
+        label,
+    } = review;
     let style = config.diff_style;
     // Ask before raw mode starts, so the terminal's answer isn't read as keys.
     let mode = config.theme.mode().unwrap_or_else(highlight::Mode::detect);
@@ -52,34 +82,92 @@ pub fn run(
     let result = execute!(stdout(), EnableMouseCapture)
         .map_err(Into::into)
         .and_then(|()| {
-            let mut app = App::new(state, label, style, keymap, mode, walkthrough, viewed);
-            app.can_regenerate = generator.is_some();
-            let cached = generator
-                .as_ref()
-                .and_then(|generator| generator.cached(&app.state));
-            let generation = match (cached, &generator) {
-                (Some(walkthrough), _) => {
-                    app.open_walkthrough(walkthrough);
-                    None
-                }
-                (None, Some(generator)) => Some(generate(&mut app, generator)),
-                (None, None) => None,
+            let mut app = App::new(state, label, style, keymap, mode, None, viewed);
+            app.can_regenerate = matches!(narrative, Narrative::Agent(_));
+            let mut session = Session {
+                watcher,
+                source,
+                options: Options {
+                    show_whitespace: config.show_whitespace,
+                },
+                narrative,
+                generation: None,
             };
-            event_loop(&mut terminal, app, generator.as_ref(), generation)
+            session.narrate(&mut app, None);
+            event_loop(&mut terminal, app, session)
         });
     let _ = execute!(stdout(), DisableMouseCapture);
     ratatui::restore();
     result
 }
 
-fn event_loop(
-    terminal: &mut DefaultTerminal,
-    mut app: App,
-    generator: Option<&Generator>,
-    mut generation: Option<Generation>,
-) -> Result<()> {
+/// What the event loop keeps besides the app: how to read the review again, and the
+/// work going on in the background.
+struct Session {
+    source: Option<Source>,
+    options: Options,
+    narrative: Narrative,
+    generation: Option<Generation>,
+    watcher: Option<Watcher>,
+}
+
+impl Session {
+    /// Gives the review on screen its walkthrough. An agent gets the one it replaces.
+    fn narrate(&mut self, app: &mut App, previous: Option<Walkthrough>) {
+        if app.state.files.is_empty() {
+            return;
+        }
+        match &self.narrative {
+            Narrative::None => {}
+            Narrative::File(input) => {
+                let walkthrough = walkthrough::check_hunk_ids(input, &app.state.files)
+                    .and_then(|()| walkthrough::normalize(input, &app.state.files));
+                match walkthrough {
+                    Ok(walkthrough) => app.open_walkthrough(walkthrough),
+                    Err(error) => {
+                        let error =
+                            format!("The walkthrough file no longer fits the diff: {error:#}");
+                        app.status = Some(app::Status::Failed(error));
+                    }
+                }
+            }
+            Narrative::Agent(generator) => match generator.cached(&app.state) {
+                Some(walkthrough) => app.open_walkthrough(walkthrough),
+                None => self.generation = Some(generate(app, generator, previous.as_ref())),
+            },
+        }
+    }
+
+    /// Reads the review again and, when it changed, shows it with a walkthrough for it.
+    fn refresh(&mut self, app: &mut App) {
+        // Watching starts before reading, so a change made meanwhile isn't missed.
+        let watcher = self
+            .watcher
+            .is_some()
+            .then(|| Watcher::start(app.state.root.clone()));
+        let state = match read_state(&app.state.root, self.source.as_ref(), self.options) {
+            Ok(state) => state,
+            Err(error) => {
+                app.status = Some(app::Status::Failed(format!("Could not refresh: {error:#}")));
+                return;
+            }
+        };
+        self.watcher = watcher;
+        app.changed = false;
+        if state == app.state {
+            return;
+        }
+        // An agent still writing about the old diff stops.
+        self.generation = None;
+        let previous = app.walkthrough.take();
+        app.reload(state);
+        self.narrate(app, previous);
+    }
+}
+
+fn event_loop(terminal: &mut DefaultTerminal, mut app: App, mut session: Session) -> Result<()> {
     while !app.quit {
-        while let Some(update) = generation.as_ref().and_then(Generation::poll) {
+        while let Some(update) = session.generation.as_ref().and_then(Generation::poll) {
             match &update {
                 Update::Done(Ok(walkthrough)) => {
                     report("done", &format!("Walkthrough ready: {}", walkthrough.title));
@@ -91,18 +179,26 @@ fn event_loop(
             }
             app.update(update);
         }
+        if session.watcher.as_ref().is_some_and(Watcher::changed) {
+            app.changed = true;
+        }
+        if std::mem::take(&mut app.refresh) {
+            session.refresh(&mut app);
+        }
         if std::mem::take(&mut app.regenerate)
-            && let Some(generator) = generator
+            && let Narrative::Agent(generator) = &session.narrative
         {
-            generation = Some(generate(&mut app, generator));
+            let previous = app.walkthrough.clone();
+            session.generation = Some(generate(&mut app, generator, previous.as_ref()));
         }
         // Synchronized output shows each frame at once instead of line by line.
         execute!(stdout(), BeginSynchronizedUpdate)?;
         let drawn = terminal.draw(|frame| view::draw(frame, &mut app));
         execute!(stdout(), EndSynchronizedUpdate)?;
         drawn?;
-        // While an agent works, wake up to show its progress and the time passing.
-        if app.generating() && !event::poll(Duration::from_millis(250))? {
+        // Wake up for an agent's progress, the time passing, or the watcher's news.
+        let waiting = app.generating() || (session.watcher.is_some() && !app.changed);
+        if waiting && !event::poll(Duration::from_millis(250))? {
             continue;
         }
         match event::read()? {
@@ -118,8 +214,8 @@ fn event_loop(
     Ok(())
 }
 
-/// Starts an agent on the review, handing it the walkthrough on screen to update.
-fn generate(app: &mut App, generator: &Generator) -> Generation {
+/// Starts an agent on the review, handing it `previous` to update.
+fn generate(app: &mut App, generator: &Generator, previous: Option<&Walkthrough>) -> Generation {
     let agent = generator.label();
     report("working", &format!("Writing a walkthrough with {agent}"));
     app.status = Some(app::Status::Generating {
@@ -127,7 +223,7 @@ fn generate(app: &mut App, generator: &Generator) -> Generation {
         progress: Progress::Waiting,
         started: Instant::now(),
     });
-    generator.start(&app.state, app.walkthrough.as_ref())
+    generator.start(&app.state, previous)
 }
 
 /// Tells the terminal what corex is doing with Rex's program status protocol, OSC 7501,

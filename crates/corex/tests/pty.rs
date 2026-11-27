@@ -536,3 +536,83 @@ echo "{\"type\":\"result\",\"is_error\":false,\"result\":\"\",\"structured_outpu
     session.send(b"q");
     assert!(session.wait_exit().success());
 }
+
+#[test]
+fn local_changes_show_a_notice_and_refresh_on_request() {
+    let repo = review();
+    let mut session = Session::start(&repo, &[], None);
+    session.wait_for("fn top() {}");
+    repo.write(
+        "src/app.rs",
+        replace_line(&lines(200), 3, "fn renamed() {}"),
+    );
+    session.wait_for("Local changes detected: r refreshes");
+    session.send(b"r");
+    let screen = session.wait_until("the refreshed diff", |frame| {
+        frame.contains("fn renamed() {}") && !frame.contains("Local changes detected")
+    });
+    assert!(
+        !screen.contains("fn middle() {}"),
+        "the reverted hunks are gone:\n{screen}"
+    );
+    session.send(b"q");
+    assert!(session.wait_exit().success());
+}
+
+#[test]
+fn a_refresh_has_the_agent_update_its_walkthrough() {
+    let repo = review();
+    let claude = fake_claude(
+        r#"d=$(dirname "$0")
+n=$(( $(cat "$d/count" 2>/dev/null || echo 0) + 1 ))
+echo $n > "$d/count"
+cp "$d/prompt" "$d/prompt-$n"
+echo "{\"type\":\"result\",\"is_error\":false,\"result\":\"\",\"structured_output\":{\"version\":4,\"kind\":\"narrative\",\"title\":\"T\",\"focus\":\"F.\",\"chapters\":[{\"id\":\"c\",\"title\":\"Core\",\"icon\":\"path\",\"blurb\":\"B.\",\"stops\":[{\"id\":\"s1\",\"title\":\"Version $n\",\"importance\":\"normal\",\"prose\":\"Run $n.\",\"hunkIds\":[\"h1\"]}]}]}}""#,
+    );
+    let mut session = start_generating(&repo, &claude, None);
+    session.wait_for("Version 1");
+    repo.write(
+        "src/app.rs",
+        replace_line(&lines(200), 3, "fn renamed() {}"),
+    );
+    session.wait_for("Local changes detected");
+    session.send(b"r");
+    session.wait_for("Version 2");
+    let prompt = std::fs::read_to_string(claude.path().join("prompt-2")).unwrap();
+    assert!(prompt.contains("Previous walkthrough to update:") && prompt.contains("Version 1"));
+    assert!(
+        prompt.contains("fn renamed() {}"),
+        "the prompt has the new diff"
+    );
+    session.send(b"q");
+    assert!(session.wait_exit().success());
+}
+
+#[test]
+fn a_walkthrough_file_that_no_longer_fits_says_so_after_a_refresh() {
+    let repo = review();
+    // Outside the repository so the file isn't itself a change.
+    let outside = TempDir::new().unwrap();
+    let walkthrough = outside.path().join("walkthrough.json");
+    std::fs::write(
+        &walkthrough,
+        r#"{"version":4,"kind":"narrative","title":"T","focus":"F.","chapters":[{"id":"c","title":"Core","icon":"path","blurb":"B.","stops":[{"id":"s1","title":"The bottom","importance":"normal","prose":"P.","hunkIds":["src/app.rs:unstaged:h3"]}]}]}"#,
+    )
+    .unwrap();
+    let mut session = Session::start(
+        &repo,
+        &["--walkthrough-file", walkthrough.to_str().unwrap()],
+        None,
+    );
+    session.wait_for("The bottom");
+    // Only one hunk is left, so h3 is gone.
+    repo.write(
+        "src/app.rs",
+        replace_line(&lines(200), 3, "fn renamed() {}"),
+    );
+    session.wait_for("Local changes detected");
+    session.send(b"r");
+    session.wait_for("The walkthrough file no longer fits the diff");
+    session.send(b"q");
+    assert!(session.wait_exit().success());
+}

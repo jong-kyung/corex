@@ -3,6 +3,7 @@ mod cli;
 mod config;
 mod generation;
 mod tui;
+mod watcher;
 
 use std::process::ExitCode;
 
@@ -47,7 +48,11 @@ fn run(cli: Cli) -> Result<()> {
             target.source,
         )
     };
-    let generator = match cli.walkthrough && !state.files.is_empty() {
+    // shortcut: a change in the moment between reading the review and this baseline goes
+    // unnoticed; take the baseline first if that bites.
+    let watcher =
+        tui::watched(source.as_ref()).then(|| watcher::Watcher::start(state.root.clone()));
+    let generator = match cli.walkthrough {
         true => {
             let settings = config
                 .agent_settings(cli.agent, cli.model, cli.effort)
@@ -68,28 +73,29 @@ fn run(cli: Cli) -> Result<()> {
         false => None,
     };
 
-    let walkthrough = match &cli.walkthrough_file {
-        Some(path) => {
+    // A walkthrough file must fit the diff it opens with, which the review then checks
+    // again after each refresh.
+    let narrative = match (&cli.walkthrough_file, generator) {
+        (Some(path), _) => {
             let text = std::fs::read_to_string(path).context("Could not read walkthrough file")?;
             let input: serde_json::Value =
                 serde_json::from_str(&text).context("Could not read walkthrough file")?;
-            let walkthrough = walkthrough::check_hunk_ids(&input, &state.files)
+            walkthrough::check_hunk_ids(&input, &state.files)
                 .and_then(|()| walkthrough::normalize(&input, &state.files))
                 .context("Walkthrough file could not be applied to this diff")?;
-            Some(walkthrough)
+            tui::Narrative::File(input)
         }
-        None => None,
+        (None, Some(generator)) => tui::Narrative::Agent(generator),
+        (None, None) => tui::Narrative::None,
     };
     let viewed = tui::viewed::Viewed::load(tui::viewed::Viewed::default_store(), &state.root);
-    tui::run(
+    let label = describe(source.as_ref());
+    let review = tui::Review {
         state,
-        describe(source.as_ref()),
-        &config,
-        keymap,
-        walkthrough,
-        viewed,
-        generator,
-    )
+        source,
+        label,
+    };
+    tui::run(review, &config, keymap, narrative, viewed, watcher)
 }
 
 /// Names the review source for the top bar.

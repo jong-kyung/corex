@@ -754,3 +754,23 @@ fn regenerating_waits_for_the_agent_at_work() {
     assert!(!app.regenerate, "an agent at work isn't started again");
     assert!(!render(&mut app, 120, 20).contains("R regenerate"));
 }
+
+#[test]
+fn reloading_keeps_the_style_focus_and_selected_file() {
+    let mut app = app(DiffStyle::Unified);
+    render(&mut app, 110, 30);
+    press(&mut app, KeyCode::Char('n'));
+    press(&mut app, KeyCode::Char('n'));
+    let path = app.state.files[app.selected].path.clone();
+    press(&mut app, KeyCode::Tab);
+    press(&mut app, KeyCode::Char('r'));
+    assert!(app.refresh, "r asks for a refresh");
+
+    let mut state = review();
+    state.files.remove(0);
+    app.reload(state);
+    assert_eq!(app.state.files[app.selected].path, path);
+    assert_eq!(app.style, DiffStyle::Unified);
+    assert_eq!(app.focus, super::app::Focus::Files);
+    assert!(!app.refresh && !app.changed);
+}
