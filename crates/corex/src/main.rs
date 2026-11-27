@@ -47,7 +47,7 @@ fn run(cli: Cli) -> Result<()> {
             target.source,
         )
     };
-    let generation = match cli.walkthrough && !state.files.is_empty() {
+    let generator = match cli.walkthrough && !state.files.is_empty() {
         true => {
             let settings = config
                 .agent_settings(cli.agent, cli.model, cli.effort)
@@ -58,12 +58,12 @@ fn run(cli: Cli) -> Result<()> {
                     ),
                     None => "invalid agent settings".to_owned(),
                 })?;
-            Some(generation::Generation::start(
-                &state,
-                source.as_ref(),
+            Some(generation::Generator {
+                source: source.clone(),
                 settings,
-                config.walkthrough_prompt.as_deref(),
-            ))
+                custom_prompt: config.walkthrough_prompt.clone(),
+                cache: generation::default_cache(),
+            })
         }
         false => None,
     };
@@ -88,7 +88,7 @@ fn run(cli: Cli) -> Result<()> {
         keymap,
         walkthrough,
         viewed,
-        generation,
+        generator,
     )
 }
 

@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 use crate::hunks::{HunkKind, WalkthroughHunk, section_hunks};
 use crate::repo::{FileStatus, LoadState, ReviewState, SectionKind};
 use crate::source::Source;
+use crate::walkthrough::Walkthrough;
 
 const MAX_TOTAL_PATCH_CHARS: usize = 60_000;
 const MAX_LARGE_TOTAL_PATCH_CHARS: usize = 35_000;
@@ -32,7 +33,13 @@ pub struct Request {
 }
 
 /// Builds the prompt for `state`, read from `source`, with the user's own instructions.
-pub fn request(state: &ReviewState, source: Option<&Source>, custom: Option<&str>) -> Request {
+/// A `previous` walkthrough is summarized for the agent to update.
+pub fn request(
+    state: &ReviewState,
+    source: Option<&Source>,
+    custom: Option<&str>,
+    previous: Option<&Walkthrough>,
+) -> Request {
     let (digest, aliases) = digest(state, source);
     let custom = match custom.map(str::trim) {
         Some(custom) if !custom.is_empty() => format!(
@@ -51,13 +58,43 @@ Return JSON only. Do not inspect the repository or run shell commands; use only 
 If source.description is present, treat it as author-written PR intent and orientation, not proof of behavior. The changed files, patches, and hunk data remain the source of truth for what changed.
 
 {}
-{custom}
+{custom}{}
 Repository change digest:
 {digest}
 ",
-        sizing_guidance(state)
+        sizing_guidance(state),
+        previous.map(previous_input).unwrap_or_default()
     );
     Request { prompt, aliases }
+}
+
+/// The walkthrough being replaced, without its hunk ids, which the new digest's aliases
+/// replace.
+fn previous_input(walkthrough: &Walkthrough) -> String {
+    let chapters: Vec<Value> = walkthrough
+        .chapters
+        .iter()
+        .map(|chapter| {
+            let stops: Vec<Value> = chapter
+                .stops
+                .iter()
+                .map(|stop| json!({ "prose": stop.prose, "title": stop.group.title.clone().unwrap_or_default() }))
+                .collect();
+            json!({ "blurb": chapter.blurb, "stops": stops, "title": chapter.title })
+        })
+        .collect();
+    let summary = json!({
+        "chapters": chapters,
+        "focus": walkthrough.focus,
+        "title": walkthrough.title,
+    });
+    format!(
+        "Previous walkthrough to update:
+{summary}
+
+Re-author it for the current digest. Keep stops that are still accurate, revise changed explanations, add new review ideas, and remove ideas whose code is gone. Re-anchor every stop to the current digest's hunk aliases; never reuse ids or anchors from the previous walkthrough. Return the complete updated walkthrough.
+"
+    )
 }
 
 /// How long an agent may take: longer for bigger diffs, within five minutes, and never
@@ -363,7 +400,7 @@ mod tests {
     fn names_hunks_by_aliases_in_file_order() {
         let patch = format!("{}{}", hunk(1, "a"), hunk(9, "b"));
         let state = state(vec![file("a.rs", &patch), file("b.rs", &hunk(3, "c"))]);
-        let request = request(&state, None, None);
+        let request = request(&state, None, None, None);
         assert_eq!(request.aliases.len(), 3);
         assert_eq!(request.aliases["h2"], "a.rs:unstaged:h2");
         assert_eq!(request.aliases["h3"], "b.rs:unstaged:h1");
@@ -391,6 +428,7 @@ mod tests {
             &state(vec![file("a.rs", &patch)]),
             None,
             Some("  Answer in Korean.  "),
+            None,
         );
         let digest = digest_of(&request);
         let hunks = &digest["files"][0]["sections"][0]["hunks"];
@@ -403,6 +441,35 @@ mod tests {
             request
                 .prompt
                 .contains("Custom walkthrough instructions:\nAnswer in Korean.\n")
+        );
+    }
+
+    #[test]
+    fn summarizes_the_walkthrough_being_replaced_without_its_hunk_ids() {
+        let state = state(vec![file("a.rs", &hunk(1, "a"))]);
+        let previous = crate::walkthrough::normalize(
+            &json!({
+                "version": 4, "kind": "narrative", "title": "Old", "focus": "Old focus.",
+                "chapters": [{ "id": "c", "title": "Core", "icon": "path", "blurb": "B.", "stops": [
+                    { "id": "s1", "title": "Keep names", "importance": "normal", "prose": "Old prose.", "hunkIds": ["a.rs:unstaged:h1"] }
+                ]}]
+            }),
+            &state.files,
+        )
+        .unwrap();
+        let prompt = request(&state, None, None, Some(&previous)).prompt;
+        let (before, digest) = prompt.split_once("Repository change digest:").unwrap();
+        assert!(before.contains("Previous walkthrough to update:"));
+        assert!(
+            before.contains(r#""prose":"Old prose.","title":"Keep names""#),
+            "{before}"
+        );
+        assert!(!prompt.contains("a.rs:unstaged:h1"));
+        assert!(digest.contains(r#""id":"h1""#));
+        assert!(
+            !request(&state, None, None, None)
+                .prompt
+                .contains("Previous walkthrough")
         );
     }
 

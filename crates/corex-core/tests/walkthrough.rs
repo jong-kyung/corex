@@ -115,7 +115,7 @@ fn hunk_ids_keep_whitespace_inside_file_paths() {
 fn generated_documents_name_hunks_by_prompt_aliases() {
     let (repo, files) = review();
     let state = read_state(repo.path(), None, Options::default()).unwrap();
-    let request = prompt::request(&state, None, None);
+    let request = prompt::request(&state, None, None, None);
     let alias = |id: &str| {
         request
             .aliases

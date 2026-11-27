@@ -12,21 +12,29 @@ use corex_core::repo::ChangedFile;
 /// A fingerprint of everything the review shows for a file. FNV-1a is used because the
 /// value is stored on disk and must not change between builds.
 pub fn fingerprint(file: &ChangedFile) -> String {
+    let mut parts = vec![
+        file.old_path.clone().unwrap_or_default(),
+        format!("{:?}", file.status),
+    ];
+    for section in &file.sections {
+        parts.push(section.id.clone());
+        parts.push(format!("{:?}", section.load_state));
+        parts.push(section.summary.clone().unwrap_or_default());
+        parts.push(section.identity.clone().unwrap_or_default());
+        parts.push(section.patch.clone());
+    }
+    hash(&parts)
+}
+
+/// The FNV-1a hash of `parts`, each ended by a zero byte, in hex. It is the same in
+/// every build, so it can name things on disk.
+pub fn hash(parts: &[String]) -> String {
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    let mut feed = |bytes: &[u8]| {
-        for byte in bytes.iter().chain(&[0]) {
+    for part in parts {
+        for byte in part.as_bytes().iter().chain(&[0]) {
             hash ^= u64::from(*byte);
             hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
         }
-    };
-    feed(file.old_path.as_deref().unwrap_or_default().as_bytes());
-    feed(format!("{:?}", file.status).as_bytes());
-    for section in &file.sections {
-        feed(section.id.as_bytes());
-        feed(format!("{:?}", section.load_state).as_bytes());
-        feed(section.summary.as_deref().unwrap_or_default().as_bytes());
-        feed(section.identity.as_deref().unwrap_or_default().as_bytes());
-        feed(section.patch.as_bytes());
     }
     format!("{hash:016x}")
 }
