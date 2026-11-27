@@ -1,11 +1,12 @@
 mod cli;
+mod tui;
 
 use std::process::ExitCode;
 
 use anyhow::{Context, Result, bail};
 use clap::Parser;
 use corex_core::repo::{Options, read_state};
-use corex_core::source::parse_target;
+use corex_core::source::{Source, parse_target};
 use corex_core::walkthrough;
 
 use crate::cli::Cli;
@@ -45,5 +46,29 @@ fn run(cli: Cli) -> Result<()> {
         return Ok(());
     }
 
-    bail!("reviewing is not implemented yet")
+    if cli.walkthrough {
+        bail!("generating walkthroughs is not implemented yet");
+    }
+    let state = read_state(&target.repo, target.source.as_ref(), Options::default())?;
+    tui::run(
+        state,
+        describe(target.source.as_ref()),
+        tui::DiffStyle::Split,
+    )
+}
+
+/// Names the review source for the top bar.
+fn describe(source: Option<&Source>) -> String {
+    match source {
+        None => "Local changes".to_owned(),
+        Some(Source::Commit(reference)) => format!("Commit {reference}"),
+        Some(Source::Range {
+            base,
+            head,
+            symmetric,
+        }) => {
+            format!("{base}{}{head}", if *symmetric { "..." } else { ".." })
+        }
+        Some(Source::Branch(reference)) => format!("Branch against {reference} with local changes"),
+    }
 }
