@@ -135,3 +135,23 @@ fn cli_checks_walkthrough_files() {
     let (ok, _, stderr) = corex(&repo, &["--walkthrough-file", "missing.json"]);
     assert!(!ok && stderr.starts_with("corex: Could not read walkthrough file: "));
 }
+
+#[test]
+fn hunk_ids_keep_whitespace_inside_file_paths() {
+    let repo = Repo::new();
+    repo.write("a  b.txt", "one\n");
+    repo.commit_all("base");
+    repo.write("a  b.txt", "two\n");
+    let files = read_state(repo.path(), None, Options::default())
+        .unwrap()
+        .files;
+    let input = json!({ "chapters": [{ "id": "c", "stops": [{
+        "hunkIds": [" a  b.txt:unstaged:h1 "], "prose": "p",
+        "notes": [{ "hunkId": "a  b.txt:unstaged:h1", "body": "Spaced path." }]
+    }] }] });
+
+    check_hunk_ids(&input, &files).unwrap();
+    let stop = &normalize(&input, &files).unwrap().chapters[0].stops[0];
+    assert_eq!(stop.group.hunk_ids, ["a  b.txt:unstaged:h1"]);
+    assert_eq!(stop.group.notes[0].body, "Spaced path.");
+}
