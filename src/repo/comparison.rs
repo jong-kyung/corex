@@ -324,7 +324,7 @@ fn read_git_files(
         .filter(|(_, (kind, size))| kind == "blob" && *size <= EAGER_TEXT_FILE_LIMIT)
         .map(|(object, (_, size))| (object.as_str(), *size))
         .collect();
-    let mut contents = read_object_contents(root, &readable)?;
+    let contents = read_object_contents(root, &readable)?;
 
     Ok(paths
         .iter()
@@ -335,8 +335,10 @@ fn read_git_files(
                 .filter(|(_, (kind, _))| kind == "blob")
                 .map(|(entry, (_, size))| match *size > EAGER_TEXT_FILE_LIMIT {
                     true => Content::large(*size, "File"),
+                    // Several paths can share one blob, so copy it instead of taking it.
                     false => contents
-                        .remove(&entry.object)
+                        .get(&entry.object)
+                        .cloned()
                         .map(Content::from_bytes)
                         .unwrap_or_else(Content::empty),
                 })

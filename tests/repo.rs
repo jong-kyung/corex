@@ -342,3 +342,43 @@ fn unreadable_untracked_file_is_an_error_not_empty() {
     assert_eq!(section.load_state, corex::repo::LoadState::Error);
     assert!(section.patch.is_empty());
 }
+
+#[test]
+fn files_sharing_a_blob_are_classified_alike() {
+    let repo = Repo::new();
+    repo.write("keep.txt", "a\n");
+    repo.commit_all("base");
+    repo.write("a.dat", [0u8, 1, 2]);
+    repo.write("b.dat", [0u8, 1, 2]);
+    let head = repo.commit_all("two identical binaries");
+
+    let state = read_state(
+        repo.path(),
+        Some(&Source::Commit("HEAD".into())),
+        Options::default(),
+    )
+    .unwrap();
+    insta::assert_snapshot!(render(&state).replace(&head, "<sha>"), @r"
+    Added a.dat
+      a.dat:<sha> Binary
+        a.dat:<sha>:h1 Synthetic +0 -0 (Binary file changed.)
+    Added b.dat
+      b.dat:<sha> Binary
+        b.dat:<sha>:h1 Synthetic +0 -0 (Binary file changed.)
+    ");
+}
+
+#[test]
+fn untracked_file_inside_a_partly_tracked_build_directory_is_listed() {
+    let repo = Repo::new();
+    repo.write("build/.gitkeep", "");
+    repo.commit_all("base");
+    repo.write("build/output.js", "x\n");
+
+    let state = read_state(repo.path(), None, Options::default()).unwrap();
+    insta::assert_snapshot!(render(&state), @r"
+    Untracked build/output.js
+      build/output.js:unstaged Ready
+        build/output.js:unstaged:h1 Patch +1 -0
+    ");
+}

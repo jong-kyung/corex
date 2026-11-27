@@ -213,13 +213,16 @@ fn list_untracked(root: &Path) -> Result<Vec<StatusItem>> {
         placeholder.placeholder = Some(format!("{omitted} untracked files are not shown."));
         items.push(placeholder);
     }
-    // Git marks a collapsed directory with a trailing slash. A regular file named `build`
-    // also matches these pathspecs and is already in the file list.
+    // Git marks a collapsed directory with a trailing slash. Other results are files, such
+    // as a file named `build` or `build/out.js` beside a tracked `build/.gitkeep`.
     for path in git(root, &directory_args)?
         .split('\0')
-        .filter_map(|path| path.strip_suffix('/'))
+        .filter(|path| !path.is_empty())
     {
-        items.push(untracked(path, true));
+        match path.strip_suffix('/') {
+            Some(directory) => items.push(untracked(directory, true)),
+            None => items.push(untracked(path, false)),
+        }
     }
 
     let mut unique: HashMap<String, StatusItem> = HashMap::new();
