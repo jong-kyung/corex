@@ -21,6 +21,14 @@ pub enum Agent {
 }
 
 impl Agent {
+    /// How prompts and messages name the agent.
+    pub fn label(self) -> &'static str {
+        match self {
+            Agent::Claude => "Claude Code",
+            Agent::Pi => "Pi",
+        }
+    }
+
     pub fn name(self) -> &'static str {
         match self {
             Agent::Claude => "claude",
@@ -74,10 +82,7 @@ pub fn run(
     cancel: &AtomicBool,
     progress: &mut dyn FnMut(Progress),
 ) -> Result<String> {
-    let label = match settings.agent {
-        Agent::Claude => "Claude Code",
-        Agent::Pi => "Pi",
-    };
+    let label = settings.agent.label();
     let mut command = Command::new(program(settings.agent));
     let input = match settings.agent {
         Agent::Claude => {

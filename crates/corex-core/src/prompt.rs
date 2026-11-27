@@ -243,7 +243,17 @@ fn digest(state: &ReviewState, source: Option<&Source>) -> (String, HashMap<Stri
         }
         files.push(input);
     }
-    let source = match source {
+    let input = json!({
+        "files": files,
+        "root": state.root.to_string_lossy(),
+        "source": source_input(source),
+    });
+    (input.to_string(), aliases)
+}
+
+/// What is under review, as a prompt names it.
+pub fn source_input(source: Option<&Source>) -> Value {
+    match source {
         None => json!({ "type": "working-tree" }),
         Some(Source::Commit(reference)) => json!({ "type": "commit", "ref": reference }),
         Some(Source::Range {
@@ -254,13 +264,7 @@ fn digest(state: &ReviewState, source: Option<&Source>) -> (String, HashMap<Stri
             json!({ "type": "range", "baseRef": base, "headRef": head, "symmetric": symmetric })
         }
         Some(Source::Branch(reference)) => json!({ "type": "branch", "ref": reference }),
-    };
-    let input = json!({
-        "files": files,
-        "root": state.root.to_string_lossy(),
-        "source": source,
-    });
-    (input.to_string(), aliases)
+    }
 }
 
 fn hunk_input(hunk: &WalkthroughHunk, alias: String, patch: String) -> Value {

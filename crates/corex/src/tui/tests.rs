@@ -615,11 +615,11 @@ fn switching_style_in_one_view_keeps_the_other_views_place() {
     let (start, end) = (app.rows.item_starts[1], app.rows.item_starts[2]);
     assert_eq!(app.selected, 1);
     assert!(
-        (start..end).contains(&app.scroll),
+        (start..end).contains(&app.cursor),
         "row {} is inside the second stop, rows {start}..{end}",
-        app.scroll
+        app.cursor
     );
-    assert_eq!(app.scroll, start + 1, "the offset into the stop survives");
+    assert_eq!(app.cursor, start + 1, "the offset into the stop survives");
 }
 
 #[test]
@@ -820,4 +820,266 @@ fn a_long_failure_leaves_room_for_the_change_notice() {
         bottom.contains("Local changes detected: r refreshes"),
         "{bottom}"
     );
+}
+
+#[test]
+fn asking_about_the_line_under_the_cursor() {
+    let mut app = app(DiffStyle::Unified);
+    app.agent = "claude".into();
+    render(&mut app, 110, 30);
+    press(&mut app, KeyCode::Char('n'));
+    press(&mut app, KeyCode::Char('a'));
+    assert!(
+        app.composer.is_none(),
+        "a file header has no line to ask about"
+    );
+    while app.target_at(app.cursor, false).is_none() {
+        press(&mut app, KeyCode::Char('j'));
+    }
+    press(&mut app, KeyCode::Char('a'));
+    let target = &app.composer.as_ref().expect("a opens the composer").target;
+    assert_eq!(target.label(), "src/lib.rs:1 (old)", "the staged deletion");
+    assert_eq!(target.section, 0);
+
+    for character in "왜 a를 지웠나요?".chars() {
+        press(&mut app, KeyCode::Char(character));
+    }
+    press(&mut app, KeyCode::Backspace);
+    let screen = render(&mut app, 110, 30);
+    assert!(
+        screen.contains("Ask claude about src/lib.rs:1 (old)")
+            && screen.contains("왜 a를 지웠나요")
+    );
+    press(&mut app, KeyCode::Enter);
+    assert!(app.ask && app.show_answer && app.composer.is_none());
+    assert_eq!(app.asked.as_ref().unwrap().question, "왜 a를 지웠나요");
+    assert!(render(&mut app, 110, 30).contains("Waiting for claude"));
+
+    let id = app.asked.as_ref().unwrap().id;
+    app.answer(id, Ok("This change replaces module a with b.".into()));
+    assert!(render(&mut app, 110, 30).contains("This change replaces module a with b."));
+    press(&mut app, KeyCode::Esc);
+    assert!(!app.show_answer);
+    press(&mut app, KeyCode::Char('A'));
+    assert!(app.show_answer, "A shows the last answer again");
+}
+
+#[test]
+fn clicking_code_asks_about_that_side_of_the_line() {
+    let mut app = app(DiffStyle::Split);
+    let screen = render(&mut app, 120, 30);
+    let row = screen
+        .lines()
+        .position(|line| line.contains("pub mod a;"))
+        .unwrap() as u16;
+    let click = |app: &mut App, column: u16| {
+        app.handle_mouse(MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column,
+            row,
+            modifiers: KeyModifiers::NONE,
+        });
+        app.composer.take().map(|composer| composer.target.label())
+    };
+    let (left, right) = (app.diff_area.x + 4, app.diff_area.right() - 4);
+    assert_eq!(click(&mut app, left).as_deref(), Some("src/lib.rs:1 (old)"));
+    assert_eq!(click(&mut app, right).as_deref(), Some("src/lib.rs:1"));
+}
+
+#[test]
+fn the_cursor_moves_and_the_view_keeps_a_margin() {
+    let mut app = app(DiffStyle::Unified);
+    render(&mut app, 110, 12);
+    let page = usize::from(app.diff_area.height);
+    for step in 1..=page {
+        press(&mut app, KeyCode::Char('j'));
+        assert_eq!(app.cursor, step);
+        assert_eq!(
+            app.scroll,
+            (step + 3 + 1).saturating_sub(page),
+            "after {step} steps"
+        );
+    }
+    // Back up: the view follows only once the cursor nears the top.
+    let scroll = app.scroll;
+    press(&mut app, KeyCode::Char('k'));
+    assert_eq!(app.scroll, scroll);
+    for _ in 0..page {
+        press(&mut app, KeyCode::Char('k'));
+    }
+    assert_eq!((app.cursor, app.scroll), (0, 0));
+
+    // The wheel moves the view and pulls the cursor inside the margin.
+    app.handle_mouse(MouseEvent {
+        kind: MouseEventKind::ScrollDown,
+        column: 60,
+        row: 5,
+        modifiers: KeyModifiers::NONE,
+    });
+    assert_eq!((app.scroll, app.cursor), (3, 6));
+}
+
+#[test]
+fn the_sidebar_follows_the_cursor_to_the_last_file() {
+    let mut app = app(DiffStyle::Unified);
+    render(&mut app, 110, 30);
+    press(&mut app, KeyCode::Char('G'));
+    assert_eq!(
+        app.selected,
+        app.state.files.len() - 1,
+        "README.md, which can't reach the top"
+    );
+    press(&mut app, KeyCode::Char('p'));
+    assert_eq!(
+        app.cursor,
+        app.rows.item_starts[app.state.files.len() - 1],
+        "p goes to its header first"
+    );
+}
+
+#[test]
+fn o_moves_the_cursor_between_sides_of_a_split_diff() {
+    let mut app = app(DiffStyle::Split);
+    render(&mut app, 120, 30);
+    press(&mut app, KeyCode::Char('n'));
+    while app.target_at(app.cursor, false).is_none() {
+        press(&mut app, KeyCode::Char('j'));
+    }
+    press(&mut app, KeyCode::Char('a'));
+    assert_eq!(
+        app.composer.take().unwrap().target.label(),
+        "src/lib.rs:1",
+        "new by default"
+    );
+    press(&mut app, KeyCode::Char('o'));
+    press(&mut app, KeyCode::Char('a'));
+    assert_eq!(
+        app.composer.take().unwrap().target.label(),
+        "src/lib.rs:1 (old)"
+    );
+
+    // The reversed line numbers show the side.
+    let mut terminal = Terminal::new(TestBackend::new(120, 30)).unwrap();
+    terminal.draw(|frame| view::draw(frame, &mut app)).unwrap();
+    let y = app.diff_area.y + (app.cursor - app.scroll) as u16;
+    let reversed = |x: u16| {
+        terminal.backend().buffer()[(x, y)]
+            .modifier
+            .contains(ratatui::style::Modifier::REVERSED)
+    };
+    let right = app.diff_area.x + app.diff_area.width.saturating_sub(1) / 2 + 1;
+    assert!(reversed(app.diff_area.x) && !reversed(right));
+}
+
+#[test]
+fn viewed_in_a_walkthrough_follows_the_cursor() {
+    let mut app = walkthrough_app();
+    render(&mut app, 110, 40);
+    // The second stop has two cards for src/lib.rs: staged, then unstaged.
+    press(&mut app, KeyCode::Char('n'));
+    let second = app
+        .rows
+        .rows
+        .iter()
+        .enumerate()
+        .skip(app.cursor)
+        .filter(|(_, row)| matches!(row, super::rows::Row::Card { file: 1, .. }))
+        .nth(1)
+        .unwrap()
+        .0;
+    // Two rows into the card's code.
+    while app.cursor < second + 2 {
+        press(&mut app, KeyCode::Char('j'));
+    }
+    press(&mut app, KeyCode::Char('v'));
+    let screen = render(&mut app, 110, 40);
+    assert!(screen.contains("▾ src/lib.rs · staged") && screen.contains("▸ src/lib.rs · unstaged"));
+    assert!(
+        matches!(
+            app.rows.rows[app.cursor],
+            super::rows::Row::Card { viewed: true, .. }
+        ),
+        "the cursor rests on the collapsed card"
+    );
+
+    // From the stop's title, v takes the whole stop.
+    press(&mut app, KeyCode::Char('p'));
+    press(&mut app, KeyCode::Char('v'));
+    assert!(app.marks.files[1]);
+}
+
+#[test]
+fn a_context_line_on_the_old_side_keeps_its_old_number() {
+    let mut app = app(DiffStyle::Split);
+    let screen = render(&mut app, 120, 40);
+    // `let a = 1;` is line 40 before the change and 41 after it.
+    let row = screen
+        .lines()
+        .position(|line| line.contains("let a = 1;"))
+        .unwrap() as u16;
+    app.handle_mouse(MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: app.diff_area.x + 4,
+        row,
+        modifiers: KeyModifiers::NONE,
+    });
+    assert_eq!(app.composer.unwrap().target.label(), "src/main.rs:40 (old)");
+}
+
+#[test]
+fn clicks_stay_in_an_open_popup() {
+    let mut app = app(DiffStyle::Unified);
+    let screen = render(&mut app, 110, 30);
+    let row = screen
+        .lines()
+        .position(|line| line.contains("pub mod a;"))
+        .unwrap() as u16;
+    let click = MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: 60,
+        row,
+        modifiers: KeyModifiers::NONE,
+    };
+    app.show_help = true;
+    app.handle_mouse(click);
+    assert!(app.composer.is_none(), "the help popup takes the click");
+    app.show_help = false;
+    app.handle_mouse(click);
+    let draft = app.composer.as_ref().unwrap().target.clone();
+    app.handle_mouse(MouseEvent {
+        row: row + 1,
+        ..click
+    });
+    assert_eq!(
+        app.composer.unwrap().target,
+        draft,
+        "an open question keeps its draft"
+    );
+}
+
+#[test]
+fn a_late_answer_to_an_earlier_question_is_dropped() {
+    let mut app = app(DiffStyle::Unified);
+    render(&mut app, 110, 30);
+    let ask = |app: &mut App, text: &str| {
+        while app.target_at(app.cursor, false).is_none() {
+            press(app, KeyCode::Char('j'));
+        }
+        press(app, KeyCode::Char('a'));
+        for character in text.chars() {
+            press(app, KeyCode::Char(character));
+        }
+        press(app, KeyCode::Enter);
+        press(app, KeyCode::Esc);
+        app.asked.as_ref().unwrap().id
+    };
+    let first = ask(&mut app, "first");
+    let second = ask(&mut app, "second");
+    app.answer(first, Ok("about the first".into()));
+    assert!(
+        app.asked.as_ref().unwrap().answer.is_none(),
+        "the second question still waits"
+    );
+    app.answer(second, Ok("about the second".into()));
+    assert!(app.asked.as_ref().unwrap().answer.is_some());
 }

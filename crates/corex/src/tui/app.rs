@@ -2,6 +2,7 @@
 
 use std::time::Instant;
 
+use corex_core::hunks::LineKind;
 use corex_core::repo::ReviewState;
 use corex_core::summary::{Category, LineCount, category, line_count};
 use corex_core::walkthrough::Walkthrough;
@@ -17,10 +18,13 @@ use super::rows::{self, Code, DiffStyle, Row, Rows};
 use super::tree::{self, Entry};
 use super::viewed::{self, Marks, Viewed};
 use crate::agent::Progress;
+use crate::ask::Target;
 use crate::generation::Update;
 
 /// Cells per sideways scroll step.
 const PAN: isize = 8;
+/// Rows kept between the cursor and the edge it moves toward, as vim's scrolloff.
+const MARGIN: usize = 3;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Focus {
@@ -46,10 +50,28 @@ pub enum Status {
     Failed(String),
 }
 
+/// A question being written, and the line it is about.
+pub struct Composer {
+    pub target: Target,
+    pub text: String,
+}
+
+/// The last question asked, and its answer once it comes.
+pub struct Asked {
+    /// Tells this question's answer from a late one to an earlier question.
+    pub id: u64,
+    pub target: Target,
+    pub question: String,
+    /// The reply, or why there is none.
+    pub answer: Option<Result<String, String>>,
+    pub started: Instant,
+}
+
 /// The rows and positions of the view that isn't showing, kept for switching back.
 pub struct Stash {
     rows: Rows,
     scroll: usize,
+    cursor: usize,
     selected: usize,
     list_scroll: usize,
 }
@@ -88,6 +110,10 @@ pub struct App {
     pub totals: [LineCount; 4],
     /// The first diff row on screen.
     pub scroll: usize,
+    /// The diff row under the cursor, and whether the cursor is on the old side of a
+    /// split diff.
+    pub cursor: usize,
+    pub cursor_old: bool,
     /// How many cells the code is scrolled sideways.
     pub scroll_x: usize,
     /// The item highlighted in the sidebar: a file in the tree, a stop in the walkthrough.
@@ -116,6 +142,15 @@ pub struct App {
     /// Why the last refresh failed, kept apart from the agent's status so neither hides
     /// the other and a refresh that works again clears it.
     pub refresh_error: Option<String>,
+    /// The agent and model that answer questions, such as `claude sonnet`.
+    pub agent: String,
+    pub composer: Option<Composer>,
+    pub asked: Option<Asked>,
+    /// Whether the user asked a question that no agent has taken yet.
+    pub ask: bool,
+    pub show_answer: bool,
+    pub answer_scroll: usize,
+    questions: u64,
     mode: Mode,
 }
 
@@ -183,6 +218,8 @@ impl App {
             label,
             style,
             scroll: 0,
+            cursor: 0,
+            cursor_old: false,
             scroll_x: 0,
             selected: 0,
             focus: Focus::Diff,
@@ -199,6 +236,13 @@ impl App {
             changed: false,
             refresh: false,
             refresh_error: None,
+            agent: String::new(),
+            composer: None,
+            asked: None,
+            ask: false,
+            show_answer: false,
+            answer_scroll: 0,
+            questions: 0,
             mode,
         };
         if let Some(walkthrough) = walkthrough {
@@ -226,6 +270,10 @@ impl App {
         let mut next = App::new(state, label, self.style, keymap, self.mode, None, viewed);
         next.focus = self.focus;
         next.can_regenerate = self.can_regenerate;
+        // The last question stays, since its answer may still be on its way.
+        next.agent = std::mem::take(&mut self.agent);
+        next.asked = self.asked.take();
+        next.questions = self.questions;
         next.diff_area = self.diff_area;
         if let Some(index) =
             selected.and_then(|path| next.state.files.iter().position(|file| file.path == path))
@@ -257,6 +305,7 @@ impl App {
             self.stash = Some(Stash {
                 rows: tree,
                 scroll: self.scroll,
+                cursor: self.cursor,
                 selected: self.selected,
                 list_scroll: self.tree_scroll,
             });
@@ -279,6 +328,7 @@ impl App {
         self.view = View::Walkthrough;
         self.outline_width = 0;
         (self.scroll, self.scroll_x, self.selected, self.tree_scroll) = (0, 0, 0, 0);
+        self.cursor = 0;
         self.reveal_selection = true;
     }
 
@@ -286,6 +336,95 @@ impl App {
     /// changes to write about, and it isn't already at work.
     pub fn may_regenerate(&self) -> bool {
         self.can_regenerate && !self.state.files.is_empty() && !self.generating()
+    }
+
+    fn open_composer(&mut self, target: Target) {
+        self.composer = Some(Composer {
+            target,
+            text: String::new(),
+        });
+    }
+
+    /// Takes a key while a question is being written.
+    fn compose(&mut self, key: KeyEvent) {
+        let Some(composer) = &mut self.composer else {
+            return;
+        };
+        match key.code {
+            KeyCode::Esc => self.composer = None,
+            KeyCode::Enter if !composer.text.trim().is_empty() => {
+                let Composer { target, text } = self.composer.take().expect("composing");
+                self.questions += 1;
+                self.asked = Some(Asked {
+                    id: self.questions,
+                    target,
+                    question: text.trim().to_owned(),
+                    answer: None,
+                    started: Instant::now(),
+                });
+                self.ask = true;
+                self.show_answer = true;
+                self.answer_scroll = 0;
+            }
+            KeyCode::Backspace => {
+                composer.text.pop();
+            }
+            KeyCode::Char(character)
+                if !key.modifiers.intersects(
+                    KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SUPER,
+                ) =>
+            {
+                composer.text.push(character);
+            }
+            _ => {}
+        }
+    }
+
+    /// Takes the answer to the last question.
+    /// Takes the answer to question `id`, unless a newer question replaced it.
+    pub fn answer(&mut self, id: u64, answer: Result<String, String>) {
+        if let Some(asked) = self.asked.as_mut().filter(|asked| asked.id == id) {
+            asked.answer = Some(answer);
+        }
+    }
+
+    /// The code line in `row`, preferring the old side of a split pair when `old` is
+    /// set, with the file and section named by the nearest header above it.
+    pub fn target_at(&self, row: usize, old: bool) -> Option<Target> {
+        // A split row's side is the column the line sits in, so an unchanged line on the
+        // left keeps its old number. A unified line is on the old side when deleted.
+        let (line, old_side) = match self.rows.rows.get(row)? {
+            Row::Line(code) => (&code.line, code.line.kind == LineKind::Deleted),
+            Row::Pair(Some(left), _) if old => (&left.line, true),
+            Row::Pair(_, Some(right)) => (&right.line, false),
+            Row::Pair(Some(left), None) => (&left.line, true),
+            _ => return None,
+        };
+        let number = if old_side { line.old? } else { line.new? };
+        let target = |file: usize, section: usize| Target {
+            path: self.state.files[file].path.clone(),
+            section,
+            line: number,
+            old_side,
+        };
+        let mut kind = None;
+        for above in self.rows.rows[..row].iter().rev() {
+            match above {
+                Row::Card { file, section, .. } => return Some(target(*file, *section)),
+                Row::Section(section_kind) => {
+                    kind.get_or_insert(*section_kind);
+                }
+                Row::File(file) => {
+                    let sections = &self.state.files[*file].sections;
+                    let section = kind
+                        .and_then(|kind| sections.iter().position(|section| section.kind == kind))
+                        .unwrap_or(0);
+                    return Some(target(*file, section));
+                }
+                _ => {}
+            }
+        }
+        None
     }
 
     pub fn generating(&self) -> bool {
@@ -318,10 +457,93 @@ impl App {
         self.rows.rows.len().saturating_sub(self.page())
     }
 
-    fn scroll_to(&mut self, row: usize) {
-        self.scroll = row.min(self.max_scroll());
-        self.selected = self.file_at(self.scroll).unwrap_or(0);
+    fn last_row(&self) -> usize {
+        self.rows.rows.len().saturating_sub(1)
+    }
+
+    fn margin(&self) -> usize {
+        MARGIN.min(self.page().saturating_sub(1) / 2)
+    }
+
+    /// Selects the item under the cursor, which the sidebar shows.
+    fn follow_cursor(&mut self) {
+        let item = self.file_at(self.cursor).unwrap_or(0);
+        if item != self.selected {
+            self.reveal_selection = true;
+        }
+        self.selected = item;
         self.mark_visited();
+    }
+
+    /// Scrolls just enough to show the cursor, as after a resize or a rebuild.
+    pub fn reveal_cursor(&mut self) {
+        self.cursor = self.cursor.min(self.last_row());
+        if self.cursor < self.scroll {
+            self.scroll = self.cursor;
+        }
+        if self.cursor >= self.scroll + self.page() {
+            self.scroll = self.cursor + 1 - self.page();
+        }
+        self.scroll = self.scroll.min(self.max_scroll());
+    }
+
+    /// Puts the cursor on `row` without keeping a margin, as a click does.
+    fn move_cursor(&mut self, row: usize) {
+        self.cursor = row.min(self.last_row());
+        self.reveal_cursor();
+        self.follow_cursor();
+    }
+
+    /// Moves the cursor by `delta` rows, keeping a margin toward the edge it moves to.
+    fn step_cursor(&mut self, delta: isize) {
+        self.cursor = self
+            .cursor
+            .saturating_add_signed(delta)
+            .min(self.last_row());
+        let (page, margin) = (self.page(), self.margin());
+        if delta < 0 && self.cursor < self.scroll + margin {
+            self.scroll = self.cursor.saturating_sub(margin);
+        }
+        if delta > 0 && self.cursor + margin >= self.scroll + page {
+            self.scroll = (self.cursor + margin + 1).saturating_sub(page);
+        }
+        self.scroll = self.scroll.min(self.max_scroll());
+        self.move_cursor(self.cursor);
+    }
+
+    /// Moves the view and the cursor together, as half and whole pages do.
+    fn page_by(&mut self, delta: isize) {
+        self.scroll = self
+            .scroll
+            .saturating_add_signed(delta)
+            .min(self.max_scroll());
+        self.move_cursor(self.cursor.saturating_add_signed(delta));
+    }
+
+    /// Scrolls the view alone, as the wheel does, and pulls the cursor back on screen
+    /// inside the margin.
+    fn scroll_view(&mut self, delta: isize) {
+        self.scroll = self
+            .scroll
+            .saturating_add_signed(delta)
+            .min(self.max_scroll());
+        let margin = self.margin();
+        let low = match self.scroll {
+            0 => 0,
+            scroll => scroll + margin,
+        };
+        let high = match self.scroll >= self.max_scroll() {
+            true => self.last_row(),
+            false => (self.scroll + self.page()).saturating_sub(margin + 1),
+        };
+        self.move_cursor(self.cursor.clamp(low, high.max(low)));
+    }
+
+    /// Puts `row` at the top of the screen with the cursor on it, as moving to a file,
+    /// stop, chapter, or hunk does.
+    fn jump_to(&mut self, row: usize) {
+        self.scroll = row.min(self.max_scroll());
+        self.move_cursor(row);
     }
 
     /// Records that the selected walkthrough item has been shown.
@@ -337,10 +559,6 @@ impl App {
         self.rows.item_starts.len()
     }
 
-    fn scroll_by(&mut self, delta: isize) {
-        self.scroll_to(self.scroll.saturating_add_signed(delta));
-    }
-
     /// The file whose rows contain `row`.
     fn file_at(&self, row: usize) -> Option<usize> {
         self.rows
@@ -353,22 +571,18 @@ impl App {
         let Some(&start) = self.rows.item_starts.get(index) else {
             return;
         };
-        self.scroll_to(start);
-        // The last items may not reach the top of the screen, so keep the choice.
-        self.selected = index;
+        self.jump_to(start);
         self.reveal_selection = true;
-        self.mark_visited();
     }
 
     fn step_file(&mut self, forward: bool) {
         if self.items() == 0 {
             return;
         }
-        // The selection, not the top row, because the last items may not reach the top.
         let current = self.selected;
         let target = match forward {
             true => (current + 1).min(self.items() - 1),
-            false if self.rows.item_starts[current] < self.scroll => current,
+            false if self.rows.item_starts[current] < self.cursor => current,
             false => current.saturating_sub(1),
         };
         self.select_file(target);
@@ -399,11 +613,11 @@ impl App {
     fn step_hunk(&mut self, forward: bool) {
         let starts = &self.rows.hunk_starts;
         let target = match forward {
-            true => starts.iter().find(|&&start| start > self.scroll),
-            false => starts.iter().rev().find(|&&start| start < self.scroll),
+            true => starts.iter().find(|&&start| start > self.cursor),
+            false => starts.iter().rev().find(|&&start| start < self.cursor),
         };
         if let Some(&target) = target {
-            self.scroll_to(target);
+            self.jump_to(target);
         }
     }
 
@@ -425,12 +639,12 @@ impl App {
         }
     }
 
-    /// Whether the view is scrolled past the start of the selected item.
+    /// Whether the cursor is past the start of the selected item.
     fn item_scrolled(&self) -> bool {
         self.rows
             .item_starts
             .get(self.selected)
-            .is_some_and(|&start| start < self.scroll)
+            .is_some_and(|&start| start < self.cursor)
     }
 
     fn build_walkthrough_rows(&self, width: u16) -> Option<Rows> {
@@ -454,6 +668,7 @@ impl App {
             return;
         };
         self.scroll = rebase(&self.rows, &rows, self.scroll, self.selected);
+        self.cursor = rebase(&self.rows, &rows, self.cursor, self.selected);
         self.rows = rows;
     }
 
@@ -462,14 +677,22 @@ impl App {
         self.rebuild();
     }
 
-    /// Marks or unmarks the selected file, or every card of the selected walkthrough
-    /// stop: all of them are unmarked when all are viewed, and marked otherwise.
+    /// Marks or unmarks what the cursor is on: a file in the tree, a card in the
+    /// walkthrough, or every card of a stop from its title or prose. A stop's cards are
+    /// all unmarked when all are viewed, and marked otherwise.
     fn toggle_viewed(&mut self) {
         match self.view {
             View::Tree => {
-                if self.selected < self.state.files.len() {
-                    self.toggle_file_viewed(self.selected);
-                }
+                let Some(file) = self.file_at(self.cursor) else {
+                    return;
+                };
+                // The cursor rests on the header, which stays when the file collapses.
+                self.cursor = self.rows.item_starts[file];
+                self.toggle_file_viewed(file);
+            }
+            View::Walkthrough if let Some(header) = self.card_at(self.cursor) => {
+                self.cursor = header;
+                self.click_header(header);
             }
             View::Walkthrough => {
                 let Some(&start) = self.rows.item_starts.get(self.selected) else {
@@ -506,6 +729,18 @@ impl App {
                 self.refresh_marks();
             }
         }
+    }
+
+    /// The header row of the walkthrough card that `row` is in, if any.
+    fn card_at(&self, row: usize) -> Option<usize> {
+        let start = self.rows.item_starts.get(self.file_at(row)?).copied()?;
+        (start..=row)
+            .rev()
+            .find_map(|above| match self.rows.rows.get(above)? {
+                Row::Card { .. } => Some(Some(above)),
+                Row::StopTitle(_) | Row::SupportTitle => Some(None),
+                _ => None,
+            })?
     }
 
     fn toggle_file_viewed(&mut self, file: usize) {
@@ -552,12 +787,13 @@ impl App {
         // The hidden view keeps its place within its selected item, as the shown one does.
         if let (Some(stash), Some(rows)) = (&mut self.stash, stashed) {
             stash.scroll = rebase(&stash.rows, &rows, stash.scroll, stash.selected);
+            stash.cursor = rebase(&stash.rows, &rows, stash.cursor, stash.selected);
             stash.rows = rows;
         }
         self.scroll = rebase(&self.rows, &active, self.scroll, self.selected);
+        self.cursor = rebase(&self.rows, &active, self.cursor, self.selected);
         self.rows = active;
-        let max = self.max_scroll();
-        self.scroll = self.scroll.min(max);
+        self.reveal_cursor();
     }
 
     /// Switches between the walkthrough and the file tree, each keeping its place.
@@ -565,6 +801,7 @@ impl App {
         let Some(stash) = &mut self.stash else { return };
         std::mem::swap(&mut self.rows, &mut stash.rows);
         std::mem::swap(&mut self.scroll, &mut stash.scroll);
+        std::mem::swap(&mut self.cursor, &mut stash.cursor);
         std::mem::swap(&mut self.selected, &mut stash.selected);
         std::mem::swap(&mut self.tree_scroll, &mut stash.list_scroll);
         self.view = if self.view == View::Walkthrough {
@@ -582,11 +819,23 @@ impl App {
             self.quit = true;
             return;
         }
+        if self.composer.is_some() {
+            self.compose(key);
+            return;
+        }
+        if self.show_answer {
+            match self.keymap.action(key) {
+                Some(Action::MoveDown) => self.answer_scroll += 1,
+                Some(Action::MoveUp) => self.answer_scroll = self.answer_scroll.saturating_sub(1),
+                _ => self.show_answer = false,
+            }
+            return;
+        }
         if self.show_help {
             // The scrolling keys move through a help too tall for the screen; others close it.
             match self.keymap.action(key) {
-                Some(Action::ScrollDown) => self.help_scroll += 1,
-                Some(Action::ScrollUp) => self.help_scroll = self.help_scroll.saturating_sub(1),
+                Some(Action::MoveDown) => self.help_scroll += 1,
+                Some(Action::MoveUp) => self.help_scroll = self.help_scroll.saturating_sub(1),
                 _ => self.show_help = false,
             }
             return;
@@ -619,17 +868,34 @@ impl App {
             Action::ToggleViewed => self.toggle_viewed(),
             Action::Regenerate => self.regenerate = self.may_regenerate(),
             Action::Refresh => self.refresh = true,
+            Action::Ask => {
+                if let Some(target) = self.target_at(self.cursor, self.cursor_old) {
+                    self.open_composer(target);
+                }
+            }
+            Action::SwitchSide => {
+                if self.style == DiffStyle::Split {
+                    self.cursor_old = !self.cursor_old;
+                }
+            }
+            Action::ShowAnswer => {
+                self.show_answer = self.asked.is_some();
+                self.answer_scroll = 0;
+            }
             _ if self.focus == Focus::Files => self.handle_files_action(action),
-            Action::ScrollDown => self.scroll_by(1),
-            Action::ScrollUp => self.scroll_by(-1),
+            Action::MoveDown => self.step_cursor(1),
+            Action::MoveUp => self.step_cursor(-1),
             Action::ScrollLeft => self.pan(-PAN),
             Action::ScrollRight => self.pan(PAN),
-            Action::HalfPageDown => self.scroll_by(half_page),
-            Action::HalfPageUp => self.scroll_by(-half_page),
-            Action::PageDown => self.scroll_by(self.page() as isize),
-            Action::PageUp => self.scroll_by(-(self.page() as isize)),
-            Action::Top => self.scroll_to(0),
-            Action::Bottom => self.scroll_to(usize::MAX),
+            Action::HalfPageDown => self.page_by(half_page),
+            Action::HalfPageUp => self.page_by(-half_page),
+            Action::PageDown => self.page_by(self.page() as isize),
+            Action::PageUp => self.page_by(-(self.page() as isize)),
+            Action::Top => self.jump_to(0),
+            Action::Bottom => {
+                self.scroll = self.max_scroll();
+                self.move_cursor(self.last_row());
+            }
             Action::NextFile => self.step_file(true),
             Action::PreviousFile => self.step_file(false),
             Action::NextHunk => self.step_hunk(true),
@@ -644,8 +910,8 @@ impl App {
     fn handle_files_action(&mut self, action: Action) {
         let last = self.items().saturating_sub(1);
         match action {
-            Action::ScrollDown => self.select_file((self.selected + 1).min(last)),
-            Action::ScrollUp => self.select_file(self.selected.saturating_sub(1)),
+            Action::MoveDown => self.select_file((self.selected + 1).min(last)),
+            Action::MoveUp => self.select_file(self.selected.saturating_sub(1)),
             Action::Top => self.select_file(0),
             Action::Bottom => self.select_file(last),
             Action::Select => self.focus = Focus::Diff,
@@ -656,6 +922,24 @@ impl App {
     }
 
     pub fn handle_mouse(&mut self, mouse: MouseEvent) {
+        // An open popup or question takes the mouse, so nothing reaches the diff beneath.
+        // The wheel scrolls a popup, as its keys do.
+        let popup = match (self.show_answer, self.show_help) {
+            (true, _) => Some(&mut self.answer_scroll),
+            (false, true) => Some(&mut self.help_scroll),
+            _ => None,
+        };
+        if let Some(scroll) = popup {
+            match mouse.kind {
+                MouseEventKind::ScrollDown => *scroll += 1,
+                MouseEventKind::ScrollUp => *scroll = scroll.saturating_sub(1),
+                _ => {}
+            }
+            return;
+        }
+        if self.composer.is_some() {
+            return;
+        }
         let position = Position::new(mouse.column, mouse.row);
         let in_files = self.files_area.contains(position);
         match mouse.kind {
@@ -674,8 +958,8 @@ impl App {
             MouseEventKind::ScrollUp if mouse.modifiers.contains(KeyModifiers::SHIFT) => {
                 self.pan(-PAN)
             }
-            MouseEventKind::ScrollDown => self.scroll_by(3),
-            MouseEventKind::ScrollUp => self.scroll_by(-3),
+            MouseEventKind::ScrollDown => self.scroll_view(3),
+            MouseEventKind::ScrollUp => self.scroll_view(-3),
             MouseEventKind::Down(MouseButton::Left) if in_files => {
                 let entry = self.tree_scroll + usize::from(mouse.row - self.files_area.y);
                 let item = match self.view {
@@ -692,7 +976,18 @@ impl App {
             }
             MouseEventKind::Down(MouseButton::Left) if self.diff_area.contains(position) => {
                 self.focus = Focus::Diff;
-                self.click_header(self.scroll + usize::from(mouse.row - self.diff_area.y));
+                let row = self.scroll + usize::from(mouse.row - self.diff_area.y);
+                if row > self.last_row() {
+                    return;
+                }
+                self.cursor_old = self.style == DiffStyle::Split
+                    && mouse.column < self.diff_area.x + self.diff_area.width / 2;
+                self.move_cursor(row);
+                self.click_header(row);
+                // A click on code asks about that line, on the side clicked.
+                if let Some(target) = self.target_at(row, self.cursor_old) {
+                    self.open_composer(target);
+                }
             }
             _ => {}
         }

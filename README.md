@@ -37,12 +37,22 @@ Key bindings go in the `[keys]` table of the same file. The format follows [herd
 
 ```toml
 [keys]
+move_down = ["j", "down"]  # the defaults for the cursor
+move_up = ["k", "up"]
 next_file = ["n", "f"]
 toggle_diff_style = "ctrl+s"
 help = ""
 ```
 
-A key is a character or a key name such as `enter`, `tab`, `down`, `pagedown`, or `f5`, with optional `ctrl`, `alt`, `shift`, or `cmd` modifiers joined by `+`. A capital letter means Shift. Ctrl-C always quits. Press `?` in corex to see every action and its keys.
+A key is a character or a key name such as `enter`, `tab`, `down`, `pagedown`, or `f5`, with optional `ctrl`, `alt`, `shift`, or `cmd` modifiers joined by `+`. A capital letter means Shift. Press `?` in corex to see every action and its keys, all of which can be rebound. A few keys stay fixed: Ctrl-C always quits, the question box takes Enter to ask, Esc to cancel, and Backspace to erase, and any key other than `move_down` and `move_up` closes a popup.
+
+## Moving around
+
+`j` and `k` move a cursor one row, and the view follows it with three rows to spare. Page keys move the cursor and the view together, the mouse wheel scrolls the view and keeps the cursor on screen, and a click moves the cursor. `n`, `p`, `]`, `[`, `}`, and `{` put the cursor on the next or previous file, stop, hunk, or chapter at the top of the screen. The sidebar follows the cursor. In a split diff the cursor is on the new side, and `o` moves it to the old side and back.
+
+## Asking the agent
+
+Press `a` to ask the agent about the line under the cursor, or click a line of code to ask about it. Type the question and press Enter. The agent answers from the file's patch and the list of changed files, as Codiff's Ask does, and the answer opens in a popup that Esc closes and `A` opens again. corex keeps no comments for local reviews, so only the last question and its answer stay.
 
 ## Refreshing
 
@@ -50,4 +60,4 @@ When you review local changes, alone or on a branch, corex checks the working tr
 
 ## Viewed files
 
-Press `v` to mark the selected file, or every card of the selected walkthrough stop, as viewed, and click a file or card header to toggle just that one. Viewed files and cards collapse. Marks are saved per repository in `$XDG_STATE_HOME/corex/viewed.json`, or `~/.local/state/corex/viewed.json`, and a mark lapses once the file's diff changes.
+Press `v` to mark what the cursor is on as viewed: a file in the tree, a card in a walkthrough, or every card of a stop from its title or prose. Clicking a file or card header toggles that one too. Viewed files and cards collapse. Marks are saved per repository in `$XDG_STATE_HOME/corex/viewed.json`, or `~/.local/state/corex/viewed.json`, and a mark lapses once the file's diff changes.
