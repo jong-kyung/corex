@@ -160,3 +160,24 @@ fn generated_attribute_overrides_path_rules() {
         schema.ts:unstaged:h1 Synthetic +1 -1 (Generated file collapsed into one review unit.)
     ");
 }
+
+#[test]
+fn paths_with_spaces_and_binary_mentions_keep_their_own_patches() {
+    let repo = Repo::new();
+    repo.write("b", "b1\n");
+    repo.write("x b", "x1\n");
+    repo.write("notes.txt", "keep\n");
+    repo.commit_all("base");
+    repo.write("b", "b2\n");
+    repo.write("x b", "x2\n");
+    repo.write("notes.txt", "keep\nBinary files a/foo and b/foo differ\n");
+
+    let state = read_state(repo.path(), None, Options::default()).unwrap();
+    let patch = |path: &str| {
+        let file = state.files.iter().find(|file| file.path == path).unwrap();
+        file.sections[0].patch.clone()
+    };
+    assert!(patch("b").contains("+b2") && !patch("b").contains("+x2"));
+    assert!(patch("x b").contains("+x2"));
+    assert!(patch("notes.txt").contains("+Binary files a/foo and b/foo differ"));
+}

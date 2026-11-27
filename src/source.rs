@@ -44,7 +44,7 @@ static PULL_REQUEST_NUMBER: LazyLock<Regex> =
 pub fn parse_target(args: &[String], cwd: &Path) -> Result<Target> {
     let mut requested_path: Option<&str> = None;
     let mut source_candidate: Option<&str> = None;
-    let mut range_candidate: Option<(String, String, bool)> = None;
+    let mut range_candidate: Option<(&str, (String, String, bool))> = None;
 
     for (index, arg) in args.iter().enumerate() {
         if is_review_request(arg, args.get(index + 1)) {
@@ -54,7 +54,7 @@ pub fn parse_target(args: &[String], cwd: &Path) -> Result<Target> {
             && source_candidate.is_none()
             && let Some(range) = parse_range(arg)
         {
-            range_candidate = Some(range);
+            range_candidate = Some((arg, range));
             continue;
         }
         if source_candidate.is_none() && !is_explicit_path(arg) {
@@ -65,14 +65,27 @@ pub fn parse_target(args: &[String], cwd: &Path) -> Result<Target> {
     }
 
     let repo_for = |path: Option<&str>| cwd.join(path.unwrap_or("."));
-    let repo = repo_for(requested_path);
-    let range = range_candidate
-        .filter(|(base, head, _)| is_commit_ref(&repo, base) && is_commit_ref(&repo, head))
-        .map(|(base, head, symmetric)| Source::Range {
-            base,
-            head,
-            symmetric,
-        });
+    let mut repo = repo_for(requested_path);
+    let range = match range_candidate {
+        None => None,
+        Some((_, (base, head, symmetric)))
+            if is_commit_ref(&repo, &base) && is_commit_ref(&repo, &head) =>
+        {
+            Some(Source::Range {
+                base,
+                head,
+                symmetric,
+            })
+        }
+        // A directory can look like a range, such as `v1..v2`.
+        Some((arg, _)) if requested_path.is_none() && cwd.join(arg).exists() => {
+            requested_path = Some(arg);
+            repo = repo_for(requested_path);
+            None
+        }
+        // Codiff drops an unresolved range and reviews local changes, which hides the typo.
+        Some((arg, _)) => bail!("could not resolve range {arg}: both ends must be commits"),
+    };
 
     let source = match (range, source_candidate) {
         (Some(range), _) => Some(range),

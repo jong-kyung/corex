@@ -181,8 +181,9 @@ pub fn file_sort(left: &str, right: &str) -> Ordering {
 const EAGER_TEXT_FILE_LIMIT: u64 = 1024 * 1024;
 const MANUAL_TEXT_FILE_LIMIT: u64 = 2 * 1024 * 1024;
 
+// Anchored so a text line that mentions binary files doesn't hide a real text patch.
 static BINARY_PATCH: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"Binary files .* differ").unwrap());
+    LazyLock::new(|| Regex::new(r"(?m)^Binary files .* differ$").unwrap());
 
 fn is_binary_patch(patch: &str) -> bool {
     BINARY_PATCH.is_match(patch)
@@ -282,17 +283,41 @@ fn split_patch_by_path(raw: &str) -> HashMap<String, String> {
     let mut patches = HashMap::new();
     for (index, &start) in starts.iter().enumerate() {
         let patch = &raw[start..starts.get(index + 1).copied().unwrap_or(raw.len())];
-        let header = patch.lines().next().unwrap_or_default();
-        if let Some(path) = new_path_from_header(header) {
+        if let Some(path) = new_path_from_patch(patch) {
             patches.insert(path, patch.to_owned());
         }
     }
     patches
 }
 
-/// Reads `b/<path>` from a `diff --git a/<old> b/<new>` header line.
-fn new_path_from_header(header: &str) -> Option<String> {
-    let mut rest = header.strip_prefix("diff --git ")?;
+/// Reads the new path of one file's patch. Git leaves paths with spaces unquoted, so
+/// `diff --git a/x b b/x b` can't be split on spaces alone.
+fn new_path_from_patch(patch: &str) -> Option<String> {
+    let mut lines = patch.lines();
+    let header = lines.next()?.strip_prefix("diff --git ")?;
+    for line in lines.take_while(|line| !line.starts_with("@@")) {
+        let renamed = line
+            .strip_prefix("rename to ")
+            .or_else(|| line.strip_prefix("copy to "));
+        if let Some(path) = renamed {
+            return Some(match path.starts_with('"') {
+                true => unquote_c_style(path)?.0,
+                false => path.to_owned(),
+            });
+        }
+    }
+    if header.contains('"') {
+        return new_path_from_quoted_header(header);
+    }
+    // Without a rename both sides name the same path: `a/<path> b/<path>`.
+    let half = (header.len().checked_sub(1)?) / 2;
+    let (old, new) = (header.get(..half)?, header.get(half + 1..)?);
+    let path = new.strip_prefix("b/")?;
+    (header.as_bytes()[half] == b' ' && old.strip_prefix("a/")? == path).then(|| path.to_owned())
+}
+
+/// Reads `b/<path>` from a header where Git quoted at least one path.
+fn new_path_from_quoted_header(mut rest: &str) -> Option<String> {
     let mut paths = Vec::new();
     while paths.len() < 2 && !rest.is_empty() {
         rest = rest.trim_start_matches(' ');
@@ -363,20 +388,39 @@ mod tests {
     use super::*;
 
     #[test]
-    fn reads_new_path_from_plain_and_quoted_headers() {
+    fn reads_new_paths_with_spaces_quotes_and_renames() {
+        let path = |patch: &str| new_path_from_patch(patch);
         assert_eq!(
-            new_path_from_header("diff --git a/src/a.rs b/src/b.rs").as_deref(),
-            Some("src/b.rs")
+            path("diff --git a/src/a.rs b/src/a.rs\n").as_deref(),
+            Some("src/a.rs")
         );
         assert_eq!(
-            new_path_from_header(r#"diff --git "a/caf\303\251.txt" "b/caf\303\251.txt""#)
+            path("diff --git a/x b b/x b\n--- a/x b\t\n").as_deref(),
+            Some("x b")
+        );
+        assert_eq!(
+            path("diff --git a/a b b/c d\nsimilarity index 90%\nrename from a b\nrename to c d\n@@ -1 +1 @@\n")
                 .as_deref(),
+            Some("c d")
+        );
+        assert_eq!(
+            path(r#"diff --git "a/caf\303\251.txt" "b/caf\303\251.txt""#).as_deref(),
             Some("café.txt")
         );
         assert_eq!(
-            new_path_from_header(r#"diff --git a/x "b/tab\there""#).as_deref(),
+            path(r#"diff --git a/x "b/tab\there""#).as_deref(),
             Some("tab\there")
         );
+    }
+
+    #[test]
+    fn detects_only_git_binary_diagnostics() {
+        assert!(is_binary_patch(
+            "diff --git a/x b/x\nBinary files a/x and b/x differ\n"
+        ));
+        assert!(!is_binary_patch(
+            "@@ -1 +1 @@\n+Binary files a/foo and b/foo differ\n"
+        ));
     }
 
     #[test]

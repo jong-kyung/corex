@@ -73,6 +73,21 @@ fn resolves_targets_like_codiff() {
 }
 
 #[test]
+fn unresolved_ranges_fail_unless_they_name_a_directory() {
+    let repo = Repo::new();
+    repo.write("a.txt", "one\n");
+    repo.commit_all("one");
+    assert!(parse(&repo, &["nope..HEAD"]).is_err());
+
+    std::fs::create_dir(repo.path().join("v1..v2")).unwrap();
+    let target = parse(&repo, &["v1..v2"]).unwrap();
+    assert_eq!(
+        (target.repo, target.source),
+        (repo.path().join("v1..v2"), None)
+    );
+}
+
+#[test]
 fn rejects_review_requests_for_now() {
     let repo = Repo::new();
     for args in [
