@@ -176,14 +176,14 @@ impl Session {
             return;
         }
         // An agent still writing about the old diff stops.
-        let stopped = app.generating();
+        let stopped = self.generation.is_some();
         self.generation = None;
         let previous = app.walkthrough.take();
         app.reload(state);
         self.narrate(app, previous);
         // The terminal heard the agent start, so it hears that it stopped, unless another
         // took its place.
-        if stopped && !app.generating() {
+        if stopped && self.generation.is_none() {
             report("idle", "Walkthrough stopped");
         }
     }
@@ -192,6 +192,9 @@ impl Session {
 fn event_loop(terminal: &mut DefaultTerminal, mut app: App, mut session: Session) -> Result<()> {
     while !app.quit {
         while let Some(update) = session.generation.as_ref().and_then(Generation::poll) {
+            if matches!(update, Update::Done(_)) {
+                session.generation = None;
+            }
             match &update {
                 Update::Done(Ok(walkthrough)) => {
                     report("done", &format!("Walkthrough ready: {}", walkthrough.title));
@@ -221,7 +224,8 @@ fn event_loop(terminal: &mut DefaultTerminal, mut app: App, mut session: Session
         execute!(stdout(), EndSynchronizedUpdate)?;
         drawn?;
         // Wake up for an agent's progress, the time passing, or the watcher's news.
-        let waiting = app.generating() || (session.watcher.is_some() && !app.changed);
+        // An agent at work counts even when a refresh error has replaced its status.
+        let waiting = session.generation.is_some() || (session.watcher.is_some() && !app.changed);
         if waiting && !event::poll(Duration::from_millis(250))? {
             continue;
         }
@@ -232,7 +236,7 @@ fn event_loop(terminal: &mut DefaultTerminal, mut app: App, mut session: Session
         }
     }
     // Quitting stops the agent, which the terminal hears about as an interruption.
-    if app.generating() {
+    if session.generation.is_some() {
         report("idle", "Walkthrough stopped");
     }
     Ok(())

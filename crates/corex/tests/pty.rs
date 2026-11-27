@@ -648,3 +648,34 @@ fn a_refresh_that_stops_the_agent_tells_the_terminal() {
         "the working report is replaced"
     );
 }
+
+#[test]
+fn a_failed_refresh_still_shows_the_agents_walkthrough() {
+    let repo = Repo::new();
+    repo.write("a.txt", "one\n");
+    repo.commit_all("base");
+    repo.git(&["branch", "base"]);
+    repo.write("a.txt", "two\n");
+    repo.commit_all("two");
+    // The stand-in answers once the test lets it.
+    let claude = fake_claude(
+        r#"while [ ! -e "$(dirname "$0")/go" ]; do sleep 0.05; done
+echo '{"type":"result","is_error":false,"result":"","structured_output":{"version":4,"kind":"narrative","title":"T","focus":"F.","chapters":[{"id":"c","title":"Core","icon":"path","blurb":"B.","stops":[{"id":"s1","title":"Bump a","importance":"normal","prose":"P.","hunkIds":["h1"]}]}]}}'"#,
+    );
+    let program = claude.path().join("claude");
+    let env = [("COREX_CLAUDE_PATH", program.to_str().unwrap())];
+    let mut session =
+        Session::start_with(&repo, &["-w", "base"], None, &TempDir::new().unwrap(), &env);
+    session.wait_for("Writing a walkthrough with claude sonnet: starting");
+
+    // Refreshing against a branch that is gone fails while the agent works.
+    repo.write("b.txt", "b\n");
+    session.wait_for("Local changes detected");
+    repo.git(&["branch", "-D", "base"]);
+    session.send(b"r");
+    session.wait_for("Could not refresh");
+    std::fs::write(claude.path().join("go"), "").unwrap();
+    session.wait_for("Bump a");
+    session.send(b"q");
+    assert!(session.wait_exit().success());
+}
