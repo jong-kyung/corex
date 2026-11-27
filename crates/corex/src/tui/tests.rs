@@ -1006,3 +1006,21 @@ fn viewed_in_a_walkthrough_follows_the_cursor() {
     press(&mut app, KeyCode::Char('v'));
     assert!(app.marks.files[1]);
 }
+
+#[test]
+fn a_context_line_on_the_old_side_keeps_its_old_number() {
+    let mut app = app(DiffStyle::Split);
+    let screen = render(&mut app, 120, 40);
+    // `let a = 1;` is line 40 before the change and 41 after it.
+    let row = screen
+        .lines()
+        .position(|line| line.contains("let a = 1;"))
+        .unwrap() as u16;
+    app.handle_mouse(MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: app.diff_area.x + 4,
+        row,
+        modifiers: KeyModifiers::NONE,
+    });
+    assert_eq!(app.composer.unwrap().target.label(), "src/main.rs:40 (old)");
+}

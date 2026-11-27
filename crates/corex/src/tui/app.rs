@@ -383,14 +383,15 @@ impl App {
     /// The code line in `row`, preferring the old side of a split pair when `old` is
     /// set, with the file and section named by the nearest header above it.
     pub fn target_at(&self, row: usize, old: bool) -> Option<Target> {
-        let line = match self.rows.rows.get(row)? {
-            Row::Line(code) => &code.line,
-            Row::Pair(Some(left), _) if old => &left.line,
-            Row::Pair(_, Some(right)) => &right.line,
-            Row::Pair(Some(left), None) => &left.line,
+        // A split row's side is the column the line sits in, so an unchanged line on the
+        // left keeps its old number. A unified line is on the old side when deleted.
+        let (line, old_side) = match self.rows.rows.get(row)? {
+            Row::Line(code) => (&code.line, code.line.kind == LineKind::Deleted),
+            Row::Pair(Some(left), _) if old => (&left.line, true),
+            Row::Pair(_, Some(right)) => (&right.line, false),
+            Row::Pair(Some(left), None) => (&left.line, true),
             _ => return None,
         };
-        let old_side = line.kind == LineKind::Deleted;
         let number = if old_side { line.old? } else { line.new? };
         let target = |file: usize, section: usize| Target {
             path: self.state.files[file].path.clone(),
