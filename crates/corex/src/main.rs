@@ -11,7 +11,6 @@ use anyhow::{Context, Result};
 use clap::Parser;
 use corex_core::repo::{Options, read_state, read_walkthrough_state};
 use corex_core::source::{Source, parse_target};
-use corex_core::walkthrough;
 
 use crate::cli::Cli;
 
@@ -77,13 +76,8 @@ fn run(cli: Cli) -> Result<()> {
     // again after each refresh.
     let narrative = match (&cli.walkthrough_file, generator) {
         (Some(path), _) => {
-            let text = std::fs::read_to_string(path).context("Could not read walkthrough file")?;
-            let input: serde_json::Value =
-                serde_json::from_str(&text).context("Could not read walkthrough file")?;
-            walkthrough::check_hunk_ids(&input, &state.files)
-                .and_then(|()| walkthrough::normalize(&input, &state.files))
-                .context("Walkthrough file could not be applied to this diff")?;
-            tui::Narrative::File(input)
+            tui::read_walkthrough_file(path, &state.files)?;
+            tui::Narrative::File(path.clone())
         }
         (None, Some(generator)) => tui::Narrative::Agent(generator),
         (None, None) => tui::Narrative::None,

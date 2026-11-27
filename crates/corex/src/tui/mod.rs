@@ -13,8 +13,10 @@ pub mod viewed;
 use std::io::{Write, stdout};
 use std::time::{Duration, Instant};
 
-use anyhow::Result;
-use corex_core::repo::{Options, ReviewState, read_state};
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result};
+use corex_core::repo::{ChangedFile, Options, ReviewState, read_state};
 use corex_core::source::Source;
 use corex_core::walkthrough::{self, Walkthrough};
 use ratatui::DefaultTerminal;
@@ -35,8 +37,8 @@ use crate::watcher::Watcher;
 /// Where the review's walkthrough comes from, which decides what a refresh does to it.
 pub enum Narrative {
     None,
-    /// A walkthrough file's document, applied again to each diff.
-    File(serde_json::Value),
+    /// A walkthrough file, read again for each diff so the author can update it.
+    File(PathBuf),
     /// An agent, which writes a walkthrough for each diff.
     Agent(Generator),
 }
@@ -119,18 +121,10 @@ impl Session {
         }
         match &self.narrative {
             Narrative::None => {}
-            Narrative::File(input) => {
-                let walkthrough = walkthrough::check_hunk_ids(input, &app.state.files)
-                    .and_then(|()| walkthrough::normalize(input, &app.state.files));
-                match walkthrough {
-                    Ok(walkthrough) => app.open_walkthrough(walkthrough),
-                    Err(error) => {
-                        let error =
-                            format!("The walkthrough file no longer fits the diff: {error:#}");
-                        app.status = Some(app::Status::Failed(error));
-                    }
-                }
-            }
+            Narrative::File(path) => match read_walkthrough_file(path, &app.state.files) {
+                Ok(walkthrough) => app.open_walkthrough(walkthrough),
+                Err(error) => app.status = Some(app::Status::Failed(format!("{error:#}"))),
+            },
             Narrative::Agent(generator) => match generator.cached(&app.state) {
                 Some(walkthrough) => app.open_walkthrough(walkthrough),
                 None => self.generation = Some(generate(app, generator, previous.as_ref())),
@@ -218,6 +212,16 @@ fn event_loop(terminal: &mut DefaultTerminal, mut app: App, mut session: Session
         report("idle", "Walkthrough stopped");
     }
     Ok(())
+}
+
+/// Reads the walkthrough file at `path` and applies it to `files`, with Codiff's errors.
+pub fn read_walkthrough_file(path: &Path, files: &[ChangedFile]) -> Result<Walkthrough> {
+    let text = std::fs::read_to_string(path).context("Could not read walkthrough file")?;
+    let input: serde_json::Value =
+        serde_json::from_str(&text).context("Could not read walkthrough file")?;
+    walkthrough::check_hunk_ids(&input, files)
+        .and_then(|()| walkthrough::normalize(&input, files))
+        .context("Walkthrough file could not be applied to this diff")
 }
 
 /// Starts an agent on the review, handing it `previous` to update.

@@ -46,7 +46,7 @@ A key is a character or a key name such as `enter`, `tab`, `down`, `pagedown`, o
 
 ## Refreshing
 
-When you review local changes, alone or on a branch, corex checks the working tree every few seconds and says when it has changed. Press `r` to read the changes again. A walkthrough follows the new diff: an agent updates the one it wrote, starting from it, and a walkthrough file is applied again, with a message when it no longer fits.
+When you review local changes, alone or on a branch, corex checks the working tree every few seconds and says when it has changed. Press `r` to read the changes again. A walkthrough follows the new diff: an agent updates the one it wrote, starting from it, and a walkthrough file is read again, so it can be updated for the new diff, with a message when it no longer fits.
 
 ## Viewed files
 

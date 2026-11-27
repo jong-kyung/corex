@@ -589,16 +589,17 @@ echo "{\"type\":\"result\",\"is_error\":false,\"result\":\"\",\"structured_outpu
 }
 
 #[test]
-fn a_walkthrough_file_that_no_longer_fits_says_so_after_a_refresh() {
+fn a_refresh_reads_the_walkthrough_file_again() {
     let repo = review();
     // Outside the repository so the file isn't itself a change.
     let outside = TempDir::new().unwrap();
     let walkthrough = outside.path().join("walkthrough.json");
-    std::fs::write(
-        &walkthrough,
-        r#"{"version":4,"kind":"narrative","title":"T","focus":"F.","chapters":[{"id":"c","title":"Core","icon":"path","blurb":"B.","stops":[{"id":"s1","title":"The bottom","importance":"normal","prose":"P.","hunkIds":["src/app.rs:unstaged:h3"]}]}]}"#,
-    )
-    .unwrap();
+    let document = |title: &str, hunk: &str| {
+        format!(
+            r#"{{"version":4,"kind":"narrative","title":"T","focus":"F.","chapters":[{{"id":"c","title":"Core","icon":"path","blurb":"B.","stops":[{{"id":"s1","title":"{title}","importance":"normal","prose":"P.","hunkIds":["src/app.rs:unstaged:{hunk}"]}}]}}]}}"#
+        )
+    };
+    std::fs::write(&walkthrough, document("The bottom", "h3")).unwrap();
     let mut session = Session::start(
         &repo,
         &["--walkthrough-file", walkthrough.to_str().unwrap()],
@@ -612,7 +613,17 @@ fn a_walkthrough_file_that_no_longer_fits_says_so_after_a_refresh() {
     );
     session.wait_for("Local changes detected");
     session.send(b"r");
-    session.wait_for("The walkthrough file no longer fits the diff");
+    session.wait_for("Walkthrough file could not be applied to this diff: Unresolved hunk ids");
+
+    // The author updates the file for the new diff, and the next refresh reads it.
+    std::fs::write(&walkthrough, document("The rename", "h1")).unwrap();
+    repo.write(
+        "src/app.rs",
+        replace_line(&lines(200), 3, "fn renamed_again() {}"),
+    );
+    session.wait_for("Local changes detected");
+    session.send(b"r");
+    session.wait_for("The rename");
     session.send(b"q");
     assert!(session.wait_exit().success());
 }
