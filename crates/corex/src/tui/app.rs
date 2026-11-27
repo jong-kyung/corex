@@ -7,8 +7,9 @@ use ratatui::crossterm::event::{
 };
 use ratatui::layout::{Position, Rect};
 
+use super::highlight::{Highlighter, Mode, Palette};
 use super::keys::{Action, Keymap};
-use super::rows::{self, DiffStyle, Rows};
+use super::rows::{self, Code, DiffStyle, Rows};
 use super::tree::{self, Entry};
 
 /// Cells per sideways scroll step.
@@ -26,6 +27,9 @@ pub struct App {
     /// Describes what is under review, such as `Local changes`.
     pub label: String,
     pub style: DiffStyle,
+    pub palette: Palette,
+    /// Highlighted hunks, kept so switching styles doesn't highlight again.
+    pub code: Code,
     pub rows: Rows,
     pub tree: Vec<Entry>,
     pub counts: Vec<LineCount>,
@@ -53,7 +57,14 @@ pub struct App {
 }
 
 impl App {
-    pub fn new(state: ReviewState, label: String, style: DiffStyle, keymap: Keymap) -> Self {
+    pub fn new(
+        state: ReviewState,
+        label: String,
+        style: DiffStyle,
+        keymap: Keymap,
+        mode: Mode,
+    ) -> Self {
+        let code = rows::highlight(&state.files, &Highlighter::new(mode));
         let counts: Vec<LineCount> = state.files.iter().map(line_count).collect();
         let mut totals = [LineCount::default(); 4];
         for (file, count) in state.files.iter().zip(&counts) {
@@ -66,7 +77,9 @@ impl App {
             totals[3] += *count;
         }
         Self {
-            rows: rows::build(&state.files, style),
+            rows: rows::build(&state.files, &code, style),
+            code,
+            palette: Palette::new(mode),
             tree: tree::build(&state.files),
             counts,
             totals,
@@ -172,7 +185,7 @@ impl App {
 
     pub fn set_style(&mut self, style: DiffStyle) {
         self.style = style;
-        self.rows = rows::build(&self.state.files, style);
+        self.rows = rows::build(&self.state.files, &self.code, style);
         self.select_file(self.selected);
     }
 

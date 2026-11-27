@@ -9,13 +9,21 @@ pub fn sanitize(text: &str) -> String {
     let text = text.strip_suffix('\r').unwrap_or(text);
     let mut out = String::with_capacity(text.len());
     for character in text.chars() {
-        match character {
-            '\t' => out.push_str("    "),
-            character if character.is_control() => out.push('·'),
-            character => out.push(character),
-        }
+        let (shown, count) = shown(character);
+        out.extend(&shown[..count]);
     }
     out
+}
+
+/// What one character of file content looks like on screen: a tab becomes four
+/// spaces and any other control character, including a carriage return inside a
+/// line, becomes `·`.
+pub fn shown(character: char) -> ([char; 4], usize) {
+    match character {
+        '\t' => ([' '; 4], 4),
+        character if character.is_control() => (['·'; 4], 1),
+        character => ([character; 4], 1),
+    }
 }
 
 /// The number of terminal cells `text` takes.
@@ -41,33 +49,12 @@ pub fn fit(text: &str, width: usize) -> String {
     out
 }
 
-/// Drops the first `cells` terminal cells of `text`. A wide character cut in half
-/// leaves a space for its visible half.
-pub fn skip_cells(text: &str, cells: usize) -> String {
-    let mut skipped = 0;
-    let mut out = String::new();
-    for character in text.chars() {
-        if skipped >= cells {
-            out.push(character);
-            continue;
-        }
-        skipped += character.width().unwrap_or(0);
-        if skipped > cells {
-            out.push(' ');
-        }
-    }
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn skips_and_fits_by_cells() {
-        assert_eq!(skip_cells("abcdef", 2), "cdef");
-        assert_eq!(skip_cells("가나다", 1), " 나다");
-        assert_eq!(skip_cells("ab", 5), "");
+    fn fits_and_measures_by_cells() {
         assert_eq!(fit("가나다", 5), "가나 ");
         assert_eq!(width(&sanitize("\tx\u{1b}")), 6);
     }
