@@ -12,6 +12,9 @@ use crate::git::git_bytes;
 /// Summarizes the working tree under `root`: Git's status, which names HEAD, the branch,
 /// and what is staged, and the file metadata of every path in it. Equal signatures mean
 /// nothing changed that a refresh would show.
+///
+/// A branch review's comparison branch isn't watched, as in Codiff, so moving it shows no
+/// notice until something in the working tree changes too.
 pub fn signature(root: &Path) -> Result<u64> {
     // Polling must not take `index.lock`, or a Git command the user runs meanwhile fails.
     let status = git_bytes(

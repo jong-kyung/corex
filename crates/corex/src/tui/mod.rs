@@ -115,16 +115,17 @@ struct Session {
 
 impl Session {
     /// Gives the review on screen its walkthrough. An agent gets the one it replaces.
+    /// A walkthrough file is checked even against an empty diff, so the reader learns
+    /// where its changes went, which Codiff only says at startup.
     fn narrate(&mut self, app: &mut App, previous: Option<Walkthrough>) {
-        if app.state.files.is_empty() {
-            return;
-        }
         match &self.narrative {
             Narrative::None => {}
             Narrative::File(path) => match read_walkthrough_file(path, &app.state) {
                 Ok(walkthrough) => app.open_walkthrough(walkthrough),
                 Err(error) => app.status = Some(app::Status::Failed(format!("{error:#}"))),
             },
+            // An agent has nothing to write about an empty diff.
+            Narrative::Agent(_) if app.state.files.is_empty() => {}
             Narrative::Agent(generator) => match generator.cached(&app.state) {
                 Some(walkthrough) => app.open_walkthrough(walkthrough),
                 None => self.generation = Some(generate(app, generator, previous.as_ref())),
@@ -139,9 +140,6 @@ impl Session {
         let Narrative::File(path) = &self.narrative else {
             return;
         };
-        if app.state.files.is_empty() {
-            return;
-        }
         match read_walkthrough_file(path, &app.state) {
             Ok(walkthrough) => {
                 if matches!(app.status, Some(app::Status::Failed(_))) {

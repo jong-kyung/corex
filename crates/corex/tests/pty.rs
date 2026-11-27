@@ -679,3 +679,27 @@ echo '{"type":"result","is_error":false,"result":"","structured_output":{"versio
     session.send(b"q");
     assert!(session.wait_exit().success());
 }
+
+#[test]
+fn a_refresh_that_empties_the_diff_says_where_the_changes_went() {
+    let repo = review();
+    let outside = TempDir::new().unwrap();
+    let walkthrough = outside.path().join("walkthrough.json");
+    std::fs::write(
+        &walkthrough,
+        r#"{"version":4,"kind":"narrative","title":"T","focus":"F.","chapters":[{"id":"c","title":"Core","icon":"path","blurb":"B.","stops":[{"id":"s1","title":"The top","importance":"normal","prose":"P.","hunkIds":["src/app.rs:unstaged:h1"]}]}]}"#,
+    )
+    .unwrap();
+    let mut session = Session::start(
+        &repo,
+        &["--walkthrough-file", walkthrough.to_str().unwrap()],
+        None,
+    );
+    session.wait_for("The top");
+    repo.commit_all("Rename things");
+    session.wait_for("Local changes detected");
+    session.send(b"r");
+    session.wait_for("These changes were committed since the walkthrough was authored");
+    session.send(b"q");
+    assert!(session.wait_exit().success());
+}
