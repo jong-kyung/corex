@@ -137,11 +137,12 @@ pub fn run(
     std::thread::spawn(move || {
         let _ = stdin.write_all(input.as_bytes());
     });
-    let mut stderr = child.stderr.take().expect("piped");
-    let stderr = std::thread::spawn(move || {
+    let mut errors = child.stderr.take().expect("piped");
+    let (stderr_sender, stderr) = mpsc::channel();
+    std::thread::spawn(move || {
         let mut text = String::new();
-        let _ = stderr.read_to_string(&mut text);
-        text
+        let _ = errors.read_to_string(&mut text);
+        let _ = stderr_sender.send(text);
     });
     let (lines, received) = mpsc::channel();
     let stdout = BufReader::new(child.stdout.take().expect("piped"));
@@ -154,18 +155,32 @@ pub fn run(
         }
     });
 
-    let child = KillOnDrop(child);
+    let mut child = KillOnDrop(child);
     let deadline = Instant::now() + timeout;
     let mut output = String::new();
     let mut stream = ClaudeStream::default();
     let mut last = Progress::Waiting;
-    loop {
+    // The end of the output isn't the end of the agent, nor the other way around, so the
+    // deadline and cancelling hold until both have come.
+    let (mut status, mut open) = (None, true);
+    let status = loop {
         if cancel.load(Ordering::Relaxed) {
             bail!("{label} was stopped.");
         }
         let Some(left) = deadline.checked_duration_since(Instant::now()) else {
             bail!("{label} timed out after {} seconds.", timeout.as_secs());
         };
+        if status.is_none() {
+            status = child.0.try_wait()?;
+        }
+        match (status, open) {
+            (Some(status), false) => break status,
+            (None, false) => {
+                std::thread::sleep(left.min(Duration::from_millis(50)));
+                continue;
+            }
+            _ => {}
+        }
         match received.recv_timeout(left.min(Duration::from_millis(100))) {
             Ok(line) => {
                 if settings.agent == Agent::Claude
@@ -178,12 +193,15 @@ pub fn run(
                 output.push_str(&line);
                 output.push('\n');
             }
+            // An agent that exited but whose output another process still holds is done.
+            Err(mpsc::RecvTimeoutError::Timeout) if let Some(status) = status => break status,
             Err(mpsc::RecvTimeoutError::Timeout) => {}
-            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            Err(mpsc::RecvTimeoutError::Disconnected) => open = false,
         }
-    }
-    let status = child.wait()?;
-    let stderr = stderr.join().unwrap_or_default();
+    };
+    let stderr = stderr
+        .recv_timeout(Duration::from_millis(200))
+        .unwrap_or_default();
     if !status.success() {
         let detail = one_line(if stderr.trim().is_empty() {
             &output
@@ -216,15 +234,9 @@ fn path_variable(agent: Agent) -> &'static str {
 /// Stops the agent when generation is cancelled or fails early.
 struct KillOnDrop(Child);
 
-impl KillOnDrop {
-    fn wait(mut self) -> Result<std::process::ExitStatus> {
-        Ok(self.0.wait()?)
-    }
-}
-
 impl Drop for KillOnDrop {
     fn drop(&mut self) {
-        // Waiting already reaped a finished agent, which makes these no-ops.
+        // A reaped agent has a known status, which makes these no-ops.
         let _ = self.0.kill();
         let _ = self.0.wait();
     }

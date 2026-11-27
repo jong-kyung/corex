@@ -462,3 +462,26 @@ fn quitting_stops_the_agent() {
         .unwrap();
     assert!(!alive.success(), "the agent was stopped");
 }
+
+#[test]
+fn quitting_stops_an_agent_that_closed_its_output() {
+    let repo = review();
+    // Closing stdout isn't exiting, so corex must keep watching the agent after it.
+    let claude = fake_claude("exec 1>&-\ntrap '' HUP\nexec sleep 30");
+    let mut session = start_generating(&repo, &claude, None);
+    session.wait_for("Writing a walkthrough with claude sonnet: starting");
+    let pid_file = claude.path().join("pid");
+    let started = Instant::now();
+    while !pid_file.exists() && started.elapsed() < TIMEOUT {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    std::thread::sleep(Duration::from_millis(300));
+    let pid = std::fs::read_to_string(pid_file).unwrap();
+    session.send(b"q");
+    assert!(session.wait_exit().success());
+    let alive = std::process::Command::new("kill")
+        .args(["-0", pid.trim()])
+        .status()
+        .unwrap();
+    assert!(!alive.success(), "the agent was stopped");
+}
