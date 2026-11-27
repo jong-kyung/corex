@@ -701,9 +701,19 @@ fn draw_hints(frame: &mut Frame, app: &App, area: Rect) {
             (&[Action::Quit], "quit"),
         ],
     };
-    // The agent's status comes first, and the hints take what room is left.
+    // The change notice comes first because it asks for a key, then the agent's status,
+    // and the hints take what room is left.
     let width = usize::from(area.width);
     let mut line = Line::default();
+    if app.changed {
+        let key = app.keymap.labels(Action::Refresh).first().cloned();
+        let notice = match key {
+            Some(key) => format!(" Local changes detected: {key} refreshes "),
+            None => " Local changes detected ".to_owned(),
+        };
+        let room = width.saturating_sub(line.width());
+        line.push_span(Span::raw(clip(&notice, room)).yellow());
+    }
     match &app.status {
         Some(Status::Generating {
             agent,
@@ -717,21 +727,18 @@ fn draw_hints(frame: &mut Frame, app: &App, area: Rect) {
             };
             let seconds = started.elapsed().as_secs();
             let status = format!(" Writing a walkthrough with {agent}: {doing}, {seconds}s ");
-            line.push_span(Span::raw(clip(&status, width)).yellow());
+            line.push_span(Span::raw(clip(&status, width.saturating_sub(line.width()))).yellow());
         }
         Some(Status::Failed(error)) => {
-            line.push_span(Span::raw(clip(&format!(" {error} "), width)).red());
+            line.push_span(
+                Span::raw(clip(
+                    &format!(" {error} "),
+                    width.saturating_sub(line.width()),
+                ))
+                .red(),
+            );
         }
         None => {}
-    }
-    if app.changed {
-        let key = app.keymap.labels(Action::Refresh).first().cloned();
-        let notice = match key {
-            Some(key) => format!(" Local changes detected: {key} refreshes "),
-            None => " Local changes detected ".to_owned(),
-        };
-        let room = width.saturating_sub(line.width());
-        line.push_span(Span::raw(clip(&notice, room)).yellow());
     }
     // Each hint shows the first key of its actions, and drops out when one is unbound.
     let mut text = String::new();

@@ -808,3 +808,16 @@ fn reloading_a_walkthrough_keeps_the_trees_selected_file() {
     press(&mut app, KeyCode::Char('w'));
     assert_eq!(app.state.files[app.selected].path, path);
 }
+
+#[test]
+fn a_long_failure_leaves_room_for_the_change_notice() {
+    let mut app = app(DiffStyle::Unified);
+    app.status = Some(super::app::Status::Failed("x".repeat(300)));
+    app.changed = true;
+    let screen = render(&mut app, 100, 20);
+    let bottom = screen.lines().last().unwrap();
+    assert!(
+        bottom.contains("Local changes detected: r refreshes"),
+        "{bottom}"
+    );
+}
