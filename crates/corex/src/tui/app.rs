@@ -780,6 +780,22 @@ impl App {
         self.rebuild();
     }
 
+    /// Notes a mark GitHub saved, so a refresh can tell when GitHub changes it again.
+    pub fn saved_viewed(&mut self, path: &str, viewed: bool) {
+        self.viewed_error = None;
+        if let Some(on_github) = self
+            .state
+            .pull_request
+            .as_mut()
+            .and_then(|pull_request| pull_request.viewed.as_mut())
+        {
+            match viewed {
+                true => on_github.insert(path.to_owned()),
+                false => on_github.remove(path),
+            };
+        }
+    }
+
     /// Puts a file back as GitHub has it after saving the reviewer's mark failed.
     pub fn restore_viewed(&mut self, path: &str, viewed: bool, error: String) {
         if let Some(index) = self.state.files.iter().position(|file| file.path == path) {

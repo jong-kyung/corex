@@ -26,8 +26,42 @@ pub struct ViewedSync {
     jobs: Option<Sender<Job>>,
     saved: Receiver<Saved>,
     thread: Option<JoinHandle<()>>,
-    /// Marks sent for each file and not yet saved.
+    ledger: Ledger,
+}
+
+/// For each file, the marks sent and not yet answered, and the mark GitHub last
+/// confirmed, which a failure goes back to.
+#[derive(Default)]
+struct Ledger {
     pending: HashMap<String, usize>,
+    confirmed: HashMap<String, bool>,
+}
+
+impl Ledger {
+    fn sent(&mut self, path: &str, viewed: bool) {
+        let pending = self.pending.entry(path.to_owned()).or_default();
+        // With nothing on its way, GitHub has what the file showed before this mark.
+        if *pending == 0 {
+            self.confirmed.insert(path.to_owned(), !viewed);
+        }
+        *pending += 1;
+    }
+
+    /// Takes GitHub's answer to a mark, and returns the mark the file should go back to
+    /// once the last one sent has failed.
+    fn answered(&mut self, path: &str, viewed: bool, saved: bool) -> Option<bool> {
+        let pending = self.pending.entry(path.to_owned()).or_default();
+        *pending = pending.saturating_sub(1);
+        if saved {
+            self.confirmed.insert(path.to_owned(), viewed);
+            return None;
+        }
+        (*pending == 0).then(|| self.confirmed.get(path).copied().unwrap_or(!viewed))
+    }
+
+    fn busy(&self) -> bool {
+        self.pending.values().any(|count| *count > 0)
+    }
 }
 
 impl ViewedSync {
@@ -52,12 +86,12 @@ impl ViewedSync {
             jobs: Some(jobs),
             saved,
             thread: Some(thread),
-            pending: HashMap::new(),
+            ledger: Ledger::default(),
         }
     }
 
     pub fn send(&mut self, root: PathBuf, pull_request: PullRequest, path: String, viewed: bool) {
-        *self.pending.entry(path.clone()).or_default() += 1;
+        self.ledger.sent(&path, viewed);
         if let Some(jobs) = &self.jobs {
             let _ = jobs.send(Job {
                 root,
@@ -68,18 +102,18 @@ impl ViewedSync {
         }
     }
 
-    /// The next saved mark, and whether another mark of the same file is still on its
-    /// way, which would make undoing a failure wrong.
-    pub fn poll(&mut self) -> Option<(Saved, bool)> {
+    /// The next answer from GitHub, with the mark to restore when the last mark of its
+    /// file failed. A failure with a later mark on its way leaves the file alone.
+    pub fn poll(&mut self) -> Option<(Saved, Option<bool>)> {
         let saved = self.saved.try_recv().ok()?;
-        let left = self.pending.entry(saved.path.clone()).or_default();
-        *left = left.saturating_sub(1);
-        let more = *left > 0;
-        Some((saved, more))
+        let restore = self
+            .ledger
+            .answered(&saved.path, saved.viewed, saved.result.is_ok());
+        Some((saved, restore))
     }
 
     pub fn busy(&self) -> bool {
-        self.pending.values().any(|count| *count > 0)
+        self.ledger.busy()
     }
 }
 
@@ -90,5 +124,31 @@ impl Drop for ViewedSync {
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_failure_goes_back_to_what_github_last_confirmed() {
+        // Two marks that both fail leave the file as it was.
+        let mut ledger = Ledger::default();
+        ledger.sent("a.rs", true);
+        ledger.sent("a.rs", false);
+        assert_eq!(
+            ledger.answered("a.rs", true, false),
+            None,
+            "the second mark decides"
+        );
+        assert_eq!(ledger.answered("a.rs", false, false), Some(false));
+        assert!(!ledger.busy());
+
+        // A saved mark followed by a failed one goes back to the saved one.
+        ledger.sent("a.rs", true);
+        ledger.sent("a.rs", false);
+        assert_eq!(ledger.answered("a.rs", true, true), None);
+        assert_eq!(ledger.answered("a.rs", false, false), Some(true));
     }
 }

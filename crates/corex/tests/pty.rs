@@ -908,3 +908,36 @@ fn viewed_files_follow_github_both_ways() {
     session.send(b"q");
     assert!(session.wait_exit().success());
 }
+
+#[test]
+fn a_refresh_shows_a_mark_undone_on_github() {
+    let repo = review();
+    repo.git(&["remote", "add", "origin", "git@github.com:owner/repo.git"]);
+    let gh = fake_gh();
+    // GitHub has nothing viewed, before and after the mark below, as when the reviewer
+    // unmarks the file on GitHub once corex saved it.
+    std::fs::write(
+        gh.path().join("viewed.json"),
+        r#"{"data":{"repository":{"pullRequest":{"headRefOid":"abc123","files":{"nodes":[],"pageInfo":{"endCursor":null,"hasNextPage":false}}}}}}"#,
+    )
+    .unwrap();
+    let program = gh.path().join("gh");
+    let env = [("COREX_GH_PATH", program.to_str().unwrap())];
+    let mut session = Session::start_with(&repo, &["#7"], None, &TempDir::new().unwrap(), &env);
+    session.wait_for("▾ src/app.rs");
+    session.send(b"v");
+    session.wait_for("▸ src/app.rs");
+    let mutations = gh.path().join("mutations");
+    let started = Instant::now();
+    while std::fs::read_to_string(&mutations)
+        .unwrap_or_default()
+        .is_empty()
+        && started.elapsed() < TIMEOUT
+    {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    session.send(b"r");
+    session.wait_for("▾ src/app.rs");
+    session.send(b"q");
+    assert!(session.wait_exit().success());
+}
