@@ -524,6 +524,8 @@ mod tests {
             description: Some("x".repeat(4_001)),
             head_sha: "abc".into(),
             author: Some("me".into()),
+            node_id: "PR_1".into(),
+            viewed: None,
         });
         let source = source_input(&state, Some(&Source::PullRequest(reference)));
         assert_eq!(source["type"], "pull-request");

@@ -1097,3 +1097,76 @@ fn a_long_label_is_cut_with_room_before_the_style() {
     let top = screen.lines().next().unwrap();
     assert!(top.contains("… split"), "{top}");
 }
+
+#[test]
+fn whole_file_marks_of_a_pull_request_wait_for_github() {
+    use corex_core::repo::pull_request::PullRequest;
+    use corex_core::source::PullRequestRef;
+    let mut app = walkthrough_app();
+    press(&mut app, KeyCode::Char('w'));
+    press(&mut app, KeyCode::Char('v'));
+    assert!(
+        app.viewed_sync.is_empty(),
+        "a local review has nothing to sync"
+    );
+
+    let mut app = walkthrough_app();
+    app.state.pull_request = Some(PullRequest {
+        reference: PullRequestRef {
+            owner: "o".into(),
+            repo: "r".into(),
+            number: 7,
+        },
+        title: "T".into(),
+        description: None,
+        head_sha: "abc".into(),
+        author: None,
+        node_id: "PR_7".into(),
+        viewed: None,
+    });
+    render(&mut app, 110, 40);
+    // The second stop holds both hunks of src/lib.rs, staged and unstaged. Marking the
+    // staged card, then the unstaged one, marks the whole file.
+    press(&mut app, KeyCode::Char('n'));
+    let card = |app: &App, viewed: bool| {
+        (app.cursor..app.rows.rows.len())
+            .find(|&row| {
+                matches!(app.rows.rows[row], super::rows::Row::Card { file: 1, viewed: shown, .. } if shown == viewed)
+            })
+            .unwrap()
+    };
+    app.cursor = card(&app, false);
+    press(&mut app, KeyCode::Char('v'));
+    assert!(app.viewed_sync.is_empty(), "one card isn't the whole file");
+    app.cursor = card(&app, false);
+    press(&mut app, KeyCode::Char('v'));
+    let change = app.viewed_sync.pop().unwrap();
+    assert_eq!((change.path.as_str(), change.viewed), ("src/lib.rs", true));
+
+    // GitHub refuses, so the file goes back to its one marked card.
+    app.restore_viewed(
+        "src/lib.rs",
+        &change.before,
+        "Resource not accessible".into(),
+    );
+    assert!(
+        !app.marks.files[1] && app.viewed_sync.is_empty(),
+        "undoing isn't sent back"
+    );
+    let cards: Vec<bool> = app
+        .rows
+        .rows
+        .iter()
+        .filter_map(|row| match row {
+            super::rows::Row::Card {
+                file: 1, viewed, ..
+            } => Some(*viewed),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(cards, [true, false], "the staged card stays marked");
+    assert_eq!(
+        app.viewed_error.as_deref(),
+        Some("Could not sync Viewed for src/lib.rs with GitHub: Resource not accessible")
+    );
+}

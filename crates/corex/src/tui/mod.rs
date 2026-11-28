@@ -33,6 +33,7 @@ use crate::agent::{Progress, Settings};
 use crate::ask::Asking;
 use crate::config::Config;
 use crate::generation::{Generation, Generator, Update};
+use crate::viewed_sync::ViewedSync;
 use crate::watcher::Watcher;
 
 /// Where the review's walkthrough comes from, which decides what a refresh does to it.
@@ -102,6 +103,7 @@ pub fn run(
                 generation: None,
                 settings,
                 asking: None,
+                viewed_sync: ViewedSync::start(),
             };
             session.narrate(&mut app, None);
             event_loop(&mut terminal, app, session)
@@ -122,6 +124,7 @@ struct Session {
     /// The agent that answers questions, and the question it is answering.
     settings: Settings,
     asking: Option<Asking>,
+    viewed_sync: ViewedSync,
 }
 
 impl Session {
@@ -164,8 +167,31 @@ impl Session {
         }
     }
 
+    /// Takes the viewed marks GitHub has saved, and undoes one it couldn't.
+    fn take_saved(&mut self, app: &mut App) {
+        while let Some((saved, restore)) = self.viewed_sync.poll() {
+            let change = &saved.change;
+            match (saved.result, restore) {
+                (Ok(()), _) => app.saved_viewed(&change.path, change.viewed),
+                (Err(error), Some(marks)) => app.restore_viewed(&change.path, &marks, error),
+                // A later mark of the same file decides what it ends up as.
+                (Err(_), None) => {}
+            }
+        }
+    }
+
+    /// Waits for GitHub to answer every viewed mark on its way, and takes the answers.
+    fn settle_viewed(&mut self, app: &mut App) {
+        while self.viewed_sync.busy() {
+            self.take_saved(app);
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
     /// Reads the review again and, when it changed, shows it with a walkthrough for it.
     fn refresh(&mut self, app: &mut App) {
+        // GitHub must have the marks the reviewer made before it is asked for them again.
+        self.settle_viewed(app);
         // Watching starts before reading, so a change made meanwhile isn't missed.
         let watcher = self
             .watcher
@@ -235,6 +261,13 @@ fn event_loop(terminal: &mut DefaultTerminal, mut app: App, mut session: Session
             session.asking = None;
             app.answer(id, answer);
         }
+        if let Some(pull_request) = &app.state.pull_request {
+            for change in app.viewed_sync.drain(..) {
+                let root = app.state.root.clone();
+                session.viewed_sync.send(root, pull_request.clone(), change);
+            }
+        }
+        session.take_saved(&mut app);
         if session.watcher.as_ref().is_some_and(Watcher::changed) {
             app.changed = true;
         }
@@ -256,6 +289,7 @@ fn event_loop(terminal: &mut DefaultTerminal, mut app: App, mut session: Session
         // An agent at work counts even when a refresh error has replaced its status.
         let waiting = session.generation.is_some()
             || session.asking.is_some()
+            || session.viewed_sync.busy()
             || (session.watcher.is_some() && !app.changed);
         if waiting && !event::poll(Duration::from_millis(250))? {
             continue;
@@ -266,6 +300,8 @@ fn event_loop(terminal: &mut DefaultTerminal, mut app: App, mut session: Session
             _ => {}
         }
     }
+    // A mark GitHub refuses after the reviewer quit is still undone, so it isn't saved.
+    session.settle_viewed(&mut app);
     // Quitting stops the agent, which the terminal hears about as an interruption.
     if session.generation.is_some() {
         report("idle", "Walkthrough stopped");

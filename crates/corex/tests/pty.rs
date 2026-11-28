@@ -756,13 +756,15 @@ fn a_question_about_a_line_gets_the_agents_answer() {
 }
 
 /// A stand-in for `gh api` that serves pull request 7 of `owner/repo`, which changes
-/// one line of `src/app.rs`.
+/// one line of `src/app.rs`. GitHub has nothing marked viewed until a test writes
+/// `viewed.json`, mutations are logged in `mutations`, and they fail while a file
+/// named `fail` exists. They take a second while a file named `slow` exists.
 fn fake_gh() -> TempDir {
     let dir = TempDir::new().unwrap();
     let write = |name: &str, text: &str| std::fs::write(dir.path().join(name), text).unwrap();
     write(
         "pull.json",
-        r#"{"title":"Name the top","body":"\n\nRenames it.","head":{"sha":"abc123"},"user":{"login":"me"}}"#,
+        r#"{"title":"Name the top","body":"\n\nRenames it.","head":{"sha":"abc123"},"user":{"login":"me"},"node_id":"PR_7"}"#,
     );
     write(
         "files.json",
@@ -776,7 +778,26 @@ fn fake_gh() -> TempDir {
     std::fs::write(
         &script,
         format!(
-            "#!/bin/sh\necho \"$*\" >> '{0}/calls'\ncase \"$*\" in\n  *v3.diff*) cat '{0}/diff' ;;\n  */files*) cat '{0}/files.json' ;;\n  *) cat '{0}/pull.json' ;;\nesac\n",
+            r#"#!/bin/sh
+d='{0}'
+echo "$*" | tr '\n' ' ' >> "$d/calls"
+echo >> "$d/calls"
+case "$*" in
+  *"graphql --input -"*)
+    cat >> "$d/mutations"
+    if [ -e "$d/slow" ]; then sleep 1; fi
+    echo >> "$d/mutations"
+    if [ -e "$d/fail" ]; then
+      echo '{{"errors":[{{"message":"Resource not accessible"}}]}}'
+    else
+      echo '{{"data":{{"markFileAsViewed":{{"clientMutationId":null}},"unmarkFileAsViewed":{{"clientMutationId":null}}}}}}'
+    fi ;;
+  *viewerViewedState*) cat "$d/viewed.json" ;;
+  *v3.diff*) cat "$d/diff" ;;
+  */files*) cat "$d/files.json" ;;
+  *) cat "$d/pull.json" ;;
+esac
+"#,
             dir.path().display()
         ),
     )
@@ -842,4 +863,111 @@ fn a_pull_request_from_another_repository_is_refused() {
         "Pull request someone/else does not match a GitHub remote in this repository.",
     );
     assert!(!session.wait_exit().success());
+}
+
+#[test]
+fn viewed_files_follow_github_both_ways() {
+    let repo = review();
+    repo.git(&["remote", "add", "origin", "git@github.com:owner/repo.git"]);
+    let gh = fake_gh();
+    std::fs::write(
+        gh.path().join("viewed.json"),
+        r#"{"data":{"repository":{"pullRequest":{"headRefOid":"abc123","files":{"nodes":[{"path":"src/app.rs","viewerViewedState":"VIEWED"}],"pageInfo":{"endCursor":null,"hasNextPage":false}}}}}}"#,
+    )
+    .unwrap();
+    let program = gh.path().join("gh");
+    let env = [("COREX_GH_PATH", program.to_str().unwrap())];
+    let mut session = Session::start_with(&repo, &["#7"], None, &TempDir::new().unwrap(), &env);
+    session.wait_for("▸ src/app.rs");
+
+    // The cursor starts on the file's header.
+    session.send(b"v");
+    session.wait_for("▾ src/app.rs");
+    let mutations = gh.path().join("mutations");
+    let started = Instant::now();
+    while std::fs::read_to_string(&mutations)
+        .unwrap_or_default()
+        .is_empty()
+        && started.elapsed() < TIMEOUT
+    {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let sent = std::fs::read_to_string(&mutations).unwrap();
+    assert!(
+        sent.contains("unmarkFileAsViewed")
+            && sent.contains(r#""path":"src/app.rs""#)
+            && sent.contains(r#""pullRequestId":"PR_7""#),
+        "{sent}"
+    );
+
+    // GitHub refuses the next mark, so it is undone.
+    std::fs::write(gh.path().join("fail"), "").unwrap();
+    session.send(b"v");
+    let screen = session
+        .wait_for("Could not sync Viewed for src/app.rs with GitHub: Resource not accessible");
+    assert!(screen.contains("▾ src/app.rs"), "{screen}");
+    session.send(b"q");
+    assert!(session.wait_exit().success());
+}
+
+#[test]
+fn a_refresh_shows_a_mark_undone_on_github() {
+    let repo = review();
+    repo.git(&["remote", "add", "origin", "git@github.com:owner/repo.git"]);
+    let gh = fake_gh();
+    // GitHub has nothing viewed, before and after the mark below, as when the reviewer
+    // unmarks the file on GitHub once corex saved it.
+    std::fs::write(
+        gh.path().join("viewed.json"),
+        r#"{"data":{"repository":{"pullRequest":{"headRefOid":"abc123","files":{"nodes":[],"pageInfo":{"endCursor":null,"hasNextPage":false}}}}}}"#,
+    )
+    .unwrap();
+    let program = gh.path().join("gh");
+    let env = [("COREX_GH_PATH", program.to_str().unwrap())];
+    let mut session = Session::start_with(&repo, &["#7"], None, &TempDir::new().unwrap(), &env);
+    session.wait_for("▾ src/app.rs");
+    session.send(b"v");
+    session.wait_for("▸ src/app.rs");
+    let mutations = gh.path().join("mutations");
+    let started = Instant::now();
+    while std::fs::read_to_string(&mutations)
+        .unwrap_or_default()
+        .is_empty()
+        && started.elapsed() < TIMEOUT
+    {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    session.send(b"r");
+    session.wait_for("▾ src/app.rs");
+    session.send(b"q");
+    assert!(session.wait_exit().success());
+}
+
+#[test]
+fn quitting_undoes_a_mark_github_refuses_meanwhile() {
+    let repo = review();
+    repo.git(&["remote", "add", "origin", "git@github.com:owner/repo.git"]);
+    let gh = fake_gh();
+    std::fs::write(
+        gh.path().join("viewed.json"),
+        r#"{"data":{"repository":{"pullRequest":{"headRefOid":"abc123","files":{"nodes":[],"pageInfo":{"endCursor":null,"hasNextPage":false}}}}}}"#,
+    )
+    .unwrap();
+    // GitHub answers after corex has been told to quit, and refuses.
+    std::fs::write(gh.path().join("slow"), "").unwrap();
+    std::fs::write(gh.path().join("fail"), "").unwrap();
+    let program = gh.path().join("gh");
+    let env = [("COREX_GH_PATH", program.to_str().unwrap())];
+    let state_home = TempDir::new().unwrap();
+    let mut session = Session::start_with(&repo, &["#7"], None, &state_home, &env);
+    session.wait_for("▾ src/app.rs");
+    session.send(b"v");
+    session.wait_for("▸ src/app.rs");
+    session.send(b"q");
+    assert!(session.wait_exit().success());
+    let saved = std::fs::read_to_string(state_home.path().join("corex/viewed.json")).unwrap();
+    assert!(
+        !saved.contains("file:src/app.rs"),
+        "the refused mark isn't kept: {saved}"
+    );
 }
