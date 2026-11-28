@@ -68,10 +68,32 @@ fn is_require(line: &str) -> bool {
     line == REQUIRE || line.starts_with(&format!("{REQUIRE} --"))
 }
 
+/// The path corex was run by, with no link followed, since a package manager's link
+/// outlives the upgrades that move what it points at. macOS gives that path, but
+/// Linux gives the file a link points at, so the path is found again from `argv[0]`
+/// and `PATH`, and kept only when it leads to this very program.
+fn invoked_path() -> Result<PathBuf> {
+    let running = std::env::current_exe().context("Could not find the path of corex.")?;
+    let same =
+        |path: &Path| std::fs::canonicalize(path).ok() == std::fs::canonicalize(&running).ok();
+    let Some(first) = std::env::args_os().next().map(PathBuf::from) else {
+        return Ok(running);
+    };
+    let found = if first.components().count() > 1 {
+        std::path::absolute(&first).ok()
+    } else {
+        std::env::var_os("PATH").and_then(|paths| {
+            std::env::split_paths(&paths)
+                .map(|directory| directory.join(&first))
+                .find(|path| path.is_file())
+                .and_then(|path| std::path::absolute(path).ok())
+        })
+    };
+    Ok(found.filter(|path| same(path)).unwrap_or(running))
+}
+
 pub fn install() -> Result<()> {
-    // The path as run, not with links followed, since a package manager's link
-    // outlives the upgrades that move what it points at.
-    let bin = std::env::current_exe().context("Could not find the path of corex.")?;
+    let bin = invoked_path()?;
     let init = init_path()?;
     let directory = init.parent().unwrap_or(Path::new("."));
     std::fs::create_dir_all(directory)
