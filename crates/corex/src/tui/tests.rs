@@ -1748,3 +1748,54 @@ fn a_review_github_refused_keeps_its_summary() {
     press(&mut app, KeyCode::Char('c'));
     assert_eq!(app.composer.as_ref().unwrap().text, "Looks off");
 }
+
+#[test]
+fn a_selection_steps_over_comment_cards() {
+    let mut app = pull_request_app(Vec::new());
+    let mut drafts = super::comments::Drafts::in_memory();
+    drafts.add(draft(
+        "src/main.rs",
+        2,
+        Some("    println!(\"hello\");"),
+        "Noted",
+    ));
+    app.set_drafts(drafts);
+    render(&mut app, 110, 40);
+    let line = |app: &App, text: &str| {
+        app.rows
+            .rows
+            .iter()
+            .position(
+                |row| matches!(row, super::rows::Row::Line(code) if code.line.text.contains(text)),
+            )
+            .unwrap()
+    };
+    let (hello, run) = (line(&app, "hello"), line(&app, "run();"));
+    assert!(run > hello + 1, "a card sits between them");
+    move_to(&mut app, hello);
+    press(&mut app, KeyCode::Char('V'));
+    press(&mut app, KeyCode::Char('j'));
+    assert_eq!(app.cursor, run);
+    press(&mut app, KeyCode::Char('k'));
+    assert_eq!(app.cursor, hello);
+}
+
+#[test]
+fn a_range_across_the_sides_of_one_line_number_fits() {
+    let mut app = pull_request_app(Vec::new());
+    let mut drafts = super::comments::Drafts::in_memory();
+    // From the deleted line 2 to the added line 2, written on the added one.
+    drafts.add(super::comments::Draft {
+        start_line: Some(2),
+        start_old_side: true,
+        ..draft("src/main.rs", 2, Some("    println!(\"hello\");"), "Both")
+    });
+    app.set_drafts(drafts);
+    render(&mut app, 110, 40);
+    press(&mut app, KeyCode::Char('S'));
+    let screen = render(&mut app, 110, 40);
+    assert!(
+        screen.contains("Submit a review with 1 comment"),
+        "{screen}"
+    );
+}

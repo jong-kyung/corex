@@ -630,16 +630,25 @@ impl App {
     }
 
     /// Moves the cursor by `delta` rows, keeping a margin toward the edge it moves to.
-    fn step_cursor(&mut self, delta: isize) {
-        // A range of lines stays within one hunk of one file, as GitHub takes it.
+    fn step_cursor(&mut self, mut delta: isize) {
+        // A range of lines stays within one hunk of one file, as GitHub takes it, and
+        // steps over the comment cards between its lines.
         if let Some(anchor) = self.selection {
-            let next = self
+            let mut next = self
                 .cursor
                 .saturating_add_signed(delta)
                 .min(self.last_row());
+            while matches!(self.rows.rows.get(next), Some(Row::Comment { .. }))
+                && let Some(row) = next
+                    .checked_add_signed(delta.signum())
+                    .filter(|row| *row <= self.last_row())
+            {
+                next = row;
+            }
             if !self.one_range(anchor, next) {
                 return;
             }
+            delta = next as isize - self.cursor as isize;
         }
         self.cursor = self
             .cursor

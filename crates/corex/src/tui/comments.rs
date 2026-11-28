@@ -242,7 +242,7 @@ pub fn fits(code: &Code, at: usize, draft: &Draft) -> bool {
     let has = |hunk: &Hunk, old: bool, line: u32| {
         hunk.lines.iter().any(|code_line| {
             anchors(&code_line.line, old).is_some_and(|(_, number)| number == line)
-                && (line != draft.line
+                && ((old, line) != (draft.old_side, draft.line)
                     || draft
                         .text
                         .as_deref()
