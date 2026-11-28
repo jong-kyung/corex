@@ -813,8 +813,11 @@ fn a_pull_request_opens_with_codiffs_hunk_ids() {
         "the pull request's diff, not the local one"
     );
     let calls = std::fs::read_to_string(gh.path().join("calls")).unwrap();
+    // Every request goes to github.com, whatever GH_HOST says.
     assert!(
-        calls.contains("api -H Accept: application/vnd.github.v3.diff repos/owner/repo/pulls/7"),
+        calls.contains(
+            "api --hostname github.com -H Accept: application/vnd.github.v3.diff repos/owner/repo/pulls/7"
+        ) && calls.lines().all(|call| call.starts_with("api --hostname github.com ")),
         "{calls}"
     );
     session.send(b"q");

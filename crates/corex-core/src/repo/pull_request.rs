@@ -321,14 +321,16 @@ fn repository_path(url: &str) -> Option<(String, String)> {
     (!repo.contains('/')).then(|| (owner.to_owned(), repo.to_owned()))
 }
 
-/// Runs `gh api` in `root`. `COREX_GH_PATH` can name another program.
+/// Runs `gh api` in `root` against github.com, which every pull request corex reads
+/// is on, even when GH_HOST names a GitHub Enterprise server. `COREX_GH_PATH` can name
+/// another program.
 fn gh(root: &Path, args: &[&str]) -> Result<Vec<u8>> {
     let program = std::env::var("COREX_GH_PATH")
         .ok()
         .filter(|path| !path.trim().is_empty())
         .unwrap_or_else(|| "gh".to_owned());
     let output = Command::new(program)
-        .arg("api")
+        .args(["api", "--hostname", "github.com"])
         .args(args)
         .current_dir(root)
         .stdin(Stdio::null())
