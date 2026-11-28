@@ -1,6 +1,7 @@
 //! The terminal UI.
 
 mod app;
+pub mod comments;
 pub mod highlight;
 pub mod keys;
 mod narrative;
@@ -24,15 +25,21 @@ use ratatui::crossterm::event::{
     self, DisableMouseCapture, EnableMouseCapture, Event, KeyEventKind,
 };
 use ratatui::crossterm::execute;
-use ratatui::crossterm::terminal::{BeginSynchronizedUpdate, EndSynchronizedUpdate};
+use ratatui::crossterm::terminal::{
+    self, BeginSynchronizedUpdate, EndSynchronizedUpdate, EnterAlternateScreen,
+    LeaveAlternateScreen,
+};
 
 pub use rows::DiffStyle;
 
 use self::app::App;
+use self::app::InputRequest;
+use self::comments::Drafts;
 use crate::agent::{Progress, Settings};
 use crate::ask::Asking;
 use crate::config::Config;
 use crate::generation::{Generation, Generator, Update};
+use crate::palette;
 use crate::viewed_sync::ViewedSync;
 use crate::watcher::Watcher;
 
@@ -89,6 +96,11 @@ pub fn run(
         .and_then(|()| {
             let mut app = App::new(state, label, style, keymap, mode, None, viewed);
             app.can_regenerate = matches!(narrative, Narrative::Agent(_));
+            app.rex_palette = palette::available();
+            if let Some(pull_request) = &app.state.pull_request {
+                let url = pull_request.reference.url();
+                app.set_drafts(Drafts::load(Drafts::default_store(), &url));
+            }
             app.agent = match &settings.model {
                 Some(model) => format!("{} {model}", settings.agent.name()),
                 None => settings.agent.name().to_owned(),
@@ -104,6 +116,7 @@ pub fn run(
                 settings,
                 asking: None,
                 viewed_sync: ViewedSync::start(),
+                palette: None,
             };
             session.narrate(&mut app, None);
             event_loop(&mut terminal, app, session)
@@ -125,6 +138,8 @@ struct Session {
     settings: Settings,
     asking: Option<Asking>,
     viewed_sync: ViewedSync,
+    /// Text Rex's palette is asking for, and what it is for.
+    palette: Option<(InputRequest, palette::Asking)>,
 }
 
 impl Session {
@@ -261,6 +276,37 @@ fn event_loop(terminal: &mut DefaultTerminal, mut app: App, mut session: Session
             session.asking = None;
             app.answer(id, answer);
         }
+        if session.palette.is_none()
+            && let Some(request) = app.input.take()
+        {
+            let asking = palette::Asking::start(&request.title, &request.value);
+            session.palette = Some((request, asking));
+        }
+        if let Some(answer) = session
+            .palette
+            .as_ref()
+            .and_then(|(_, asking)| asking.poll())
+        {
+            let (request, _) = session.palette.take().expect("asking");
+            match answer {
+                palette::Answer::Text(text) => app.finish_input(request.purpose, text),
+                palette::Answer::Cancelled => {}
+                // Rex couldn't ask, so corex asks itself from now on.
+                palette::Answer::Unavailable(reason) => {
+                    app.rex_palette = false;
+                    app.open_composer(request.purpose, request.title, request.value);
+                    app.notice = Some(format!("Rex couldn't ask ({reason}), so corex asks here."));
+                }
+            }
+        }
+        if let Some(id) = app.external_edit.take()
+            && let Some(draft) = app.drafts.get(id)
+        {
+            match edit_externally(terminal, &draft.body) {
+                Ok(text) => app.finish_input(app::Purpose::EditDraft(id), text),
+                Err(error) => app.notice = Some(format!("Could not edit the draft: {error:#}")),
+            }
+        }
         if let Some(pull_request) = &app.state.pull_request {
             for change in app.viewed_sync.drain(..) {
                 let root = app.state.root.clone();
@@ -289,6 +335,7 @@ fn event_loop(terminal: &mut DefaultTerminal, mut app: App, mut session: Session
         // An agent at work counts even when a refresh error has replaced its status.
         let waiting = session.generation.is_some()
             || session.asking.is_some()
+            || session.palette.is_some()
             || session.viewed_sync.busy()
             || (session.watcher.is_some() && !app.changed);
         if waiting && !event::poll(Duration::from_millis(250))? {
@@ -324,6 +371,49 @@ pub fn read_walkthrough_file(path: &Path, state: &ReviewState) -> Result<Walkthr
                 None => error.context("Walkthrough file could not be applied to this diff"),
             }
         })
+}
+
+/// Hands the terminal to `$VISUAL` or `$EDITOR` to edit `text`, and takes it back.
+fn edit_externally(screen: &mut DefaultTerminal, text: &str) -> Result<String> {
+    let path = std::env::temp_dir().join(format!("corex-draft-{}.md", std::process::id()));
+    std::fs::write(&path, text)?;
+    // The same terminal goes back to the shell's screen and returns, which keeps it
+    // from asking the terminal where its cursor is.
+    terminal::disable_raw_mode()?;
+    execute!(stdout(), DisableMouseCapture, LeaveAlternateScreen)?;
+    let editor = ["VISUAL", "EDITOR"]
+        .iter()
+        .find_map(|name| {
+            std::env::var(name)
+                .ok()
+                .filter(|editor| !editor.trim().is_empty())
+        })
+        .unwrap_or_else(|| "vi".to_owned());
+    // The shell splits an editor with arguments, such as `code --wait`.
+    let status = std::process::Command::new("sh")
+        .arg("-c")
+        .arg(format!("{editor} \"$1\""))
+        .arg("sh")
+        .arg(&path)
+        .status();
+    let edited = std::fs::read_to_string(&path);
+    let _ = std::fs::remove_file(&path);
+    terminal::enable_raw_mode()?;
+    execute!(
+        stdout(),
+        EnterAlternateScreen,
+        EnableMouseCapture,
+        terminal::Clear(terminal::ClearType::All)
+    )?;
+    // Emptying both buffers makes the next frame draw every cell. Terminal::clear would
+    // do it too, but it first asks the terminal for the cursor, which not all answer.
+    screen.swap_buffers();
+    screen.swap_buffers();
+    match status {
+        Ok(status) if status.success() => Ok(edited?),
+        Ok(status) => anyhow::bail!("{editor} exited with {status}"),
+        Err(error) => anyhow::bail!("could not run {editor}: {error}"),
+    }
 }
 
 /// Starts an agent on the review, handing it `previous` to update.

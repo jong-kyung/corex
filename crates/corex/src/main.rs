@@ -3,6 +3,7 @@ mod ask;
 mod cli;
 mod config;
 mod generation;
+mod palette;
 mod tui;
 mod viewed_sync;
 mod watcher;

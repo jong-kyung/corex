@@ -526,6 +526,7 @@ mod tests {
             author: Some("me".into()),
             node_id: "PR_1".into(),
             viewed: None,
+            comments: Vec::new(),
         });
         let source = source_input(&state, Some(&Source::PullRequest(reference)));
         assert_eq!(source["type"], "pull-request");

@@ -11,6 +11,7 @@ use ratatui::crossterm::event::{
 };
 use ratatui::layout::{Position, Rect};
 
+use super::comments::{self, CommentRef, Draft, Drafts, Thread};
 use super::highlight::{Highlighter, Mode, Palette};
 use super::keys::{Action, Keymap};
 use super::narrative::{self, Outline};
@@ -52,8 +53,35 @@ pub enum Status {
 
 /// A question being written, and the line it is about.
 pub struct Composer {
-    pub target: Target,
+    pub purpose: Purpose,
+    pub title: String,
     pub text: String,
+}
+
+impl Composer {
+    /// The line the text is about, unless it edits a draft.
+    #[cfg(test)]
+    pub fn target(&self) -> Option<&Target> {
+        match &self.purpose {
+            Purpose::Ask(target) | Purpose::NewDraft(target) => Some(target),
+            Purpose::EditDraft(_) => None,
+        }
+    }
+}
+
+/// What typed text is for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Purpose {
+    Ask(Target),
+    NewDraft(Target),
+    EditDraft(u64),
+}
+
+/// Text to ask for, which the event loop asks Rex's palette for.
+pub struct InputRequest {
+    pub purpose: Purpose,
+    pub title: String,
+    pub value: String,
 }
 
 /// The last question asked, and its answer once it comes.
@@ -149,6 +177,18 @@ pub struct App {
     /// The agent and model that answer questions, such as `claude sonnet`.
     pub agent: String,
     pub composer: Option<Composer>,
+    /// Text the event loop is to ask Rex's palette for, and whether the palette can ask.
+    pub input: Option<InputRequest>,
+    pub rex_palette: bool,
+    /// The pull request's review threads, and the reviewer's drafts.
+    pub threads: Vec<Thread>,
+    pub drafts: Drafts,
+    /// A draft to edit in `$EDITOR`, which the event loop opens.
+    pub external_edit: Option<u64>,
+    /// A full comment or thread, with the first line shown, and a passing message.
+    pub popup: Option<(String, String)>,
+    pub popup_scroll: usize,
+    pub notice: Option<String>,
     pub asked: Option<Asked>,
     /// Whether the user asked a question that no agent has taken yet.
     pub ask: bool,
@@ -208,7 +248,14 @@ impl App {
             totals[slot] += *count;
             totals[3] += *count;
         }
-        let rows = rows::build(&state.files, &code, style, &marks);
+        let comments = state
+            .pull_request
+            .as_ref()
+            .map_or(&[][..], |pull_request| &pull_request.comments[..]);
+        let threads = comments::threads(comments);
+        let mut rows = rows::build(&state.files, &code, style, &marks);
+        let drafts = Drafts::in_memory();
+        comments::attach(&mut rows, &state.files, comments, &threads, &drafts, true);
         let mut app = Self {
             rows,
             view: View::Tree,
@@ -254,6 +301,14 @@ impl App {
             viewed_error: None,
             agent: String::new(),
             composer: None,
+            input: None,
+            rex_palette: false,
+            threads,
+            drafts: Drafts::in_memory(),
+            external_edit: None,
+            popup: None,
+            popup_scroll: 0,
+            notice: None,
             asked: None,
             ask: false,
             show_answer: false,
@@ -286,8 +341,12 @@ impl App {
         let mut next = App::new(state, label, self.style, keymap, self.mode, None, viewed);
         next.focus = self.focus;
         next.can_regenerate = self.can_regenerate;
-        // The last question stays, since its answer may still be on its way.
+        // The last question stays, since its answer may still be on its way, and so do
+        // the drafts, which may sit on lines the new diff still has.
         next.agent = std::mem::take(&mut self.agent);
+        next.rex_palette = self.rex_palette;
+        next.drafts = std::mem::replace(&mut self.drafts, Drafts::in_memory());
+        next.rebuild();
         next.asked = self.asked.take();
         next.questions = self.questions;
         next.diff_area = self.diff_area;
@@ -308,7 +367,7 @@ impl App {
         } else {
             80
         };
-        let rows = narrative::build(
+        let mut rows = narrative::build(
             &self.state.files,
             &self.code,
             &walkthrough,
@@ -316,6 +375,7 @@ impl App {
             width,
             &self.marks,
         );
+        self.attach_comments(&mut rows, false);
         let tree = std::mem::replace(&mut self.rows, rows);
         if self.view == View::Tree {
             self.stash = Some(Stash {
@@ -354,10 +414,11 @@ impl App {
         self.can_regenerate && !self.state.files.is_empty() && !self.generating()
     }
 
-    fn open_composer(&mut self, target: Target) {
+    pub fn open_composer(&mut self, purpose: Purpose, title: String, text: String) {
         self.composer = Some(Composer {
-            target,
-            text: String::new(),
+            purpose,
+            title,
+            text,
         });
     }
 
@@ -369,18 +430,8 @@ impl App {
         match key.code {
             KeyCode::Esc => self.composer = None,
             KeyCode::Enter if !composer.text.trim().is_empty() => {
-                let Composer { target, text } = self.composer.take().expect("composing");
-                self.questions += 1;
-                self.asked = Some(Asked {
-                    id: self.questions,
-                    target,
-                    question: text.trim().to_owned(),
-                    answer: None,
-                    started: Instant::now(),
-                });
-                self.ask = true;
-                self.show_answer = true;
-                self.answer_scroll = 0;
+                let Composer { purpose, text, .. } = self.composer.take().expect("composing");
+                self.finish_input(purpose, text);
             }
             KeyCode::Backspace => {
                 composer.text.pop();
@@ -665,14 +716,130 @@ impl App {
 
     fn build_walkthrough_rows(&self, width: u16) -> Option<Rows> {
         let walkthrough = self.walkthrough.as_ref()?;
-        Some(narrative::build(
+        let mut rows = narrative::build(
             &self.state.files,
             &self.code,
             walkthrough,
             self.style,
             width,
             &self.marks,
-        ))
+        );
+        self.attach_comments(&mut rows, false);
+        Some(rows)
+    }
+
+    /// Puts review threads and drafts under their lines; `tree` also shows drafts
+    /// whose line is gone under their file.
+    fn attach_comments(&self, rows: &mut Rows, tree: bool) {
+        let comments = self
+            .state
+            .pull_request
+            .as_ref()
+            .map_or(&[][..], |pull_request| &pull_request.comments[..]);
+        comments::attach(
+            rows,
+            &self.state.files,
+            comments,
+            &self.threads,
+            &self.drafts,
+            tree,
+        );
+    }
+
+    /// Takes the pull request's saved drafts.
+    pub fn set_drafts(&mut self, drafts: Drafts) {
+        self.drafts = drafts;
+        self.rebuild();
+    }
+
+    /// The comment card the cursor is on, if any.
+    fn comment_at_cursor(&self) -> Option<CommentRef> {
+        match self.rows.rows.get(self.cursor)? {
+            Row::Comment { reference, .. } => Some(*reference),
+            _ => None,
+        }
+    }
+
+    fn draft_at_cursor(&self) -> Option<u64> {
+        match self.comment_at_cursor()? {
+            CommentRef::Draft(id) => Some(id),
+            CommentRef::Thread(_) => None,
+        }
+    }
+
+    /// Asks for text: in Rex's palette when it can ask, or else in the composer.
+    fn request_input(&mut self, purpose: Purpose, title: String, value: String) {
+        match self.rex_palette {
+            true => {
+                self.input = Some(InputRequest {
+                    purpose,
+                    title,
+                    value,
+                })
+            }
+            false => self.open_composer(purpose, title, value),
+        }
+    }
+
+    /// Takes the text asked for.
+    pub fn finish_input(&mut self, purpose: Purpose, text: String) {
+        let text = text.trim().to_owned();
+        if text.is_empty() {
+            return;
+        }
+        match purpose {
+            Purpose::Ask(target) => self.ask_about(target, text),
+            Purpose::NewDraft(target) => {
+                self.drafts.add(Draft {
+                    id: 0,
+                    path: target.path,
+                    line: target.line,
+                    old_side: target.old_side,
+                    start_line: None,
+                    body: text,
+                });
+                self.rebuild();
+            }
+            Purpose::EditDraft(id) => {
+                self.drafts.edit(id, text);
+                self.rebuild();
+            }
+        }
+    }
+
+    fn ask_about(&mut self, target: Target, question: String) {
+        self.questions += 1;
+        self.asked = Some(Asked {
+            id: self.questions,
+            target,
+            question,
+            answer: None,
+            started: Instant::now(),
+        });
+        self.ask = true;
+        self.show_answer = true;
+        self.answer_scroll = 0;
+    }
+
+    /// The whole of the comment card under the cursor, for the popup.
+    fn comment_text(&self, reference: CommentRef) -> Option<(String, String)> {
+        match reference {
+            CommentRef::Draft(id) => {
+                let draft = self.drafts.get(id)?;
+                Some((format!("Draft on {}", draft.label()), draft.body.clone()))
+            }
+            CommentRef::Thread(index) => {
+                let comments = &self.state.pull_request.as_ref()?.comments;
+                let thread = self.threads.get(index)?;
+                let first = &comments[thread.first];
+                let body = std::iter::once(thread.first)
+                    .chain(thread.replies.iter().copied())
+                    .map(|index| format!("{}:\n{}", comments[index].author, comments[index].body))
+                    .collect::<Vec<_>>()
+                    .join("\n\n");
+                Some((format!("{}:{}", first.path, first.line), body))
+            }
+        }
     }
 
     /// Rewraps the walkthrough for a new width, keeping the place within the selected item.
@@ -833,7 +1000,8 @@ impl App {
 
     /// Rebuilds the rows of both views after the style or the viewed marks change.
     fn rebuild(&mut self) {
-        let tree = rows::build(&self.state.files, &self.code, self.style, &self.marks);
+        let mut tree = rows::build(&self.state.files, &self.code, self.style, &self.marks);
+        self.attach_comments(&mut tree, true);
         let (active, stashed) = match self.view {
             View::Tree => {
                 let width = self.stash.as_ref().map(|stash| stash.rows.wrap_width);
@@ -883,8 +1051,17 @@ impl App {
             self.quit = true;
             return;
         }
+        self.notice = None;
         if self.composer.is_some() {
             self.compose(key);
+            return;
+        }
+        if self.popup.is_some() {
+            match self.keymap.action(key) {
+                Some(Action::MoveDown) => self.popup_scroll += 1,
+                Some(Action::MoveUp) => self.popup_scroll = self.popup_scroll.saturating_sub(1),
+                _ => self.popup = None,
+            }
             return;
         }
         if self.show_answer {
@@ -933,8 +1110,44 @@ impl App {
             Action::Regenerate => self.regenerate = self.may_regenerate(),
             Action::Refresh => self.refresh = true,
             Action::Ask => {
-                if let Some(target) = self.target_at(self.cursor, self.cursor_old) {
-                    self.open_composer(target);
+                // A draft is asked about as it is, as Codiff's Ask does.
+                if let Some(draft) = self.draft_at_cursor().and_then(|id| self.drafts.get(id)) {
+                    let target = Target {
+                        path: draft.path.clone(),
+                        section: 0,
+                        line: draft.line,
+                        old_side: draft.old_side,
+                    };
+                    let question = draft.body.clone();
+                    self.ask_about(target, question);
+                } else if let Some(target) = self.target_at(self.cursor, self.cursor_old) {
+                    let title = format!("Ask {} about {}", self.agent, target.label());
+                    self.request_input(Purpose::Ask(target), title, String::new());
+                }
+            }
+            Action::Comment => match (
+                &self.state.pull_request,
+                self.target_at(self.cursor, self.cursor_old),
+            ) {
+                (None, _) => self.notice = Some("Comments are for pull requests.".to_owned()),
+                (Some(_), Some(target)) => {
+                    let title = format!("Comment on {}", target.label());
+                    self.request_input(Purpose::NewDraft(target), title, String::new());
+                }
+                (Some(_), None) => {}
+            },
+            Action::EditComment => {
+                if let Some(draft) = self.draft_at_cursor().and_then(|id| self.drafts.get(id)) {
+                    let title = format!("Edit the comment on {}", draft.label());
+                    let (id, body) = (draft.id, draft.body.clone());
+                    self.request_input(Purpose::EditDraft(id), title, body);
+                }
+            }
+            Action::EditCommentExternally => self.external_edit = self.draft_at_cursor(),
+            Action::DeleteComment => {
+                if let Some(id) = self.draft_at_cursor() {
+                    self.drafts.remove(id);
+                    self.rebuild();
                 }
             }
             Action::SwitchSide => {
@@ -966,7 +1179,15 @@ impl App {
             Action::PreviousHunk => self.step_hunk(false),
             Action::NextChapter => self.step_chapter(true),
             Action::PreviousChapter => self.step_chapter(false),
-            Action::Select => {}
+            Action::Select => {
+                if let Some(text) = self
+                    .comment_at_cursor()
+                    .and_then(|reference| self.comment_text(reference))
+                {
+                    self.popup = Some(text);
+                    self.popup_scroll = 0;
+                }
+            }
         }
     }
 
@@ -1050,7 +1271,8 @@ impl App {
                 self.click_header(row);
                 // A click on code asks about that line, on the side clicked.
                 if let Some(target) = self.target_at(row, self.cursor_old) {
-                    self.open_composer(target);
+                    let title = format!("Ask {} about {}", self.agent, target.label());
+                    self.request_input(Purpose::Ask(target), title, String::new());
                 }
             }
             _ => {}

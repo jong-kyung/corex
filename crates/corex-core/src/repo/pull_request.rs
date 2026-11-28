@@ -33,6 +33,24 @@ pub struct PullRequest {
     /// The files the reviewer has marked viewed on GitHub, when GitHub could say for this
     /// head.
     pub viewed: Option<BTreeSet<String>>,
+    /// Review comments still in a thread nobody resolved, on lines the diff still has.
+    pub comments: Vec<ReviewComment>,
+}
+
+/// A comment of a pull request review, on one line or ending on it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReviewComment {
+    pub id: u64,
+    /// The comment this one answers, which starts its thread.
+    pub in_reply_to: Option<u64>,
+    pub author: String,
+    pub body: String,
+    pub path: String,
+    pub line: u32,
+    /// Whether the line is on the old side of the diff, as GitHub's LEFT.
+    pub old_side: bool,
+    /// Where a comment on several lines starts.
+    pub start_line: Option<u32>,
 }
 
 /// Reads the pull request's files and details. The repository must have a remote for
@@ -95,6 +113,7 @@ pub fn read(root: &Path, reference: &PullRequestRef) -> Result<(Vec<ChangedFile>
         head_sha,
         author: metadata["user"]["login"].as_str().map(str::to_owned),
         node_id: metadata["node_id"].as_str().unwrap_or_default().to_owned(),
+        comments: read_comments(root, reference)?,
     };
     Ok((files, pull_request))
 }
@@ -110,6 +129,105 @@ fn read_metadata(root: &Path, reference: &PullRequestRef) -> Result<Value> {
         None,
     )?)
     .context("gh returned pull request details that aren't JSON")
+}
+
+/// The review comments of unresolved threads, without those whose line the diff no
+/// longer has, which GitHub calls outdated, as Codiff hides them.
+fn read_comments(root: &Path, reference: &PullRequestRef) -> Result<Vec<ReviewComment>> {
+    let path = format!(
+        "repos/{}/{}/pulls/{}/comments?per_page=100",
+        reference.owner, reference.repo, reference.number
+    );
+    let pages: Value = serde_json::from_slice(&gh(root, &["--paginate", "--slurp", &path], None)?)
+        .context("gh returned review comments that aren't JSON")?;
+    // Without the resolved threads, every comment shows, which is better than none.
+    let resolved = resolved_comment_ids(root, reference).unwrap_or_default();
+    Ok(pages
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|page| page.as_array().into_iter().flatten())
+        .filter_map(|comment| {
+            let id = comment["id"].as_u64()?;
+            if resolved.contains(&id) {
+                return None;
+            }
+            Some(ReviewComment {
+                id,
+                in_reply_to: comment["in_reply_to_id"].as_u64(),
+                author: comment["user"]["login"]
+                    .as_str()
+                    .unwrap_or("GitHub user")
+                    .to_owned(),
+                body: comment["body"]
+                    .as_str()
+                    .filter(|body| !body.is_empty())?
+                    .to_owned(),
+                path: comment["path"].as_str()?.to_owned(),
+                line: u32::try_from(comment["line"].as_u64()?).ok()?,
+                old_side: comment["side"] == "LEFT",
+                start_line: comment["start_line"]
+                    .as_u64()
+                    .and_then(|line| u32::try_from(line).ok()),
+            })
+        })
+        .collect())
+}
+
+const RESOLVED_THREADS_QUERY: &str =
+    "query($owner: String!, $repo: String!, $number: Int!, $cursor: String) {
+  repository(owner: $owner, name: $repo) {
+    pullRequest(number: $number) {
+      reviewThreads(first: 100, after: $cursor) {
+        nodes { comments(first: 100) { nodes { databaseId } } isResolved }
+        pageInfo { endCursor hasNextPage }
+      }
+    }
+  }
+}";
+
+/// The ids of every comment in a resolved review thread.
+fn resolved_comment_ids(root: &Path, reference: &PullRequestRef) -> Result<BTreeSet<u64>> {
+    let mut ids = BTreeSet::new();
+    let mut cursor: Option<String> = None;
+    loop {
+        let mut args = vec![
+            "graphql".to_owned(),
+            "-f".to_owned(),
+            format!("query={RESOLVED_THREADS_QUERY}"),
+            "-f".to_owned(),
+            format!("owner={}", reference.owner),
+            "-f".to_owned(),
+            format!("repo={}", reference.repo),
+            "-F".to_owned(),
+            format!("number={}", reference.number),
+        ];
+        if let Some(cursor) = &cursor {
+            args.extend(["-f".to_owned(), format!("cursor={cursor}")]);
+        }
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        let response: Value = serde_json::from_slice(&gh(root, &args, None)?)?;
+        let threads = &response["data"]["repository"]["pullRequest"]["reviewThreads"];
+        for thread in threads["nodes"].as_array().into_iter().flatten() {
+            if thread["isResolved"] == true {
+                ids.extend(
+                    thread["comments"]["nodes"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|comment| comment["databaseId"].as_u64()),
+                );
+            }
+        }
+        let page = &threads["pageInfo"];
+        match (page["hasNextPage"].as_bool(), page["endCursor"].as_str()) {
+            (Some(true), Some(next)) if Some(next) != cursor.as_deref() => {
+                cursor = Some(next.to_owned())
+            }
+            _ => break,
+        }
+    }
+    Ok(ids)
 }
 
 const VIEWED_FILES_QUERY: &str =
