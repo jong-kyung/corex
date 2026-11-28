@@ -257,25 +257,7 @@ fn event_loop(terminal: &mut DefaultTerminal, mut app: App, mut session: Session
             }
             app.update(update);
         }
-        // A new question goes first, replacing one still waiting and stopping its agent,
-        // so an answer that just came in for the old one is dropped with it.
-        if std::mem::take(&mut app.ask)
-            && let Some(asked) = &app.asked
-        {
-            session.asking = None;
-            session.asking = Some(Asking::start(
-                &session.settings,
-                &app.state,
-                session.source.as_ref(),
-                &asked.target,
-                &asked.question,
-                asked.id,
-            ));
-        }
-        if let Some((id, answer)) = session.asking.as_ref().and_then(Asking::poll) {
-            session.asking = None;
-            app.answer(id, answer);
-        }
+        // Text from the palette comes first, since it can be a question to start below.
         if session.palette.is_none()
             && let Some(request) = app.input.take()
         {
@@ -298,6 +280,25 @@ fn event_loop(terminal: &mut DefaultTerminal, mut app: App, mut session: Session
                     app.notice = Some(format!("Rex couldn't ask ({reason}), so corex asks here."));
                 }
             }
+        }
+        // A new question goes first, replacing one still waiting and stopping its agent,
+        // so an answer that just came in for the old one is dropped with it.
+        if std::mem::take(&mut app.ask)
+            && let Some(asked) = &app.asked
+        {
+            session.asking = None;
+            session.asking = Some(Asking::start(
+                &session.settings,
+                &app.state,
+                session.source.as_ref(),
+                &asked.target,
+                &asked.question,
+                asked.id,
+            ));
+        }
+        if let Some((id, answer)) = session.asking.as_ref().and_then(Asking::poll) {
+            session.asking = None;
+            app.answer(id, answer);
         }
         if let Some(id) = app.external_edit.take()
             && let Some(draft) = app.drafts.get(id)

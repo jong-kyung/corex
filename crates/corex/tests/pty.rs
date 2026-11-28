@@ -1071,3 +1071,31 @@ fn without_rex_palette_corex_asks_and_keeps_the_draft() {
     session.send(b"q");
     assert!(session.wait_exit().success());
 }
+
+#[test]
+fn a_question_typed_in_rex_palette_is_asked_at_once() {
+    let repo = review();
+    repo.git(&["remote", "add", "origin", "git@github.com:owner/repo.git"]);
+    let gh = fake_gh();
+    let (_rex, rex) = fake_program("rex", r#"echo '{"text":"Why rename?"}'"#);
+    let claude = fake_claude(
+        r#"echo '{"type":"result","is_error":false,"result":"","structured_output":{"version":1,"reply":"Because of the new name."}}'"#,
+    );
+    let claude_program = claude.path().join("claude");
+    let state_home = TempDir::new().unwrap();
+    let env = [
+        ("REX_BLOCK", "block"),
+        ("COREX_REX_PATH", rex.as_str()),
+        ("COREX_CLAUDE_PATH", claude_program.to_str().unwrap()),
+    ];
+    let mut session = open_pull_request(&repo, &gh, &state_home, &env);
+    session.wait_for("fn pr() {}");
+    // Nothing else happens after the palette answers, and nothing is pressed meanwhile.
+    session.send(b"ja");
+    session.wait_for("Because of the new name.");
+    // The first key closes the answer.
+    session.send(b"\x1b");
+    session.wait_until("the answer closed", |frame| !frame.contains("Because of"));
+    session.send(b"q");
+    assert!(session.wait_exit().success());
+}
