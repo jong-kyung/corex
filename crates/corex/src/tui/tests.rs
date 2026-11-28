@@ -1463,3 +1463,36 @@ fn a_comment_popup_takes_the_mouse() {
     );
     assert_eq!(app.popup_scroll, 1, "the wheel scrolls the thread");
 }
+
+#[test]
+fn a_viewed_file_hides_its_drafts_without_calling_them_outdated() {
+    let mut app = pull_request_app(Vec::new());
+    let mut drafts = super::comments::Drafts::in_memory();
+    drafts.add(draft(
+        "src/main.rs",
+        2,
+        Some("    println!(\"hello\");"),
+        "Fits",
+    ));
+    drafts.add(draft("src/main.rs", 900, None, "Gone"));
+    app.set_drafts(drafts);
+    render(&mut app, 110, 40);
+    let header = app
+        .rows
+        .rows
+        .iter()
+        .position(|row| matches!(row, super::rows::Row::File(2)))
+        .unwrap();
+    move_to(&mut app, header);
+    press(&mut app, KeyCode::Char('v'));
+    let screen = render(&mut app, 110, 40);
+    assert!(screen.contains("▸ src/main.rs"), "{screen}");
+    assert!(
+        !screen.contains("Fits"),
+        "a draft that fits hides with its file:\n{screen}"
+    );
+    assert!(
+        screen.contains("✎ draft: Gone  (outdated)"),
+        "one whose line is gone still shows"
+    );
+}

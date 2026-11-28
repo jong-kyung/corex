@@ -255,7 +255,15 @@ impl App {
         let threads = comments::threads(comments);
         let mut rows = rows::build(&state.files, &code, style, &marks);
         let drafts = Drafts::in_memory();
-        comments::attach(&mut rows, &state.files, comments, &threads, &drafts, true);
+        comments::attach(
+            &mut rows,
+            &state.files,
+            &code,
+            comments,
+            &threads,
+            &drafts,
+            true,
+        );
         let mut app = Self {
             rows,
             view: View::Tree,
@@ -740,6 +748,7 @@ impl App {
         comments::attach(
             rows,
             &self.state.files,
+            &self.code,
             comments,
             &self.threads,
             &self.drafts,

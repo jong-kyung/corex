@@ -9,7 +9,7 @@ use corex_core::repo::ChangedFile;
 use corex_core::repo::pull_request::ReviewComment;
 use serde::{Deserialize, Serialize};
 
-use super::rows::{CodeLine, Row, Rows};
+use super::rows::{Code, CodeLine, Row, Rows};
 use super::viewed::replace_file;
 
 /// Lines of a comment's body a card shows before the rest waits for the popup.
@@ -245,12 +245,15 @@ fn row_lines(row: &Row) -> Vec<(bool, u32, &str)> {
 }
 
 /// Puts each thread and draft under the first row of its line. A draft fits a line only
-/// with the code it was written on, so one whose code moved or whose line is gone shows,
-/// in the file tree, under its file's header as outdated, and one whose file left the
-/// pull request at the top. The item and hunk starts move with their rows.
+/// with the code it was written on, in the diff whether or not it is on screen, so one
+/// whose code moved or whose line is gone shows, in the file tree, under its file's header
+/// as outdated, and one whose file left the pull request at the top. A draft that fits
+/// a hidden line, such as in a collapsed file, hides with it. The item and hunk starts
+/// move with their rows.
 pub fn attach(
     rows: &mut Rows,
     files: &[ChangedFile],
+    code: &Code,
     comments: &[ReviewComment],
     threads: &[Thread],
     drafts: &Drafts,
@@ -294,11 +297,24 @@ pub fn attach(
             }
         }
     }
-    let unplaced = |path: &str| -> Vec<&Draft> {
+    // Whether a draft fits a line of its file's diff, shown or not.
+    let fits = |at: usize, draft: &Draft| {
+        code.get(at).into_iter().flatten().flatten().any(|hunk| {
+            hunk.lines.iter().any(|code_line| {
+                anchors(&code_line.line, draft.old_side)
+                    .is_some_and(|(_, number)| number == draft.line)
+                    && draft
+                        .text
+                        .as_deref()
+                        .is_none_or(|text| text == code_line.line.text)
+            })
+        })
+    };
+    let outdated = |at: usize| -> Vec<&Draft> {
         drafts
             .drafts
             .iter()
-            .filter(|draft| draft.path == path && !placed.contains(&CommentRef::Draft(draft.id)))
+            .filter(|draft| draft.path == files[at].path && !fits(at, draft))
             .collect()
     };
 
@@ -340,7 +356,7 @@ pub fn attach(
         };
         rows.rows.push(row);
         if let Some(at) = header {
-            for draft in unplaced(&files[at].path) {
+            for draft in outdated(at) {
                 push_card(
                     &mut rows.rows,
                     CommentRef::Draft(draft.id),
