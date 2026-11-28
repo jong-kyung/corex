@@ -6,7 +6,11 @@ use crate::agent::Agent;
 
 /// Review Git changes with narrative LLM walkthroughs inside Rex.
 #[derive(Debug, Parser)]
-#[command(name = "corex", version)]
+#[command(
+    name = "corex",
+    version,
+    after_help = "Run `corex install` to open corex from Rex with shift+cmd+r, and `corex uninstall` to remove it."
+)]
 pub struct Cli {
     /// What to review: a repository path, a commit, a branch, a `base..head` range,
     /// or a pull request as `pr 75`, `#75`, or a URL. Defaults to local changes.

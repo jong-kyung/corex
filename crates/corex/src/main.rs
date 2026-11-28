@@ -3,6 +3,7 @@ mod ask;
 mod cli;
 mod config;
 mod generation;
+mod install;
 mod palette;
 mod tui;
 mod viewed_sync;
@@ -18,7 +19,14 @@ use corex_core::source::{Source, parse_target};
 use crate::cli::Cli;
 
 fn main() -> ExitCode {
-    match run(Cli::parse()) {
+    // A branch named `install` is still reviewed as `corex refs/heads/install`.
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let ran = match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+        ["install"] => install::install(),
+        ["uninstall"] => install::uninstall(),
+        _ => run(Cli::parse()),
+    };
+    match ran {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("corex: {error:#}");
