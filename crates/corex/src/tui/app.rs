@@ -16,7 +16,7 @@ use super::keys::{Action, Keymap};
 use super::narrative::{self, Outline};
 use super::rows::{self, Code, DiffStyle, Row, Rows};
 use super::tree::{self, Entry};
-use super::viewed::{self, Marks, Viewed};
+use super::viewed::{self, Change, FileMarks, Marks, Viewed};
 use crate::agent::Progress;
 use crate::ask::Target;
 use crate::generation::Update;
@@ -144,7 +144,7 @@ pub struct App {
     pub refresh_error: Option<String>,
     /// Pull request files whose viewed mark the reviewer changed, waiting to go to
     /// GitHub, and why the last one couldn't.
-    pub viewed_sync: Vec<(String, bool)>,
+    pub viewed_sync: Vec<Change>,
     pub viewed_error: Option<String>,
     /// The agent and model that answer questions, such as `claude sonnet`.
     pub agent: String,
@@ -733,6 +733,7 @@ impl App {
                     })
                     .collect();
                 let all_viewed = cards.iter().all(|(_, _, viewed)| *viewed);
+                let before = self.viewed.clone();
                 for (file, hunks, viewed) in cards {
                     if viewed == all_viewed {
                         self.viewed.toggle_hunks(
@@ -742,7 +743,7 @@ impl App {
                         );
                     }
                 }
-                self.refresh_marks();
+                self.refresh_marks(&before);
             }
         }
     }
@@ -760,20 +761,27 @@ impl App {
     }
 
     fn toggle_file_viewed(&mut self, file: usize) {
+        let before = self.viewed.clone();
         self.viewed
             .toggle_file(&self.state.files[file], &self.fingerprints[file]);
-        self.refresh_marks();
+        self.refresh_marks(&before);
     }
 
-    /// Recomputes the marks after the reviewer changed one, and queues each file whose
-    /// whole-file mark flipped for GitHub when this is a pull request.
-    fn refresh_marks(&mut self) {
-        let before = std::mem::take(&mut self.marks.files);
+    /// Recomputes the marks after the reviewer changed them from `before`, and queues
+    /// each file whose whole-file mark flipped for GitHub when this is a pull request,
+    /// with its own marks before and after, so a failure can bring back card marks too.
+    fn refresh_marks(&mut self, before: &Viewed) {
+        let was = std::mem::take(&mut self.marks.files);
         self.marks = Marks::new(&self.viewed, &self.state.files, &self.fingerprints);
         if self.state.pull_request.is_some() {
-            for ((file, was), now) in self.state.files.iter().zip(before).zip(&self.marks.files) {
+            for ((file, was), now) in self.state.files.iter().zip(was).zip(&self.marks.files) {
                 if was != *now {
-                    self.viewed_sync.push((file.path.clone(), *now));
+                    self.viewed_sync.push(Change {
+                        path: file.path.clone(),
+                        viewed: *now,
+                        before: before.file_marks(file),
+                        after: self.viewed.file_marks(file),
+                    });
                 }
             }
         }
@@ -796,11 +804,11 @@ impl App {
         }
     }
 
-    /// Puts a file back as GitHub has it after saving the reviewer's mark failed.
-    pub fn restore_viewed(&mut self, path: &str, viewed: bool, error: String) {
+    /// Puts a file's marks back as GitHub last had them after saving the reviewer's mark
+    /// failed.
+    pub fn restore_viewed(&mut self, path: &str, marks: &FileMarks, error: String) {
         if let Some(index) = self.state.files.iter().position(|file| file.path == path) {
-            self.viewed
-                .set_file(&self.state.files[index], &self.fingerprints[index], viewed);
+            self.viewed.put_file_marks(&self.state.files[index], marks);
             self.marks = Marks::new(&self.viewed, &self.state.files, &self.fingerprints);
             self.rebuild();
         }
@@ -814,9 +822,10 @@ impl App {
         match self.rows.rows.get(row).cloned() {
             Some(Row::File(file)) => self.toggle_file_viewed(file),
             Some(Row::Card { file, hunks, .. }) => {
+                let before = self.viewed.clone();
                 self.viewed
                     .toggle_hunks(&self.state.files[file], &self.fingerprints[file], &hunks);
-                self.refresh_marks();
+                self.refresh_marks(&before);
             }
             _ => {}
         }

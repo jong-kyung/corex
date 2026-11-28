@@ -8,17 +8,17 @@ use std::thread::JoinHandle;
 
 use corex_core::repo::pull_request::{PullRequest, set_viewed};
 
+use crate::tui::viewed::{Change, FileMarks};
+
 struct Job {
     root: PathBuf,
     pull_request: PullRequest,
-    path: String,
-    viewed: bool,
+    change: Change,
 }
 
 /// A saved mark, or why it wasn't saved.
 pub struct Saved {
-    pub path: String,
-    pub viewed: bool,
+    pub change: Change,
     pub result: Result<(), String>,
 }
 
@@ -29,34 +29,41 @@ pub struct ViewedSync {
     ledger: Ledger,
 }
 
-/// For each file, the marks sent and not yet answered, and the mark GitHub last
-/// confirmed, which a failure goes back to.
+/// For each file, the marks sent and not yet answered, and its marks as GitHub last
+/// confirmed them, which a failure goes back to.
 #[derive(Default)]
 struct Ledger {
     pending: HashMap<String, usize>,
-    confirmed: HashMap<String, bool>,
+    confirmed: HashMap<String, FileMarks>,
 }
 
 impl Ledger {
-    fn sent(&mut self, path: &str, viewed: bool) {
-        let pending = self.pending.entry(path.to_owned()).or_default();
-        // With nothing on its way, GitHub has what the file showed before this mark.
+    fn sent(&mut self, change: &Change) {
+        let pending = self.pending.entry(change.path.clone()).or_default();
+        // With nothing on its way, GitHub has what the file showed before this change.
         if *pending == 0 {
-            self.confirmed.insert(path.to_owned(), !viewed);
+            self.confirmed
+                .insert(change.path.clone(), change.before.clone());
         }
         *pending += 1;
     }
 
-    /// Takes GitHub's answer to a mark, and returns the mark the file should go back to
-    /// once the last one sent has failed.
-    fn answered(&mut self, path: &str, viewed: bool, saved: bool) -> Option<bool> {
-        let pending = self.pending.entry(path.to_owned()).or_default();
+    /// Takes GitHub's answer to a change, and returns the marks the file should go back
+    /// to once the last change sent has failed.
+    fn answered(&mut self, change: &Change, saved: bool) -> Option<FileMarks> {
+        let pending = self.pending.entry(change.path.clone()).or_default();
         *pending = pending.saturating_sub(1);
         if saved {
-            self.confirmed.insert(path.to_owned(), viewed);
+            self.confirmed
+                .insert(change.path.clone(), change.after.clone());
             return None;
         }
-        (*pending == 0).then(|| self.confirmed.get(path).copied().unwrap_or(!viewed))
+        (*pending == 0).then(|| {
+            self.confirmed
+                .get(&change.path)
+                .cloned()
+                .unwrap_or_else(|| change.before.clone())
+        })
     }
 
     fn busy(&self) -> bool {
@@ -70,13 +77,10 @@ impl ViewedSync {
         let (results, saved) = mpsc::channel();
         let thread = std::thread::spawn(move || {
             for job in queue {
-                let result = set_viewed(&job.root, &job.pull_request, &job.path, job.viewed)
+                let change = job.change;
+                let result = set_viewed(&job.root, &job.pull_request, &change.path, change.viewed)
                     .map_err(|error| format!("{error:#}"));
-                let saved = Saved {
-                    path: job.path,
-                    viewed: job.viewed,
-                    result,
-                };
+                let saved = Saved { change, result };
                 if results.send(saved).is_err() {
                     break;
                 }
@@ -90,25 +94,22 @@ impl ViewedSync {
         }
     }
 
-    pub fn send(&mut self, root: PathBuf, pull_request: PullRequest, path: String, viewed: bool) {
-        self.ledger.sent(&path, viewed);
+    pub fn send(&mut self, root: PathBuf, pull_request: PullRequest, change: Change) {
+        self.ledger.sent(&change);
         if let Some(jobs) = &self.jobs {
             let _ = jobs.send(Job {
                 root,
                 pull_request,
-                path,
-                viewed,
+                change,
             });
         }
     }
 
-    /// The next answer from GitHub, with the mark to restore when the last mark of its
-    /// file failed. A failure with a later mark on its way leaves the file alone.
-    pub fn poll(&mut self) -> Option<(Saved, Option<bool>)> {
+    /// The next answer from GitHub, with the marks to restore when the last change of
+    /// its file failed. A failure with a later change on its way leaves the file alone.
+    pub fn poll(&mut self) -> Option<(Saved, Option<FileMarks>)> {
         let saved = self.saved.try_recv().ok()?;
-        let restore = self
-            .ledger
-            .answered(&saved.path, saved.viewed, saved.result.is_ok());
+        let restore = self.ledger.answered(&saved.change, saved.result.is_ok());
         Some((saved, restore))
     }
 
@@ -131,24 +132,40 @@ impl Drop for ViewedSync {
 mod tests {
     use super::*;
 
+    fn change(viewed: bool, before: &[&str], after: &[&str]) -> Change {
+        let marks = |keys: &[&str]| {
+            keys.iter()
+                .map(|key| ((*key).to_owned(), "f".to_owned()))
+                .collect()
+        };
+        Change {
+            path: "a.rs".into(),
+            viewed,
+            before: marks(before),
+            after: marks(after),
+        }
+    }
+
     #[test]
     fn a_failure_goes_back_to_what_github_last_confirmed() {
-        // Two marks that both fail leave the file as it was.
+        // Two changes that both fail leave the file as it was, card marks included.
         let mut ledger = Ledger::default();
-        ledger.sent("a.rs", true);
-        ledger.sent("a.rs", false);
+        let first = change(true, &["hunk:a.rs:h1"], &["file:a.rs"]);
+        let second = change(false, &["file:a.rs"], &[]);
+        ledger.sent(&first);
+        ledger.sent(&second);
         assert_eq!(
-            ledger.answered("a.rs", true, false),
+            ledger.answered(&first, false),
             None,
-            "the second mark decides"
+            "the second change decides"
         );
-        assert_eq!(ledger.answered("a.rs", false, false), Some(false));
+        assert_eq!(ledger.answered(&second, false), Some(first.before.clone()));
         assert!(!ledger.busy());
 
-        // A saved mark followed by a failed one goes back to the saved one.
-        ledger.sent("a.rs", true);
-        ledger.sent("a.rs", false);
-        assert_eq!(ledger.answered("a.rs", true, true), None);
-        assert_eq!(ledger.answered("a.rs", false, false), Some(true));
+        // A saved change followed by a failed one goes back to the saved one.
+        ledger.sent(&first);
+        ledger.sent(&second);
+        assert_eq!(ledger.answered(&first, true), None);
+        assert_eq!(ledger.answered(&second, false), Some(first.after.clone()));
     }
 }

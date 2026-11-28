@@ -170,9 +170,10 @@ impl Session {
     /// Takes the viewed marks GitHub has saved, and undoes one it couldn't.
     fn take_saved(&mut self, app: &mut App) {
         while let Some((saved, restore)) = self.viewed_sync.poll() {
+            let change = &saved.change;
             match (saved.result, restore) {
-                (Ok(()), _) => app.saved_viewed(&saved.path, saved.viewed),
-                (Err(error), Some(viewed)) => app.restore_viewed(&saved.path, viewed, error),
+                (Ok(()), _) => app.saved_viewed(&change.path, change.viewed),
+                (Err(error), Some(marks)) => app.restore_viewed(&change.path, &marks, error),
                 // A later mark of the same file decides what it ends up as.
                 (Err(_), None) => {}
             }
@@ -256,11 +257,9 @@ fn event_loop(terminal: &mut DefaultTerminal, mut app: App, mut session: Session
             app.answer(id, answer);
         }
         if let Some(pull_request) = &app.state.pull_request {
-            for (path, viewed) in app.viewed_sync.drain(..) {
+            for change in app.viewed_sync.drain(..) {
                 let root = app.state.root.clone();
-                session
-                    .viewed_sync
-                    .send(root, pull_request.clone(), path, viewed);
+                session.viewed_sync.send(root, pull_request.clone(), change);
             }
         }
         session.take_saved(&mut app);

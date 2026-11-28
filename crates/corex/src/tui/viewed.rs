@@ -67,6 +67,19 @@ pub fn hunk_ids(file: &ChangedFile) -> Vec<String> {
         .collect()
 }
 
+/// A file's own marks, of the whole file or of its hunks, by key.
+pub type FileMarks = BTreeMap<String, String>;
+
+/// A file whose whole-file mark the reviewer flipped, with its marks before and after.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Change {
+    pub path: String,
+    pub viewed: bool,
+    pub before: FileMarks,
+    pub after: FileMarks,
+}
+
+#[derive(Clone)]
 pub struct Viewed {
     /// Where marks are saved, or `None` to keep them in memory only.
     store: Option<PathBuf>,
@@ -134,6 +147,28 @@ impl Viewed {
     }
 
     /// Marks or unmarks a whole file, replacing any marks on its hunks.
+    /// The file's own marks, which [`Viewed::put_file_marks`] can bring back.
+    pub fn file_marks(&self, file: &ChangedFile) -> FileMarks {
+        std::iter::once(file_key(file))
+            .chain(hunk_ids(file).iter().map(|id| hunk_key(id)))
+            .filter_map(|key| self.marks.get(&key).map(|value| (key, value.clone())))
+            .collect()
+    }
+
+    /// Replaces the file's own marks with `marks`.
+    pub fn put_file_marks(&mut self, file: &ChangedFile, marks: &FileMarks) {
+        self.marks.remove(&file_key(file));
+        for id in hunk_ids(file) {
+            self.marks.remove(&hunk_key(&id));
+        }
+        self.marks.extend(
+            marks
+                .iter()
+                .map(|(key, value)| (key.clone(), value.clone())),
+        );
+        self.save();
+    }
+
     /// Marks or unmarks the whole file, as GitHub has it.
     pub fn set_file(&mut self, file: &ChangedFile, fingerprint: &str, viewed: bool) {
         if self.file(file, fingerprint) != viewed {
