@@ -1496,3 +1496,20 @@ fn a_viewed_file_hides_its_drafts_without_calling_them_outdated() {
         "one whose line is gone still shows"
     );
 }
+
+#[test]
+fn the_draft_file_follows_no_link_made_first() {
+    let victim = tempfile::NamedTempFile::new().unwrap();
+    let guess = std::env::temp_dir().join(format!("corex-draft-{}.md", std::process::id()));
+    let _ = std::fs::remove_file(&guess);
+    std::os::unix::fs::symlink(victim.path(), &guess).unwrap();
+    let file = super::draft_file("Why?").unwrap();
+    assert_ne!(file.path(), guess);
+    assert_eq!(std::fs::read_to_string(file.path()).unwrap(), "Why?");
+    assert_eq!(
+        std::fs::read_to_string(victim.path()).unwrap(),
+        "",
+        "the linked file is untouched"
+    );
+    std::fs::remove_file(guess).unwrap();
+}

@@ -53,14 +53,26 @@ impl Asking {
     }
 }
 
+/// The script in a file under a name nobody can guess or have made first, removed when
+/// dropped.
+fn script() -> std::io::Result<tempfile::NamedTempFile> {
+    let mut file = tempfile::Builder::new()
+        .prefix("corex-input-")
+        .suffix(".lua")
+        .tempfile()?;
+    file.write_all(SCRIPT.as_bytes())?;
+    file.flush()?;
+    Ok(file)
+}
+
 fn ask(args: &str) -> Answer {
-    let script = std::env::temp_dir().join(format!("corex-input-{}.lua", std::process::id()));
-    if let Err(error) = std::fs::write(&script, SCRIPT) {
-        return Answer::Unavailable(error.to_string());
-    }
+    let script = match script() {
+        Ok(script) => script,
+        Err(error) => return Answer::Unavailable(error.to_string()),
+    };
     let output = Command::new(program())
         .arg("do")
-        .arg(&script)
+        .arg(script.path())
         .args(["--action", "corex_input", "--args", "-"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -72,7 +84,6 @@ fn ask(args: &str) -> Answer {
             }
             child.wait_with_output()
         });
-    let _ = std::fs::remove_file(&script);
     let output = match output {
         Ok(output) if output.status.success() => output,
         Ok(output) => {
@@ -97,4 +108,23 @@ fn program() -> PathBuf {
         .map(|dir| PathBuf::from(dir).join("rex"))
         .filter(|path| path.is_file())
         .unwrap_or_else(|| PathBuf::from("rex"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_script_file_follows_no_link_made_first() {
+        // A link where a guessable name would have put the script.
+        let victim = tempfile::NamedTempFile::new().unwrap();
+        let guess = std::env::temp_dir().join(format!("corex-input-{}.lua", std::process::id()));
+        let _ = std::fs::remove_file(&guess);
+        std::os::unix::fs::symlink(victim.path(), &guess).unwrap();
+        let file = script().unwrap();
+        assert_ne!(file.path(), guess);
+        assert_eq!(std::fs::read_to_string(file.path()).unwrap(), SCRIPT);
+        assert_eq!(std::fs::read_to_string(victim.path()).unwrap(), "");
+        std::fs::remove_file(guess).unwrap();
+    }
 }

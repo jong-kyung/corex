@@ -376,8 +376,8 @@ pub fn read_walkthrough_file(path: &Path, state: &ReviewState) -> Result<Walkthr
 
 /// Hands the terminal to `$VISUAL` or `$EDITOR` to edit `text`, and takes it back.
 fn edit_externally(screen: &mut DefaultTerminal, text: &str) -> Result<String> {
-    let path = std::env::temp_dir().join(format!("corex-draft-{}.md", std::process::id()));
-    std::fs::write(&path, text)?;
+    let scratch = draft_file(text)?;
+    let path = scratch.path();
     // The same terminal goes back to the shell's screen and returns, which keeps it
     // from asking the terminal where its cursor is.
     terminal::disable_raw_mode()?;
@@ -395,10 +395,9 @@ fn edit_externally(screen: &mut DefaultTerminal, text: &str) -> Result<String> {
         .arg("-c")
         .arg(format!("{editor} \"$1\""))
         .arg("sh")
-        .arg(&path)
+        .arg(path)
         .status();
-    let edited = std::fs::read_to_string(&path);
-    let _ = std::fs::remove_file(&path);
+    let edited = std::fs::read_to_string(path);
     terminal::enable_raw_mode()?;
     execute!(
         stdout(),
@@ -415,6 +414,18 @@ fn edit_externally(screen: &mut DefaultTerminal, text: &str) -> Result<String> {
         Ok(status) => anyhow::bail!("{editor} exited with {status}"),
         Err(error) => anyhow::bail!("could not run {editor}: {error}"),
     }
+}
+
+/// A file holding `text` for the editor, made under a name nobody can guess or have
+/// made first, and removed when dropped.
+fn draft_file(text: &str) -> Result<tempfile::NamedTempFile> {
+    let mut file = tempfile::Builder::new()
+        .prefix("corex-draft-")
+        .suffix(".md")
+        .tempfile()?;
+    file.write_all(text.as_bytes())?;
+    file.flush()?;
+    Ok(file)
 }
 
 /// Starts an agent on the review, handing it `previous` to update.
