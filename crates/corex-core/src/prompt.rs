@@ -23,6 +23,7 @@ const INCLUDED_HUNKS: usize = 12;
 const TIMEOUT_PER_EXTRA_FILE: Duration = Duration::from_secs(1);
 const TIMEOUT_PER_EXTRA_HUNK: Duration = Duration::from_secs(2);
 const MAX_CHAPTERS: usize = 6;
+const MAX_DESCRIPTION_CHARS: usize = 4_000;
 const MAX_STOPS: usize = 14;
 const MAX_HUNKS_PER_GROUP: usize = 14;
 
@@ -205,6 +206,7 @@ fn digest(state: &ReviewState, source: Option<&Source>) -> (String, HashMap<Stri
                     SectionKind::Staged => "staged",
                     SectionKind::Unstaged => "unstaged",
                     SectionKind::Commit => "commit",
+                    SectionKind::PullRequest => "pull-request",
                 },
                 "loadState": match section.load_state {
                     LoadState::Ready => "ready",
@@ -246,13 +248,38 @@ fn digest(state: &ReviewState, source: Option<&Source>) -> (String, HashMap<Stri
     let input = json!({
         "files": files,
         "root": state.root.to_string_lossy(),
-        "source": source_input(source),
+        "source": source_input(state, source),
     });
     (input.to_string(), aliases)
 }
 
-/// What is under review, as a prompt names it.
-pub fn source_input(source: Option<&Source>) -> Value {
+/// What is under review, as a prompt names it. A pull request comes with its title and
+/// its author's description, cut as Codiff cuts it.
+pub fn source_input(state: &ReviewState, source: Option<&Source>) -> Value {
+    if let Some(pull_request) = &state.pull_request {
+        let reference = &pull_request.reference;
+        let mut input = json!({
+            "headSha": pull_request.head_sha,
+            "host": "github.com",
+            "number": reference.number,
+            "owner": reference.owner,
+            "projectPath": format!("{}/{}", reference.owner, reference.repo),
+            "provider": "github",
+            "repo": reference.repo,
+            "title": pull_request.title,
+            "type": "pull-request",
+            "url": reference.url(),
+        });
+        if let Some(description) = &pull_request.description {
+            input["description"] = json!(
+                match description.char_indices().nth(MAX_DESCRIPTION_CHARS) {
+                    Some((end, _)) => format!("{}\n...[truncated]", &description[..end]),
+                    None => description.clone(),
+                }
+            );
+        }
+        return input;
+    }
     match source {
         None => json!({ "type": "working-tree" }),
         Some(Source::Commit(reference)) => json!({ "type": "commit", "ref": reference }),
@@ -264,6 +291,9 @@ pub fn source_input(source: Option<&Source>) -> Value {
             json!({ "type": "range", "baseRef": base, "headRef": head, "symmetric": symmetric })
         }
         Some(Source::Branch(reference)) => json!({ "type": "branch", "ref": reference }),
+        Some(Source::PullRequest(reference)) => {
+            json!({ "type": "pull-request", "url": reference.url() })
+        }
     }
 }
 
@@ -386,6 +416,7 @@ mod tests {
 
     fn state(files: Vec<ChangedFile>) -> ReviewState {
         ReviewState {
+            pull_request: None,
             root: "/repo".into(),
             files,
         }
@@ -474,6 +505,36 @@ mod tests {
             !request(&state, None, None, None)
                 .prompt
                 .contains("Previous walkthrough")
+        );
+    }
+
+    #[test]
+    fn a_pull_request_brings_its_title_and_description() {
+        use crate::repo::pull_request::PullRequest;
+        use crate::source::PullRequestRef;
+        let mut state = state(vec![file("a.rs", &hunk(1, "a"))]);
+        let reference = PullRequestRef {
+            owner: "o".into(),
+            repo: "r".into(),
+            number: 7,
+        };
+        state.pull_request = Some(PullRequest {
+            reference: reference.clone(),
+            title: "Name things".into(),
+            description: Some("x".repeat(4_001)),
+            head_sha: "abc".into(),
+            author: Some("me".into()),
+        });
+        let source = source_input(&state, Some(&Source::PullRequest(reference)));
+        assert_eq!(source["type"], "pull-request");
+        assert_eq!(source["title"], "Name things");
+        assert_eq!(source["headSha"], "abc");
+        assert_eq!(source["url"], "https://github.com/o/r/pull/7");
+        assert!(
+            source["description"]
+                .as_str()
+                .unwrap()
+                .ends_with("x\n...[truncated]")
         );
     }
 

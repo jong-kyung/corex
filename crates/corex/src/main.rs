@@ -80,7 +80,7 @@ fn run(cli: Cli) -> Result<()> {
         (None, None) => tui::Narrative::None,
     };
     let viewed = tui::viewed::Viewed::load(tui::viewed::Viewed::default_store(), &state.root);
-    let label = describe(source.as_ref());
+    let label = describe(source.as_ref(), &state);
     let review = tui::Review {
         state,
         source,
@@ -92,7 +92,13 @@ fn run(cli: Cli) -> Result<()> {
 }
 
 /// Names the review source for the top bar.
-fn describe(source: Option<&Source>) -> String {
+fn describe(source: Option<&Source>, state: &corex_core::repo::ReviewState) -> String {
+    if let Some(pull_request) = &state.pull_request {
+        return format!(
+            "PR #{}: {}",
+            pull_request.reference.number, pull_request.title
+        );
+    }
     match source {
         None => "Local changes".to_owned(),
         Some(Source::Commit(reference)) => format!("Commit {reference}"),
@@ -104,5 +110,6 @@ fn describe(source: Option<&Source>) -> String {
             format!("{base}{}{head}", if *symmetric { "..." } else { ".." })
         }
         Some(Source::Branch(reference)) => format!("Branch against {reference} with local changes"),
+        Some(Source::PullRequest(reference)) => format!("PR #{}", reference.number),
     }
 }

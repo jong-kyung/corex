@@ -193,6 +193,7 @@ mod tests {
             sections: vec![section],
         };
         ReviewState {
+            pull_request: None,
             root: "/repo".into(),
             files: vec![file],
         }

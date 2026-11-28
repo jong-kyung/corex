@@ -754,3 +754,92 @@ fn a_question_about_a_line_gets_the_agents_answer() {
     session.send(b"q");
     assert!(session.wait_exit().success());
 }
+
+/// A stand-in for `gh api` that serves pull request 7 of `owner/repo`, which changes
+/// one line of `src/app.rs`.
+fn fake_gh() -> TempDir {
+    let dir = TempDir::new().unwrap();
+    let write = |name: &str, text: &str| std::fs::write(dir.path().join(name), text).unwrap();
+    write(
+        "pull.json",
+        r#"{"title":"Name the top","body":"\n\nRenames it.","head":{"sha":"abc123"},"user":{"login":"me"}}"#,
+    );
+    write(
+        "files.json",
+        r#"[[{"filename":"src/app.rs","status":"modified","patch":"@@ -1,3 +1,3 @@\n line 1\n-line 2\n+fn pr() {}\n line 3"}]]"#,
+    );
+    write(
+        "diff",
+        "diff --git a/src/app.rs b/src/app.rs\nindex 1111111..2222222 100644\n--- a/src/app.rs\n+++ b/src/app.rs\n@@ -1,3 +1,3 @@\n line 1\n-line 2\n+fn pr() {}\n line 3\n",
+    );
+    let script = dir.path().join("gh");
+    std::fs::write(
+        &script,
+        format!(
+            "#!/bin/sh\necho \"$*\" >> '{0}/calls'\ncase \"$*\" in\n  *v3.diff*) cat '{0}/diff' ;;\n  */files*) cat '{0}/files.json' ;;\n  *) cat '{0}/pull.json' ;;\nesac\n",
+            dir.path().display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    dir
+}
+
+#[test]
+fn a_pull_request_opens_with_codiffs_hunk_ids() {
+    let repo = review();
+    repo.git(&["remote", "add", "origin", "git@github.com:owner/repo.git"]);
+    let gh = fake_gh();
+    let program = gh.path().join("gh");
+    let env = [("COREX_GH_PATH", program.to_str().unwrap())];
+    let outside = TempDir::new().unwrap();
+    let walkthrough = outside.path().join("walkthrough.json");
+    std::fs::write(
+        &walkthrough,
+        r#"{"version":4,"kind":"narrative","title":"T","focus":"F.","chapters":[{"id":"c","title":"Core","icon":"path","blurb":"B.","stops":[{"id":"s1","title":"The rename","importance":"normal","prose":"P.","hunkIds":["src/app.rs:pull-request:7:h1"]}]}]}"#,
+    )
+    .unwrap();
+    let mut session = Session::start_with(
+        &repo,
+        &["--walkthrough-file", walkthrough.to_str().unwrap(), "#7"],
+        None,
+        &TempDir::new().unwrap(),
+        &env,
+    );
+    let screen = session.wait_for("The rename");
+    assert!(screen.contains("PR #7: Name the top"), "{screen}");
+    assert!(
+        screen.contains("fn pr() {}") && !screen.contains("fn top() {}"),
+        "the pull request's diff, not the local one"
+    );
+    let calls = std::fs::read_to_string(gh.path().join("calls")).unwrap();
+    // Every request goes to github.com, whatever GH_HOST says.
+    assert!(
+        calls.contains(
+            "api --hostname github.com -H Accept: application/vnd.github.v3.diff repos/owner/repo/pulls/7"
+        ) && calls.lines().all(|call| call.starts_with("api --hostname github.com ")),
+        "{calls}"
+    );
+    session.send(b"q");
+    assert!(session.wait_exit().success());
+}
+
+#[test]
+fn a_pull_request_from_another_repository_is_refused() {
+    let repo = review();
+    repo.git(&["remote", "add", "origin", "git@github.com:owner/repo.git"]);
+    let gh = fake_gh();
+    let program = gh.path().join("gh");
+    let env = [("COREX_GH_PATH", program.to_str().unwrap())];
+    let mut session = Session::start_with(
+        &repo,
+        &["https://github.com/someone/else/pull/7"],
+        None,
+        &TempDir::new().unwrap(),
+        &env,
+    );
+    session.wait_for_output(
+        "Pull request someone/else does not match a GitHub remote in this repository.",
+    );
+    assert!(!session.wait_exit().success());
+}

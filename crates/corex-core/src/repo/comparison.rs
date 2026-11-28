@@ -51,6 +51,7 @@ pub(super) fn resolve(root: &Path, source: &Source) -> Result<Comparison> {
             (new_ref, Some(old_ref))
         }
         Source::Branch(reference) => return resolve_branch(root, reference),
+        Source::PullRequest(_) => anyhow::bail!("a pull request has no local comparison"),
     };
     with_status(root, new_ref, old_ref)
 }

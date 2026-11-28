@@ -183,7 +183,8 @@ fn draw_top_bar(frame: &mut Frame, app: &App, area: Rect) {
         };
         style = format!("{view} · {style}");
     }
-    // The label always shows in full, and a long path gives up its start instead.
+    // The label shows in full when it can, and a long path gives up its start first. A
+    // label too long even then, such as a pull request's title, ends in an ellipsis.
     let room = usize::from(area.width).saturating_sub(width(&style) + 2);
     let label = format!("  ·  {}", app.label);
     let left = format!(
@@ -191,10 +192,11 @@ fn draw_top_bar(frame: &mut Frame, app: &App, area: Rect) {
         // Room for the leading space and one before the style.
         keep_end(&root, room.saturating_sub(width(&label) + 2))
     );
-    let line = Line::from(vec![
-        Span::raw(fit(&left, room)),
-        Span::raw(format!("{style}  ")).dim(),
-    ]);
+    let left = match width(&left) < room {
+        true => fit(&left, room),
+        false => format!("{}… ", fit(&left, room.saturating_sub(2))),
+    };
+    let line = Line::from(vec![Span::raw(left), Span::raw(format!("{style}  ")).dim()]);
     frame.render_widget(Paragraph::new(line).reversed(), area);
 }
 
@@ -350,6 +352,7 @@ fn draw_diff(frame: &mut Frame, app: &App, area: Rect) {
             Row::Section(kind) => {
                 let label = match kind {
                     SectionKind::Commit => "Committed",
+                    SectionKind::PullRequest => "Pull request",
                     SectionKind::Staged => "Staged",
                     SectionKind::Unstaged => "Unstaged",
                 };
@@ -488,6 +491,7 @@ fn card_header(
     if changed.sections.len() > 1 {
         let label = match changed.sections[section].kind {
             SectionKind::Commit => "committed",
+            SectionKind::PullRequest => "pull request",
             SectionKind::Staged => "staged",
             SectionKind::Unstaged => "unstaged",
         };
