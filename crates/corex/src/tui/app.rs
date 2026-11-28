@@ -431,6 +431,7 @@ impl App {
             &self.marks,
         );
         self.attach_comments(&mut rows, false);
+        self.selection = None;
         let tree = std::mem::replace(&mut self.rows, rows);
         if self.view == View::Tree {
             self.stash = Some(Stash {
@@ -1053,6 +1054,8 @@ impl App {
         };
         self.scroll = rebase(&self.rows, &rows, self.scroll, self.selected);
         self.cursor = rebase(&self.rows, &rows, self.cursor, self.selected);
+        // The row a selection began at may hold other text now.
+        self.selection = None;
         self.rows = rows;
     }
 
@@ -1234,6 +1237,7 @@ impl App {
     /// Switches between the walkthrough and the file tree, each keeping its place.
     pub fn toggle_view(&mut self) {
         let Some(stash) = &mut self.stash else { return };
+        self.selection = None;
         std::mem::swap(&mut self.rows, &mut stash.rows);
         std::mem::swap(&mut self.scroll, &mut stash.scroll);
         std::mem::swap(&mut self.cursor, &mut stash.cursor);

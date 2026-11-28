@@ -1799,3 +1799,29 @@ fn a_range_across_the_sides_of_one_line_number_fits() {
         "{screen}"
     );
 }
+
+#[test]
+fn a_selection_goes_when_the_rows_are_replaced() {
+    let mut app = walkthrough_app();
+    render(&mut app, 110, 34);
+    let hello = |app: &App| {
+        app.rows
+            .rows
+            .iter()
+            .position(|row| matches!(row, super::rows::Row::Line(code) if code.line.text.contains("hello")))
+            .unwrap()
+    };
+    // A narrower terminal wraps the prose above the hunk anew.
+    let at = hello(&app);
+    move_to(&mut app, at);
+    press(&mut app, KeyCode::Char('V'));
+    render(&mut app, 60, 34);
+    assert!(app.selection.is_none());
+
+    // Switching to the file tree shows other rows.
+    let at = hello(&app);
+    move_to(&mut app, at);
+    press(&mut app, KeyCode::Char('V'));
+    press(&mut app, KeyCode::Char('w'));
+    assert!(app.selection.is_none());
+}
