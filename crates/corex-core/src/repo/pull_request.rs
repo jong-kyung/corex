@@ -110,8 +110,10 @@ fn changed_file(
         .rev()
         .find(|(chunk_path, _)| chunk_path.as_deref() == Some(path.as_str()));
     // A chunk without hunks, for a binary or a mode change, names its file only in its
-    // header. Codiff misses it and shows a binary file, but either way the section has
-    // one synthetic hunk, so finding it changes no hunk id.
+    // header, and a rename to a quoted name names it quoted. Codiff misses such a chunk
+    // and shows a binary file, but either way the section has one synthetic hunk, so
+    // finding it changes no hunk id. The header names both paths, so it can't match
+    // another file.
     let old = format!("a/{}", old_path.as_deref().unwrap_or(&path));
     let new = format!("b/{path}");
     // Git quotes a path with unusual characters, and non-ASCII ones unless told not to.
@@ -122,17 +124,16 @@ fn changed_file(
             quote_path(&new, non_ascii)
         )
     });
-    let unnamed = || {
-        patches.iter().rev().find(|(chunk_path, chunk)| {
-            chunk_path.is_none()
-                && chunk
-                    .lines()
-                    .next()
-                    .is_some_and(|line| headers.iter().any(|header| header == line))
+    let by_header = || {
+        patches.iter().rev().find(|(_, chunk)| {
+            chunk
+                .lines()
+                .next()
+                .is_some_and(|line| headers.iter().any(|header| header == line))
         })
     };
     let patch = named
-        .or_else(unnamed)
+        .or_else(by_header)
         .map(|(_, chunk)| chunk.clone())
         .unwrap_or_else(|| patch_from_file(file, &path, old_path.as_deref().unwrap_or(&path)));
     let binary = patch.is_empty() || BINARY_PATCH.is_match(&patch);
@@ -171,7 +172,8 @@ fn split_diff(diff: &str) -> Vec<(Option<String>, String)> {
         .collect();
     for (index, &start) in starts.iter().enumerate() {
         let end = starts.get(index + 1).copied().unwrap_or(diff.len());
-        let chunk = diff[start..end].trim_end();
+        // Only the line breaks between chunks go, since spaces at the end are content.
+        let chunk = diff[start..end].trim_end_matches('\n');
         let line = |prefix: &str| {
             chunk
                 .lines()
@@ -459,6 +461,32 @@ mod tests {
                 .sections[0];
             assert!(!section.binary, "{header}");
         }
+    }
+
+    #[test]
+    fn a_rename_to_a_quoted_name_still_matches() {
+        let reference = PullRequestRef {
+            owner: "o".into(),
+            repo: "r".into(),
+            number: 7,
+        };
+        let diff = "diff --git a/old b/\"quote\\\"new\"\nsimilarity index 100%\nrename from old\nrename to \"quote\\\"new\"\n";
+        let diff = diff.replace("b/\"quote", "\"b/quote");
+        let file = serde_json::json!({ "filename": "quote\"new", "previous_filename": "old", "status": "renamed" });
+        let section = &changed_file(&reference, &file, &split_diff(&diff))
+            .unwrap()
+            .sections[0];
+        assert!(!section.binary, "{diff}");
+    }
+
+    #[test]
+    fn chunks_keep_trailing_whitespace() {
+        let diff = "diff --git a/a.rs b/a.rs\n--- a/a.rs\n+++ b/a.rs\n@@ -1,2 +1,2 @@\n-before\n+after   \n \n";
+        assert!(
+            split_diff(diff)[0].1.ends_with("+after   \n \n"),
+            "{:?}",
+            split_diff(diff)[0].1
+        );
     }
 
     #[test]
