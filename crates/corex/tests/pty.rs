@@ -784,6 +784,9 @@ fn fake_gh() -> TempDir {
         format!(
             r#"#!/bin/sh
 d='{0}'
+# Whether to fail is settled at the start, so a test that adds `fail` once a call is
+# logged fails only the calls after it.
+fail=; [ -e "$d/fail" ] && fail=1
 echo "$*" | tr '\n' ' ' >> "$d/calls"
 echo >> "$d/calls"
 case "$*" in
@@ -791,7 +794,7 @@ case "$*" in
     cat >> "$d/posts"
     echo >> "$d/posts"
     if [ -e "$d/slow" ]; then sleep 1; fi
-    if [ -e "$d/fail" ]; then
+    if [ -n "$fail" ]; then
       echo 'gh: Validation Failed (HTTP 422)' >&2
       exit 1
     fi
@@ -802,7 +805,7 @@ case "$*" in
     cat >> "$d/mutations"
     if [ -e "$d/slow" ]; then sleep 1; fi
     echo >> "$d/mutations"
-    if [ -e "$d/fail" ]; then
+    if [ -n "$fail" ]; then
       echo '{{"errors":[{{"message":"Resource not accessible"}}]}}'
     else
       echo '{{"data":{{"markFileAsViewed":{{"clientMutationId":null}},"unmarkFileAsViewed":{{"clientMutationId":null}}}}}}'
