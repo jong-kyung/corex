@@ -12,11 +12,13 @@ mod view;
 pub mod viewed;
 
 use std::io::{Write, stdout};
+use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
+use corex_core::repo::pull_request::{NewComment, send_comment, submit_review};
 use corex_core::repo::{Options, ReviewState, read_state};
 use corex_core::source::Source;
 use corex_core::walkthrough::{self, Walkthrough};
@@ -34,7 +36,7 @@ pub use rows::DiffStyle;
 
 use self::app::App;
 use self::app::InputRequest;
-use self::comments::Drafts;
+use self::comments::{Draft, Drafts};
 use crate::agent::{Progress, Settings};
 use crate::ask::Asking;
 use crate::config::Config;
@@ -117,6 +119,7 @@ pub fn run(
                 asking: None,
                 viewed_sync: ViewedSync::start(),
                 palette: None,
+                sending: None,
             };
             session.narrate(&mut app, None);
             event_loop(&mut terminal, app, session)
@@ -138,8 +141,16 @@ struct Session {
     settings: Settings,
     asking: Option<Asking>,
     viewed_sync: ViewedSync,
-    /// Text Rex's palette is asking for, and what it is for.
-    palette: Option<(InputRequest, palette::Asking)>,
+    /// What Rex's palette is asking for.
+    palette: Option<(Asked, palette::Asking)>,
+    /// What is on its way to GitHub.
+    sending: Option<(app::Send, Receiver<Result<(), String>>)>,
+}
+
+/// What a palette question is for: text, or a choice.
+enum Asked {
+    Text(InputRequest),
+    Choice(app::Choice),
 }
 
 impl Session {
@@ -262,23 +273,87 @@ fn event_loop(terminal: &mut DefaultTerminal, mut app: App, mut session: Session
             && let Some(request) = app.input.take()
         {
             let asking = palette::Asking::start(&request.title, &request.value);
-            session.palette = Some((request, asking));
+            session.palette = Some((Asked::Text(request), asking));
+        }
+        if session.palette.is_none()
+            && let Some(choice) = app.pick.take()
+        {
+            let items: Vec<(String, String)> = choice
+                .options
+                .iter()
+                .map(|(_, id, label)| (id.clone(), label.clone()))
+                .collect();
+            let asking = palette::Asking::pick(&choice.title, &items);
+            session.palette = Some((Asked::Choice(choice), asking));
         }
         if let Some(answer) = session
             .palette
             .as_ref()
             .and_then(|(_, asking)| asking.poll())
         {
-            let (request, _) = session.palette.take().expect("asking");
-            match answer {
-                palette::Answer::Text(text) => app.finish_input(request.purpose, text),
-                palette::Answer::Cancelled => {}
+            let (asked, _) = session.palette.take().expect("asking");
+            match (answer, asked) {
+                (palette::Answer::Text(text), Asked::Text(request)) => {
+                    app.finish_input(request.purpose, text)
+                }
+                (palette::Answer::Text(id), Asked::Choice(_)) => app.finish_pick(&id),
+                (palette::Answer::Cancelled, _) => {}
                 // Rex couldn't ask, so corex asks itself from now on.
-                palette::Answer::Unavailable(reason) => {
+                (palette::Answer::Unavailable(reason), asked) => {
                     app.rex_palette = false;
-                    app.open_composer(request.purpose, request.title, request.value);
+                    match asked {
+                        Asked::Text(request) => {
+                            app.open_composer(request.purpose, request.title, request.value)
+                        }
+                        Asked::Choice(choice) => app.chooser = Some(choice),
+                    }
                     app.notice = Some(format!("Rex couldn't ask ({reason}), so corex asks here."));
                 }
+            }
+        }
+        if session.sending.is_none()
+            && let Some(send) = app.send.take()
+            && let Some(pull_request) = app.state.pull_request.clone()
+        {
+            let root = app.state.root.clone();
+            let comments: Vec<NewComment> = match &send {
+                app::Send::Comment(id) => app
+                    .drafts
+                    .get(*id)
+                    .map(Draft::comment)
+                    .into_iter()
+                    .collect(),
+                app::Send::Review { drafts, .. } => drafts
+                    .iter()
+                    .filter_map(|id| app.drafts.get(*id).map(Draft::comment))
+                    .collect(),
+            };
+            let job = send.clone();
+            let (sender, result) = mpsc::channel();
+            std::thread::spawn(move || {
+                let sent = match &job {
+                    app::Send::Comment(_) => comments.first().map_or(Ok(()), |comment| {
+                        send_comment(&root, &pull_request, comment)
+                    }),
+                    app::Send::Review { event, body, .. } => {
+                        submit_review(&root, &pull_request, *event, body, &comments)
+                    }
+                };
+                let _ = sender.send(sent.map_err(|error| format!("{error:#}")));
+            });
+            app.sending = true;
+            session.sending = Some((send, result));
+        }
+        if let Some(result) = session
+            .sending
+            .as_ref()
+            .and_then(|(_, result)| result.try_recv().ok())
+        {
+            let (send, _) = session.sending.take().expect("sending");
+            app.sending = false;
+            match result {
+                Ok(()) => app.sent(send),
+                Err(error) => app.send_error = Some(error),
             }
         }
         // A new question goes first, replacing one still waiting and stopping its agent,
@@ -334,9 +409,25 @@ fn event_loop(terminal: &mut DefaultTerminal, mut app: App, mut session: Session
         drawn?;
         // Wake up for an agent's progress, the time passing, or the watcher's news.
         // An agent at work counts even when a refresh error has replaced its status.
+        // A request made while taking the last answers, such as the summary a chosen
+        // review asks for, starts before the loop waits for a key. One that must wait, such
+        // as text while the palette still asks, waits with the keys.
+        let palette_free = session.palette.is_none();
+        let startable = app.ask
+            || app.refresh
+            || app.regenerate
+            || app.external_edit.is_some()
+            || (palette_free && (app.input.is_some() || app.pick.is_some()))
+            || (session.sending.is_none()
+                && app.send.is_some()
+                && app.state.pull_request.is_some());
+        if startable {
+            continue;
+        }
         let waiting = session.generation.is_some()
             || session.asking.is_some()
             || session.palette.is_some()
+            || session.sending.is_some()
             || session.viewed_sync.busy()
             || (session.watcher.is_some() && !app.changed);
         if waiting && !event::poll(Duration::from_millis(250))? {

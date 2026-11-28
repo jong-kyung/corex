@@ -1345,6 +1345,7 @@ fn comments_need_a_pull_request_and_lost_drafts_say_so() {
         line: 900,
         old_side: false,
         start_line: None,
+        start_old_side: false,
         text: None,
         body: "Gone".into(),
     });
@@ -1368,6 +1369,7 @@ fn draft(path: &str, line: u32, text: Option<&str>, body: &str) -> super::commen
         line,
         old_side: false,
         start_line: None,
+        start_old_side: false,
         text: text.map(str::to_owned),
         body: body.into(),
     }
@@ -1512,4 +1514,131 @@ fn the_draft_file_follows_no_link_made_first() {
         "the linked file is untouched"
     );
     std::fs::remove_file(guess).unwrap();
+}
+
+#[test]
+fn a_range_of_lines_takes_one_comment_within_its_hunk() {
+    let mut app = pull_request_app(Vec::new());
+    render(&mut app, 110, 40);
+    let hello = app
+        .rows
+        .rows
+        .iter()
+        .position(
+            |row| matches!(row, super::rows::Row::Line(code) if code.line.text.contains("hello")),
+        )
+        .unwrap();
+    move_to(&mut app, hello);
+    press(&mut app, KeyCode::Char('V'));
+    press(&mut app, KeyCode::Char('j'));
+    press(&mut app, KeyCode::Char('c'));
+    assert_eq!(
+        app.composer.as_ref().unwrap().title,
+        "Comment on src/main.rs:2-3"
+    );
+    assert!(
+        app.selection.is_none(),
+        "writing the comment ends the selection"
+    );
+    for character in "Both lines".chars() {
+        press(&mut app, KeyCode::Char(character));
+    }
+    press(&mut app, KeyCode::Enter);
+    let draft = &app.drafts.drafts[0];
+    assert_eq!((draft.start_line, draft.line), (Some(2), 3));
+    assert_eq!(draft.label(), "src/main.rs:2-3");
+
+    // The selection stops at the hunk's last line, and Esc lets it go.
+    move_to(&mut app, hello);
+    press(&mut app, KeyCode::Char('V'));
+    for _ in 0..20 {
+        press(&mut app, KeyCode::Char('j'));
+    }
+    let last = app.cursor;
+    assert!(
+        matches!(app.rows.rows[last], super::rows::Row::Line(_)),
+        "on code"
+    );
+    assert!(
+        app.rows
+            .hunk_starts
+            .iter()
+            .all(|&start| start <= hello || start > last)
+    );
+    press(&mut app, KeyCode::Esc);
+    assert!(app.selection.is_none());
+}
+
+#[test]
+fn a_review_is_chosen_and_sends_the_drafts_that_fit() {
+    use corex_core::repo::pull_request::ReviewEvent;
+    let mut app = pull_request_app(Vec::new());
+    let mut drafts = super::comments::Drafts::in_memory();
+    drafts.add(draft(
+        "src/main.rs",
+        2,
+        Some("    println!(\"hello\");"),
+        "Fits",
+    ));
+    drafts.add(draft("src/main.rs", 900, None, "Gone"));
+    app.set_drafts(drafts);
+    render(&mut app, 110, 40);
+    press(&mut app, KeyCode::Char('S'));
+    let screen = render(&mut app, 110, 40);
+    assert!(
+        screen.contains("Submit a review with 1 comment") && screen.contains("r Request changes"),
+        "{screen}"
+    );
+    press(&mut app, KeyCode::Char('r'));
+    assert!(app.chooser.is_none());
+    // The summary may be empty.
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(
+        app.send,
+        Some(super::app::Send::Review {
+            event: ReviewEvent::RequestChanges,
+            body: String::new(),
+            drafts: vec![1]
+        })
+    );
+
+    // GitHub took it: the sent draft goes, the outdated one stays, and a refresh comes.
+    let send = app.send.take().unwrap();
+    app.sent(send);
+    assert_eq!(app.drafts.drafts.len(), 1);
+    assert!(app.refresh);
+    assert_eq!(
+        app.notice.as_deref(),
+        Some("Review submitted. 1 outdated draft wasn't sent.")
+    );
+}
+
+#[test]
+fn one_draft_goes_out_as_a_comment_now() {
+    let mut app = pull_request_app(Vec::new());
+    let mut drafts = super::comments::Drafts::in_memory();
+    drafts.add(draft(
+        "src/main.rs",
+        2,
+        Some("    println!(\"hello\");"),
+        "Now",
+    ));
+    drafts.add(draft("src/main.rs", 900, None, "Gone"));
+    app.set_drafts(drafts);
+    render(&mut app, 110, 40);
+    let card = |app: &App, id: u64| {
+        app.rows
+            .rows
+            .iter()
+            .position(|row| matches!(row, super::rows::Row::Comment { reference: super::comments::CommentRef::Draft(at), .. } if *at == id))
+            .unwrap()
+    };
+    let outdated = card(&app, 2);
+    move_to(&mut app, outdated);
+    press(&mut app, KeyCode::Char('P'));
+    assert!(app.send.is_none(), "an outdated draft can't go");
+    let fits = card(&app, 1);
+    move_to(&mut app, fits);
+    press(&mut app, KeyCode::Char('P'));
+    assert_eq!(app.send, Some(super::app::Send::Comment(1)));
 }

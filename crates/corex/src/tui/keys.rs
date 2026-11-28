@@ -36,6 +36,9 @@ pub enum Action {
     EditComment,
     EditCommentExternally,
     DeleteComment,
+    SelectRange,
+    SendComment,
+    SubmitReview,
     ToggleDiffStyle,
     ToggleFocus,
     Select,
@@ -44,7 +47,7 @@ pub enum Action {
 }
 
 impl Action {
-    pub const ALL: [Action; 32] = [
+    pub const ALL: [Action; 35] = [
         Action::MoveDown,
         Action::MoveUp,
         Action::ScrollLeft,
@@ -72,6 +75,9 @@ impl Action {
         Action::EditComment,
         Action::EditCommentExternally,
         Action::DeleteComment,
+        Action::SelectRange,
+        Action::SendComment,
+        Action::SubmitReview,
         Action::ToggleDiffStyle,
         Action::ToggleFocus,
         Action::Select,
@@ -128,6 +134,13 @@ impl Action {
                 "delete_comment",
                 &["d"],
                 "delete the draft under the cursor",
+            ),
+            Action::SelectRange => ("select_range", &["V"], "select lines to comment on"),
+            Action::SendComment => ("send_comment", &["P"], "send the draft as a comment now"),
+            Action::SubmitReview => (
+                "submit_review",
+                &["S"],
+                "submit a review of the pull request",
             ),
             Action::ToggleDiffStyle => ("toggle_diff_style", &["s"], "switch split and unified"),
             Action::ToggleFocus => (

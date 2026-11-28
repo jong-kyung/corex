@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use corex_core::hunks::{DiffLine, LineKind};
 use corex_core::repo::ChangedFile;
-use corex_core::repo::pull_request::ReviewComment;
+use corex_core::repo::pull_request::{NewComment, ReviewComment};
 use serde::{Deserialize, Serialize};
 
 use super::rows::{Code, CodeLine, Row, Rows};
@@ -22,9 +22,11 @@ pub struct Draft {
     pub path: String,
     pub line: u32,
     pub old_side: bool,
-    /// Where a comment on several lines starts.
+    /// Where a comment on several lines starts, and whether that line is on the old side.
     #[serde(default)]
     pub start_line: Option<u32>,
+    #[serde(default)]
+    pub start_old_side: bool,
     /// The code of the line when the draft was written, which tells whether a later
     /// version of the pull request still has it there.
     #[serde(default)]
@@ -33,6 +35,17 @@ pub struct Draft {
 }
 
 impl Draft {
+    /// The comment to post for the draft.
+    pub fn comment(&self) -> NewComment {
+        NewComment {
+            path: self.path.clone(),
+            line: self.line,
+            old_side: self.old_side,
+            start: self.start_line.map(|line| (line, self.start_old_side)),
+            body: self.body.clone(),
+        }
+    }
+
     pub fn label(&self) -> String {
         let side = if self.old_side { " (old)" } else { "" };
         match self.start_line {
@@ -223,6 +236,34 @@ fn anchors(line: &DiffLine, old: bool) -> Option<(bool, u32)> {
     }
 }
 
+/// Whether `draft` fits a line of the diff of the file at `at`, shown or not: a line with
+/// its number, on its side, with the code it was written on.
+pub fn fits(code: &Code, at: usize, draft: &Draft) -> bool {
+    code.get(at).into_iter().flatten().flatten().any(|hunk| {
+        hunk.lines.iter().any(|code_line| {
+            anchors(&code_line.line, draft.old_side).is_some_and(|(_, number)| number == draft.line)
+                && draft
+                    .text
+                    .as_deref()
+                    .is_none_or(|text| text == code_line.line.text)
+        })
+    })
+}
+
+/// The drafts that fit their lines in the review, which are the ones that can be sent.
+pub fn sendable<'a>(files: &[ChangedFile], code: &Code, drafts: &'a Drafts) -> Vec<&'a Draft> {
+    drafts
+        .drafts
+        .iter()
+        .filter(|draft| {
+            files
+                .iter()
+                .position(|file| file.path == draft.path)
+                .is_some_and(|at| fits(code, at, draft))
+        })
+        .collect()
+}
+
 /// The lines a row shows, by side, with their code: both sides of a unified line, and
 /// each half of a split one.
 fn row_lines(row: &Row) -> Vec<(bool, u32, &str)> {
@@ -297,19 +338,7 @@ pub fn attach(
             }
         }
     }
-    // Whether a draft fits a line of its file's diff, shown or not.
-    let fits = |at: usize, draft: &Draft| {
-        code.get(at).into_iter().flatten().flatten().any(|hunk| {
-            hunk.lines.iter().any(|code_line| {
-                anchors(&code_line.line, draft.old_side)
-                    .is_some_and(|(_, number)| number == draft.line)
-                    && draft
-                        .text
-                        .as_deref()
-                        .is_none_or(|text| text == code_line.line.text)
-            })
-        })
-    };
+    let fits = |at: usize, draft: &Draft| fits(code, at, draft);
     let outdated = |at: usize| -> Vec<&Draft> {
         drafts
             .drafts
@@ -425,6 +454,7 @@ mod tests {
             line: 3,
             old_side: false,
             start_line: None,
+            start_old_side: false,
             text: None,
             body: "Why?".into(),
         };

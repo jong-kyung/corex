@@ -760,7 +760,9 @@ fn a_question_about_a_line_gets_the_agents_answer() {
 /// A stand-in for `gh api` that serves pull request 7 of `owner/repo`, which changes
 /// one line of `src/app.rs`. GitHub has nothing marked viewed until a test writes
 /// `viewed.json`, mutations are logged in `mutations`, and they fail while a file
-/// named `fail` exists. They take a second while a file named `slow` exists.
+/// named `fail` exists. They take a second while a file named `slow` exists. Posts are
+/// logged in `posts` and fail the same way, and a file named `pending` makes GitHub
+/// report a review waiting.
 fn fake_gh() -> TempDir {
     let dir = TempDir::new().unwrap();
     let write = |name: &str, text: &str| std::fs::write(dir.path().join(name), text).unwrap();
@@ -785,6 +787,16 @@ d='{0}'
 echo "$*" | tr '\n' ' ' >> "$d/calls"
 echo >> "$d/calls"
 case "$*" in
+  *"-X POST"*)
+    cat >> "$d/posts"
+    echo >> "$d/posts"
+    if [ -e "$d/fail" ]; then
+      echo 'gh: Validation Failed (HTTP 422)' >&2
+      exit 1
+    fi
+    echo '{{}}' ;;
+  */reviews?per_page*)
+    if [ -e "$d/pending" ]; then echo '[[{{"state":"PENDING"}}]]'; else echo '[[]]'; fi ;;
   *"graphql --input -"*)
     cat >> "$d/mutations"
     if [ -e "$d/slow" ]; then sleep 1; fi
@@ -1096,6 +1108,94 @@ fn a_question_typed_in_rex_palette_is_asked_at_once() {
     // The first key closes the answer.
     session.send(b"\x1b");
     session.wait_until("the answer closed", |frame| !frame.contains("Because of"));
+    session.send(b"q");
+    assert!(session.wait_exit().success());
+}
+
+#[test]
+fn a_review_goes_to_github_with_its_drafts() {
+    let repo = review();
+    repo.git(&["remote", "add", "origin", "git@github.com:owner/repo.git"]);
+    let gh = fake_gh();
+    let state_home = TempDir::new().unwrap();
+    let mut session = open_pull_request(&repo, &gh, &state_home, &[]);
+    session.wait_for("fn pr() {}");
+    session.send(b"jc");
+    session.wait_for("Comment on src/app.rs:1");
+    session.send(b"Why?\r");
+    session.wait_for("✎ draft: Why?");
+    session.send(b"S");
+    session.wait_for("Submit a review with 1 comment");
+    session.send(b"a");
+    session.wait_for("Review summary");
+    session.send(b"LGTM\r");
+    session.wait_until("the review sent", |frame| {
+        frame.contains("Review submitted.") && !frame.contains("draft:")
+    });
+    let posts = std::fs::read_to_string(gh.path().join("posts")).unwrap();
+    let review: serde_json::Value = serde_json::from_str(posts.lines().next().unwrap()).unwrap();
+    assert_eq!(
+        review,
+        serde_json::json!({
+            "body": "LGTM", "event": "APPROVE",
+            "comments": [{ "body": "Why?", "line": 1, "path": "src/app.rs", "side": "RIGHT" }]
+        })
+    );
+    session.send(b"q");
+    assert!(session.wait_exit().success());
+}
+
+#[test]
+fn a_review_is_chosen_in_rex_palette() {
+    let repo = review();
+    repo.git(&["remote", "add", "origin", "git@github.com:owner/repo.git"]);
+    let gh = fake_gh();
+    // The palette chooses Approve, then takes the summary.
+    let (rex, program) = fake_program(
+        "rex",
+        r#"case "$*" in
+  *corex_pick*) echo '{"text":"APPROVE"}' ;;
+  *) echo '{"text":"Ship it"}' ;;
+esac"#,
+    );
+    let state_home = TempDir::new().unwrap();
+    let env = [("REX_BLOCK", "block"), ("COREX_REX_PATH", program.as_str())];
+    let mut session = open_pull_request(&repo, &gh, &state_home, &env);
+    session.wait_for("fn pr() {}");
+    session.send(b"S");
+    session.wait_for("Review submitted.");
+    let posts = std::fs::read_to_string(gh.path().join("posts")).unwrap();
+    assert!(
+        posts.contains(r#""event":"APPROVE""#) && posts.contains(r#""body":"Ship it""#),
+        "{posts}"
+    );
+    // The last question was the summary; the choice before it listed the reviews.
+    let input = std::fs::read_to_string(rex.path().join("input")).unwrap();
+    assert!(input.contains("Review summary"), "{input}");
+    session.send(b"q");
+    assert!(session.wait_exit().success());
+}
+
+#[test]
+fn a_comment_github_refuses_for_a_pending_review_stays_a_draft() {
+    let repo = review();
+    repo.git(&["remote", "add", "origin", "git@github.com:owner/repo.git"]);
+    let gh = fake_gh();
+    std::fs::write(gh.path().join("fail"), "").unwrap();
+    std::fs::write(gh.path().join("pending"), "").unwrap();
+    let state_home = TempDir::new().unwrap();
+    let mut session = open_pull_request(&repo, &gh, &state_home, &[]);
+    session.wait_for("fn pr() {}");
+    session.send(b"jc");
+    session.wait_for("Comment on src/app.rs:1");
+    session.send(b"Why?\r");
+    session.wait_for("✎ draft: Why?");
+    // The draft is the row under the line.
+    session.send(b"jP");
+    let screen = session.wait_for("You already have a pending GitHub review on this pull request.");
+    assert!(screen.contains("✎ draft: Why?"), "{screen}");
+    let posts = std::fs::read_to_string(gh.path().join("posts")).unwrap();
+    assert!(posts.contains(r#""commit_id":"abc123""#), "{posts}");
     session.send(b"q");
     assert!(session.wait_exit().success());
 }
