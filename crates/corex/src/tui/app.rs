@@ -21,6 +21,7 @@ use super::viewed::{self, Change, FileMarks, Marks, Viewed};
 use crate::agent::Progress;
 use crate::ask::Target;
 use crate::generation::Update;
+use corex_core::repo::pull_request::ReviewEvent;
 
 /// Cells per sideways scroll step.
 const PAN: isize = 8;
@@ -63,8 +64,8 @@ impl Composer {
     #[cfg(test)]
     pub fn target(&self) -> Option<&Target> {
         match &self.purpose {
-            Purpose::Ask(target) | Purpose::NewDraft(target) => Some(target),
-            Purpose::EditDraft(_) => None,
+            Purpose::Ask(target) | Purpose::NewDraft(target, _) => Some(target),
+            Purpose::EditDraft(_) | Purpose::ReviewBody(_) => None,
         }
     }
 }
@@ -73,8 +74,31 @@ impl Composer {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Purpose {
     Ask(Target),
-    NewDraft(Target),
+    /// A draft on a line, or on the lines from the second target to the first.
+    NewDraft(Target, Option<Target>),
     EditDraft(u64),
+    /// The summary of a review, which may be empty.
+    ReviewBody(ReviewEvent),
+}
+
+/// A choice to ask for: in Rex's palette, or in corex's own chooser with a key each.
+pub struct Choice {
+    pub title: String,
+    /// Each option's key, id, and label.
+    pub options: Vec<(char, String, String)>,
+}
+
+/// Something to send to GitHub, which the event loop sends.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Send {
+    /// One draft as a comment now.
+    Comment(u64),
+    /// A review with every draft that fits its line, by id.
+    Review {
+        event: ReviewEvent,
+        body: String,
+        drafts: Vec<u64>,
+    },
 }
 
 /// Text to ask for, which the event loop asks Rex's palette for.
@@ -189,6 +213,18 @@ pub struct App {
     pub popup: Option<(String, String)>,
     pub popup_scroll: usize,
     pub notice: Option<String>,
+    /// The row a range of lines to comment on starts at.
+    pub selection: Option<usize>,
+    /// A choice the event loop is to ask Rex's palette for, and corex's own chooser.
+    pub pick: Option<Choice>,
+    pub chooser: Option<Choice>,
+    /// What to send to GitHub, whether something is on its way, and why the last
+    /// sending failed.
+    pub send: Option<Send>,
+    pub sending: bool,
+    pub send_error: Option<String>,
+    /// The summary of a review GitHub refused, to start the next try with.
+    pub review_summary: String,
     pub asked: Option<Asked>,
     /// Whether the user asked a question that no agent has taken yet.
     pub ask: bool,
@@ -317,6 +353,13 @@ impl App {
             popup: None,
             popup_scroll: 0,
             notice: None,
+            selection: None,
+            pick: None,
+            chooser: None,
+            send: None,
+            sending: false,
+            send_error: None,
+            review_summary: String::new(),
             asked: None,
             ask: false,
             show_answer: false,
@@ -353,6 +396,10 @@ impl App {
         // the drafts, which may sit on lines the new diff still has.
         next.agent = std::mem::take(&mut self.agent);
         next.rex_palette = self.rex_palette;
+        next.sending = self.sending;
+        next.review_summary = std::mem::take(&mut self.review_summary);
+        // A message such as "Review submitted." outlives the refresh it asked for.
+        next.notice = self.notice.take();
         next.drafts = std::mem::replace(&mut self.drafts, Drafts::in_memory());
         next.rebuild();
         next.asked = self.asked.take();
@@ -384,6 +431,7 @@ impl App {
             &self.marks,
         );
         self.attach_comments(&mut rows, false);
+        self.selection = None;
         let tree = std::mem::replace(&mut self.rows, rows);
         if self.view == View::Tree {
             self.stash = Some(Stash {
@@ -437,7 +485,11 @@ impl App {
         };
         match key.code {
             KeyCode::Esc => self.composer = None,
-            KeyCode::Enter if !composer.text.trim().is_empty() => {
+            // A review's summary may be empty.
+            KeyCode::Enter
+                if !composer.text.trim().is_empty()
+                    || matches!(composer.purpose, Purpose::ReviewBody(_)) =>
+            {
                 let Composer { purpose, text, .. } = self.composer.take().expect("composing");
                 self.finish_input(purpose, text);
             }
@@ -565,13 +617,40 @@ impl App {
 
     /// Puts the cursor on `row` without keeping a margin, as a click does.
     fn move_cursor(&mut self, row: usize) {
-        self.cursor = row.min(self.last_row());
+        let row = row.min(self.last_row());
+        // A jump out of the selected hunk lets the selection go.
+        if self
+            .selection
+            .is_some_and(|anchor| !self.one_range(anchor, row))
+        {
+            self.selection = None;
+        }
+        self.cursor = row;
         self.reveal_cursor();
         self.follow_cursor();
     }
 
     /// Moves the cursor by `delta` rows, keeping a margin toward the edge it moves to.
-    fn step_cursor(&mut self, delta: isize) {
+    fn step_cursor(&mut self, mut delta: isize) {
+        // A range of lines stays within one hunk of one file, as GitHub takes it, and
+        // steps over the comment cards between its lines.
+        if let Some(anchor) = self.selection {
+            let mut next = self
+                .cursor
+                .saturating_add_signed(delta)
+                .min(self.last_row());
+            while matches!(self.rows.rows.get(next), Some(Row::Comment { .. }))
+                && let Some(row) = next
+                    .checked_add_signed(delta.signum())
+                    .filter(|row| *row <= self.last_row())
+            {
+                next = row;
+            }
+            if !self.one_range(anchor, next) {
+                return;
+            }
+            delta = next as isize - self.cursor as isize;
+        }
         self.cursor = self
             .cursor
             .saturating_add_signed(delta)
@@ -770,6 +849,97 @@ impl App {
         }
     }
 
+    /// Whether rows `a` and `b` are code lines of one hunk, which one comment can span.
+    fn one_range(&self, a: usize, b: usize) -> bool {
+        let hunk = |row: usize| self.rows.hunk_starts.partition_point(|&start| start <= row);
+        let (Some(first), Some(last)) = (
+            self.target_at(a, self.cursor_old),
+            self.target_at(b, self.cursor_old),
+        ) else {
+            return false;
+        };
+        first.path == last.path && first.section == last.section && hunk(a) == hunk(b)
+    }
+
+    /// The lines selected, as the first and the last, or the cursor's line alone.
+    fn selected_lines(&self) -> Option<(Target, Option<Target>)> {
+        let Some(anchor) = self.selection else {
+            return self
+                .target_at(self.cursor, self.cursor_old)
+                .map(|target| (target, None));
+        };
+        if !self.one_range(anchor, self.cursor) {
+            return None;
+        }
+        let (first, last) = (anchor.min(self.cursor), anchor.max(self.cursor));
+        let last = self.target_at(last, self.cursor_old)?;
+        let first = self.target_at(first, self.cursor_old)?;
+        Some((last, Some(first)))
+    }
+
+    /// Asks which review to submit.
+    fn choose_review(&mut self) {
+        let drafts = comments::sendable(&self.state.files, &self.code, &self.drafts).len();
+        let choice = Choice {
+            title: match drafts {
+                1 => "Submit a review with 1 comment".to_owned(),
+                count => format!("Submit a review with {count} comments"),
+            },
+            options: vec![
+                ('c', "COMMENT".into(), "Comment".into()),
+                ('a', "APPROVE".into(), "Approve".into()),
+                ('r', "REQUEST_CHANGES".into(), "Request changes".into()),
+            ],
+        };
+        match self.rex_palette {
+            true => self.pick = Some(choice),
+            false => self.chooser = Some(choice),
+        }
+    }
+
+    /// Takes what GitHub accepted: its drafts are gone, and a refresh shows the comments.
+    /// `drafts` are the drafts as they went out, so one edited, or deleted and written
+    /// anew, meanwhile stays.
+    pub fn sent(&mut self, send: Send, drafts: &[Draft]) {
+        self.send_error = None;
+        for draft in drafts {
+            if self.drafts.get(draft.id) == Some(draft) {
+                self.drafts.remove(draft.id);
+            }
+        }
+        let message = match (send, self.drafts.drafts.len()) {
+            (Send::Comment(_), _) => "Comment sent.".to_owned(),
+            (Send::Review { .. }, 0) => "Review submitted.".to_owned(),
+            (Send::Review { .. }, 1) => "Review submitted. 1 draft wasn't sent.".to_owned(),
+            (Send::Review { .. }, left) => format!("Review submitted. {left} drafts weren't sent."),
+        };
+        self.review_summary.clear();
+        self.notice = Some(message);
+        self.refresh = true;
+        self.rebuild();
+    }
+
+    /// Takes what GitHub refused, keeping a review's summary for the next try.
+    pub fn send_failed(&mut self, send: Send, error: String) {
+        if let Send::Review { body, .. } = send {
+            self.review_summary = body;
+        }
+        self.send_error = Some(error);
+    }
+
+    /// Takes the review chosen, and asks for its summary.
+    pub fn finish_pick(&mut self, id: &str) {
+        let event = match id {
+            "COMMENT" => ReviewEvent::Comment,
+            "APPROVE" => ReviewEvent::Approve,
+            "REQUEST_CHANGES" => ReviewEvent::RequestChanges,
+            _ => return,
+        };
+        let title = "Review summary, which may be empty".to_owned();
+        let summary = self.review_summary.clone();
+        self.request_input(Purpose::ReviewBody(event), title, summary);
+    }
+
     fn outdated_at_cursor(&self) -> bool {
         matches!(
             self.rows.rows.get(self.cursor),
@@ -801,23 +971,37 @@ impl App {
     /// Takes the text asked for.
     pub fn finish_input(&mut self, purpose: Purpose, text: String) {
         let text = text.trim().to_owned();
+        if let Purpose::ReviewBody(event) = purpose {
+            let drafts = comments::sendable(&self.state.files, &self.code, &self.drafts)
+                .iter()
+                .map(|draft| draft.id)
+                .collect();
+            self.send = Some(Send::Review {
+                event,
+                body: text,
+                drafts,
+            });
+            return;
+        }
         if text.is_empty() {
             return;
         }
         match purpose {
             Purpose::Ask(target) => self.ask_about(target, text),
-            Purpose::NewDraft(target) => {
+            Purpose::NewDraft(target, start) => {
                 self.drafts.add(Draft {
                     id: 0,
                     path: target.path,
                     line: target.line,
                     old_side: target.old_side,
-                    start_line: None,
+                    start_line: start.as_ref().map(|start| start.line),
+                    start_old_side: start.is_some_and(|start| start.old_side),
                     text: Some(target.text),
                     body: text,
                 });
                 self.rebuild();
             }
+            Purpose::ReviewBody(_) => {}
             Purpose::EditDraft(id) => {
                 self.drafts.edit(id, text);
                 self.rebuild();
@@ -870,6 +1054,8 @@ impl App {
         };
         self.scroll = rebase(&self.rows, &rows, self.scroll, self.selected);
         self.cursor = rebase(&self.rows, &rows, self.cursor, self.selected);
+        // The row a selection began at may hold other text now.
+        self.selection = None;
         self.rows = rows;
     }
 
@@ -1018,6 +1204,8 @@ impl App {
 
     /// Rebuilds the rows of both views after the style or the viewed marks change.
     fn rebuild(&mut self) {
+        // The rows a selection began at may move.
+        self.selection = None;
         let mut tree = rows::build(&self.state.files, &self.code, self.style, &self.marks);
         self.attach_comments(&mut tree, true);
         let (active, stashed) = match self.view {
@@ -1049,6 +1237,7 @@ impl App {
     /// Switches between the walkthrough and the file tree, each keeping its place.
     pub fn toggle_view(&mut self) {
         let Some(stash) = &mut self.stash else { return };
+        self.selection = None;
         std::mem::swap(&mut self.rows, &mut stash.rows);
         std::mem::swap(&mut self.scroll, &mut stash.scroll);
         std::mem::swap(&mut self.cursor, &mut stash.cursor);
@@ -1072,6 +1261,26 @@ impl App {
         self.notice = None;
         if self.composer.is_some() {
             self.compose(key);
+            return;
+        }
+        if let Some(chooser) = &self.chooser {
+            let chosen = match key.code {
+                KeyCode::Char(character) => chooser
+                    .options
+                    .iter()
+                    .find(|(key, ..)| *key == character)
+                    .map(|(_, id, _)| id.clone()),
+                _ => None,
+            };
+            if chosen.is_some() || key.code == KeyCode::Esc {
+                self.chooser = None;
+            }
+            if let Some(id) = chosen {
+                self.finish_pick(&id);
+            }
+            return;
+        }
+        if key.code == KeyCode::Esc && self.selection.take().is_some() {
             return;
         }
         if self.popup.is_some() {
@@ -1148,16 +1357,45 @@ impl App {
                     self.request_input(Purpose::Ask(target), title, String::new());
                 }
             }
-            Action::Comment => match (
-                &self.state.pull_request,
-                self.target_at(self.cursor, self.cursor_old),
-            ) {
+            Action::Comment => match (&self.state.pull_request, self.selected_lines()) {
                 (None, _) => self.notice = Some("Comments are for pull requests.".to_owned()),
-                (Some(_), Some(target)) => {
-                    let title = format!("Comment on {}", target.label());
-                    self.request_input(Purpose::NewDraft(target), title, String::new());
+                (Some(_), Some((last, first))) => {
+                    let label = match &first {
+                        Some(first) if first.line != last.line => {
+                            format!("{}:{}-{}", last.path, first.line, last.line)
+                        }
+                        _ => last.label(),
+                    };
+                    self.selection = None;
+                    let title = format!("Comment on {label}");
+                    self.request_input(Purpose::NewDraft(last, first), title, String::new());
                 }
-                (Some(_), None) => {}
+                (Some(_), None) => {
+                    if self.selection.take().is_some() {
+                        self.notice = Some("A comment's lines stay within one hunk.".to_owned());
+                    }
+                }
+            },
+            Action::SelectRange => {
+                self.selection = match self.selection {
+                    Some(_) => None,
+                    None => self
+                        .target_at(self.cursor, self.cursor_old)
+                        .map(|_| self.cursor),
+                };
+            }
+            Action::SendComment => match self.draft_at_cursor() {
+                _ if self.sending => self.notice = Some("Still sending.".to_owned()),
+                Some(_) if self.outdated_at_cursor() => {
+                    self.notice = Some("This draft's line is gone; edit or delete it.".to_owned())
+                }
+                Some(id) => self.send = Some(Send::Comment(id)),
+                None => {}
+            },
+            Action::SubmitReview => match &self.state.pull_request {
+                None => self.notice = Some("Reviews are for pull requests.".to_owned()),
+                Some(_) if self.sending => self.notice = Some("Still sending.".to_owned()),
+                Some(_) => self.choose_review(),
             },
             Action::EditComment => {
                 if let Some(draft) = self.draft_at_cursor().and_then(|id| self.drafts.get(id)) {

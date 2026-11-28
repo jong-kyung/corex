@@ -8,7 +8,8 @@ use std::sync::mpsc::{self, Receiver};
 
 use serde_json::{Value, json};
 
-/// A prompt runs only inside an action, so the script defines one for `rex do` to run.
+/// A prompt runs only inside an action, so the script defines them for `rex do` to run:
+/// one for text, and one for a choice from a list given as JSON.
 const SCRIPT: &str = r#"rex.action{
   name = "corex_input",
   title = "corex: input",
@@ -17,6 +18,16 @@ const SCRIPT: &str = r#"rex.action{
     local text, why = rex.ui.input{ title = args.title, value = args.value }
     if text == nil then return { reason = why } end
     return { text = text }
+  end,
+}
+rex.action{
+  name = "corex_pick",
+  title = "corex: pick",
+  args = { title = "string", items = "string" },
+  run = function(ctx, args)
+    local id, why = rex.ui.pick{ title = args.title, items = rex.json.decode(args.items) }
+    if id == nil then return { reason = why } end
+    return { text = id }
   end,
 }
 "#;
@@ -40,10 +51,24 @@ pub struct Asking {
 
 impl Asking {
     pub fn start(title: &str, value: &str) -> Self {
+        Self::run("corex_input", json!({ "title": title, "value": value }))
+    }
+
+    /// Asks to choose one of `items`, as ids and titles. The answer's text is the id.
+    pub fn pick(title: &str, items: &[(String, String)]) -> Self {
+        let items: Vec<Value> = items
+            .iter()
+            .map(|(id, title)| json!({ "id": id, "title": title }))
+            .collect();
+        let items = Value::Array(items).to_string();
+        Self::run("corex_pick", json!({ "title": title, "items": items }))
+    }
+
+    fn run(action: &'static str, args: Value) -> Self {
         let (sender, answer) = mpsc::channel();
-        let args = json!({ "title": title, "value": value }).to_string();
+        let args = args.to_string();
         std::thread::spawn(move || {
-            let _ = sender.send(ask(&args));
+            let _ = sender.send(ask(action, &args));
         });
         Self { answer }
     }
@@ -65,7 +90,7 @@ fn script() -> std::io::Result<tempfile::NamedTempFile> {
     Ok(file)
 }
 
-fn ask(args: &str) -> Answer {
+fn ask(action: &str, args: &str) -> Answer {
     let script = match script() {
         Ok(script) => script,
         Err(error) => return Answer::Unavailable(error.to_string()),
@@ -73,7 +98,7 @@ fn ask(args: &str) -> Answer {
     let output = Command::new(program())
         .arg("do")
         .arg(script.path())
-        .args(["--action", "corex_input", "--args", "-"])
+        .args(["--action", action, "--args", "-"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

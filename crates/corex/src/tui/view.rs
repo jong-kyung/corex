@@ -69,6 +69,24 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     if app.composer.is_some() {
         draw_composer(frame, app, bottom);
     }
+    if let Some(chooser) = &app.chooser {
+        let options: Vec<String> = chooser
+            .options
+            .iter()
+            .map(|(key, _, label)| format!("{key} {label}"))
+            .collect();
+        let area = Rect {
+            y: bottom.y.saturating_sub(3),
+            height: 3,
+            ..bottom
+        };
+        frame.render_widget(Clear, area);
+        frame.render_widget(
+            Paragraph::new(format!(" {} · esc cancels", options.join(" · ")))
+                .block(Block::bordered().title(format!(" {} ", chooser.title))),
+            area,
+        );
+    }
     if app.show_answer {
         draw_answer(frame, app);
     }
@@ -448,6 +466,30 @@ fn draw_diff(frame: &mut Frame, app: &App, area: Rect) {
 /// Marks the cursor's row: the line numbers on its side are reversed, and a row without
 /// them shows a bar in its first cell, or reverses that cell when it holds text.
 fn draw_cursor(frame: &mut Frame, app: &App, area: Rect) {
+    // The rows of a range being selected show like the cursor's.
+    if let Some(anchor) = app.selection {
+        let numbers = app.rows.number_width as u16;
+        let (first, last) = (anchor.min(app.cursor), anchor.max(app.cursor));
+        for row in first.max(app.scroll)..=last {
+            let Some(offset) = row
+                .checked_sub(app.scroll)
+                .filter(|offset| *offset < usize::from(area.height))
+            else {
+                break;
+            };
+            let y = area.y + offset as u16;
+            let (from, cells) = match app.rows.rows.get(row) {
+                Some(Row::Line(_)) => (area.x, 2 * numbers + 1),
+                Some(Row::Pair(..)) if app.cursor_old => (area.x, numbers),
+                Some(Row::Pair(..)) => (area.x + area.width.saturating_sub(1) / 2 + 1, numbers),
+                _ => continue,
+            };
+            let buffer = frame.buffer_mut();
+            for x in from..from.saturating_add(cells).min(area.right()) {
+                buffer[(x, y)].modifier.insert(Modifier::REVERSED);
+            }
+        }
+    }
     let Some(offset) = app
         .cursor
         .checked_sub(app.scroll)
@@ -889,6 +931,14 @@ fn draw_hints(frame: &mut Frame, app: &App, area: Rect) {
         let status = format!(" Asking {}: {seconds}s ", app.agent);
         let room = width.saturating_sub(line.width());
         line.push_span(Span::raw(clip(&status, room)).yellow());
+    }
+    if app.sending {
+        let room = width.saturating_sub(line.width());
+        line.push_span(Span::raw(clip(" Sending to GitHub ", room)).yellow());
+    }
+    if let Some(error) = &app.send_error {
+        let room = width.saturating_sub(line.width());
+        line.push_span(Span::raw(clip(&format!(" {error} "), room)).red());
     }
     if let Some(notice) = &app.notice {
         let room = width.saturating_sub(line.width());

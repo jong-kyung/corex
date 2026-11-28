@@ -1345,6 +1345,7 @@ fn comments_need_a_pull_request_and_lost_drafts_say_so() {
         line: 900,
         old_side: false,
         start_line: None,
+        start_old_side: false,
         text: None,
         body: "Gone".into(),
     });
@@ -1368,6 +1369,7 @@ fn draft(path: &str, line: u32, text: Option<&str>, body: &str) -> super::commen
         line,
         old_side: false,
         start_line: None,
+        start_old_side: false,
         text: text.map(str::to_owned),
         body: body.into(),
     }
@@ -1512,4 +1514,314 @@ fn the_draft_file_follows_no_link_made_first() {
         "the linked file is untouched"
     );
     std::fs::remove_file(guess).unwrap();
+}
+
+#[test]
+fn a_range_of_lines_takes_one_comment_within_its_hunk() {
+    let mut app = pull_request_app(Vec::new());
+    render(&mut app, 110, 40);
+    let hello = app
+        .rows
+        .rows
+        .iter()
+        .position(
+            |row| matches!(row, super::rows::Row::Line(code) if code.line.text.contains("hello")),
+        )
+        .unwrap();
+    move_to(&mut app, hello);
+    press(&mut app, KeyCode::Char('V'));
+    press(&mut app, KeyCode::Char('j'));
+    press(&mut app, KeyCode::Char('c'));
+    assert_eq!(
+        app.composer.as_ref().unwrap().title,
+        "Comment on src/main.rs:2-3"
+    );
+    assert!(
+        app.selection.is_none(),
+        "writing the comment ends the selection"
+    );
+    for character in "Both lines".chars() {
+        press(&mut app, KeyCode::Char(character));
+    }
+    press(&mut app, KeyCode::Enter);
+    let draft = &app.drafts.drafts[0];
+    assert_eq!((draft.start_line, draft.line), (Some(2), 3));
+    assert_eq!(draft.label(), "src/main.rs:2-3");
+
+    // The selection stops at the hunk's last line, and Esc lets it go.
+    move_to(&mut app, hello);
+    press(&mut app, KeyCode::Char('V'));
+    for _ in 0..20 {
+        press(&mut app, KeyCode::Char('j'));
+    }
+    let last = app.cursor;
+    assert!(
+        matches!(app.rows.rows[last], super::rows::Row::Line(_)),
+        "on code"
+    );
+    assert!(
+        app.rows
+            .hunk_starts
+            .iter()
+            .all(|&start| start <= hello || start > last)
+    );
+    press(&mut app, KeyCode::Esc);
+    assert!(app.selection.is_none());
+}
+
+#[test]
+fn a_review_is_chosen_and_sends_the_drafts_that_fit() {
+    use corex_core::repo::pull_request::ReviewEvent;
+    let mut app = pull_request_app(Vec::new());
+    let mut drafts = super::comments::Drafts::in_memory();
+    drafts.add(draft(
+        "src/main.rs",
+        2,
+        Some("    println!(\"hello\");"),
+        "Fits",
+    ));
+    drafts.add(draft("src/main.rs", 900, None, "Gone"));
+    app.set_drafts(drafts);
+    render(&mut app, 110, 40);
+    press(&mut app, KeyCode::Char('S'));
+    let screen = render(&mut app, 110, 40);
+    assert!(
+        screen.contains("Submit a review with 1 comment") && screen.contains("r Request changes"),
+        "{screen}"
+    );
+    press(&mut app, KeyCode::Char('r'));
+    assert!(app.chooser.is_none());
+    // The summary may be empty.
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(
+        app.send,
+        Some(super::app::Send::Review {
+            event: ReviewEvent::RequestChanges,
+            body: String::new(),
+            drafts: vec![1]
+        })
+    );
+
+    // GitHub took it: the sent draft goes, the outdated one stays, and a refresh comes.
+    let send = app.send.take().unwrap();
+    let sent = vec![app.drafts.get(1).unwrap().clone()];
+    app.sent(send, &sent);
+    assert_eq!(app.drafts.drafts.len(), 1);
+    assert!(app.refresh);
+    assert_eq!(
+        app.notice.as_deref(),
+        Some("Review submitted. 1 draft wasn't sent.")
+    );
+}
+
+#[test]
+fn one_draft_goes_out_as_a_comment_now() {
+    let mut app = pull_request_app(Vec::new());
+    let mut drafts = super::comments::Drafts::in_memory();
+    drafts.add(draft(
+        "src/main.rs",
+        2,
+        Some("    println!(\"hello\");"),
+        "Now",
+    ));
+    drafts.add(draft("src/main.rs", 900, None, "Gone"));
+    app.set_drafts(drafts);
+    render(&mut app, 110, 40);
+    let card = |app: &App, id: u64| {
+        app.rows
+            .rows
+            .iter()
+            .position(|row| matches!(row, super::rows::Row::Comment { reference: super::comments::CommentRef::Draft(at), .. } if *at == id))
+            .unwrap()
+    };
+    let outdated = card(&app, 2);
+    move_to(&mut app, outdated);
+    press(&mut app, KeyCode::Char('P'));
+    assert!(app.send.is_none(), "an outdated draft can't go");
+    let fits = card(&app, 1);
+    move_to(&mut app, fits);
+    press(&mut app, KeyCode::Char('P'));
+    assert_eq!(app.send, Some(super::app::Send::Comment(1)));
+}
+
+#[test]
+fn a_draft_changed_while_it_is_sent_stays() {
+    let mut app = pull_request_app(Vec::new());
+    let mut drafts = super::comments::Drafts::in_memory();
+    drafts.add(draft(
+        "src/main.rs",
+        2,
+        Some("    println!(\"hello\");"),
+        "First",
+    ));
+    drafts.add(draft("src/main.rs", 3, Some("    run();"), "Second"));
+    app.set_drafts(drafts);
+    let sent = app.drafts.drafts.clone();
+    // One is edited, and the other deleted and written anew under its id.
+    app.drafts.edit(1, "Edited".into());
+    app.drafts.remove(2);
+    app.drafts
+        .add(draft("src/main.rs", 3, Some("    run();"), "New"));
+    assert_eq!(
+        app.drafts.get(2).map(|draft| draft.body.as_str()),
+        Some("New")
+    );
+    let review = super::app::Send::Review {
+        event: corex_core::repo::pull_request::ReviewEvent::Comment,
+        body: String::new(),
+        drafts: vec![1, 2],
+    };
+    app.sent(review, &sent);
+    let bodies: Vec<&str> = app
+        .drafts
+        .drafts
+        .iter()
+        .map(|draft| draft.body.as_str())
+        .collect();
+    assert_eq!(bodies, ["Edited", "New"]);
+}
+
+#[test]
+fn a_selection_goes_when_the_cursor_jumps_out_of_its_hunk() {
+    let mut app = pull_request_app(Vec::new());
+    render(&mut app, 110, 40);
+    let hello = app
+        .rows
+        .rows
+        .iter()
+        .position(
+            |row| matches!(row, super::rows::Row::Line(code) if code.line.text.contains("hello")),
+        )
+        .unwrap();
+    move_to(&mut app, hello);
+    press(&mut app, KeyCode::Char('V'));
+    press(&mut app, KeyCode::Char(']'));
+    assert!(app.selection.is_none());
+    press(&mut app, KeyCode::Char('j'));
+    press(&mut app, KeyCode::Char('c'));
+    let title = &app.composer.as_ref().unwrap().title;
+    assert!(!title.contains('-'), "{title}");
+}
+
+#[test]
+fn a_range_whose_first_line_left_its_hunk_is_not_sent() {
+    let mut app = pull_request_app(Vec::new());
+    let mut drafts = super::comments::Drafts::in_memory();
+    let range = |start: u32, body: &str| super::comments::Draft {
+        start_line: Some(start),
+        ..draft("src/main.rs", 3, Some("    run();"), body)
+    };
+    drafts.add(range(2, "Fits"));
+    drafts.add(range(41, "Starts in another hunk"));
+    drafts.add(range(30, "Starts on no line"));
+    app.set_drafts(drafts);
+    render(&mut app, 110, 40);
+    press(&mut app, KeyCode::Char('S'));
+    let screen = render(&mut app, 110, 40);
+    assert!(
+        screen.contains("Submit a review with 1 comment"),
+        "{screen}"
+    );
+}
+
+#[test]
+fn a_review_github_refused_keeps_its_summary() {
+    let mut app = pull_request_app(Vec::new());
+    let mut drafts = super::comments::Drafts::in_memory();
+    drafts.add(draft(
+        "src/main.rs",
+        2,
+        Some("    println!(\"hello\");"),
+        "Fits",
+    ));
+    app.set_drafts(drafts);
+    render(&mut app, 110, 40);
+    press(&mut app, KeyCode::Char('S'));
+    press(&mut app, KeyCode::Char('c'));
+    for character in "Looks off".chars() {
+        press(&mut app, KeyCode::Char(character));
+    }
+    press(&mut app, KeyCode::Enter);
+    let send = app.send.take().unwrap();
+    app.send_failed(send, "HTTP 502".into());
+    press(&mut app, KeyCode::Char('S'));
+    press(&mut app, KeyCode::Char('c'));
+    assert_eq!(app.composer.as_ref().unwrap().text, "Looks off");
+}
+
+#[test]
+fn a_selection_steps_over_comment_cards() {
+    let mut app = pull_request_app(Vec::new());
+    let mut drafts = super::comments::Drafts::in_memory();
+    drafts.add(draft(
+        "src/main.rs",
+        2,
+        Some("    println!(\"hello\");"),
+        "Noted",
+    ));
+    app.set_drafts(drafts);
+    render(&mut app, 110, 40);
+    let line = |app: &App, text: &str| {
+        app.rows
+            .rows
+            .iter()
+            .position(
+                |row| matches!(row, super::rows::Row::Line(code) if code.line.text.contains(text)),
+            )
+            .unwrap()
+    };
+    let (hello, run) = (line(&app, "hello"), line(&app, "run();"));
+    assert!(run > hello + 1, "a card sits between them");
+    move_to(&mut app, hello);
+    press(&mut app, KeyCode::Char('V'));
+    press(&mut app, KeyCode::Char('j'));
+    assert_eq!(app.cursor, run);
+    press(&mut app, KeyCode::Char('k'));
+    assert_eq!(app.cursor, hello);
+}
+
+#[test]
+fn a_range_across_the_sides_of_one_line_number_fits() {
+    let mut app = pull_request_app(Vec::new());
+    let mut drafts = super::comments::Drafts::in_memory();
+    // From the deleted line 2 to the added line 2, written on the added one.
+    drafts.add(super::comments::Draft {
+        start_line: Some(2),
+        start_old_side: true,
+        ..draft("src/main.rs", 2, Some("    println!(\"hello\");"), "Both")
+    });
+    app.set_drafts(drafts);
+    render(&mut app, 110, 40);
+    press(&mut app, KeyCode::Char('S'));
+    let screen = render(&mut app, 110, 40);
+    assert!(
+        screen.contains("Submit a review with 1 comment"),
+        "{screen}"
+    );
+}
+
+#[test]
+fn a_selection_goes_when_the_rows_are_replaced() {
+    let mut app = walkthrough_app();
+    render(&mut app, 110, 34);
+    let hello = |app: &App| {
+        app.rows
+            .rows
+            .iter()
+            .position(|row| matches!(row, super::rows::Row::Line(code) if code.line.text.contains("hello")))
+            .unwrap()
+    };
+    // A narrower terminal wraps the prose above the hunk anew.
+    let at = hello(&app);
+    move_to(&mut app, at);
+    press(&mut app, KeyCode::Char('V'));
+    render(&mut app, 60, 34);
+    assert!(app.selection.is_none());
+
+    // Switching to the file tree shows other rows.
+    let at = hello(&app);
+    move_to(&mut app, at);
+    press(&mut app, KeyCode::Char('V'));
+    press(&mut app, KeyCode::Char('w'));
+    assert!(app.selection.is_none());
 }

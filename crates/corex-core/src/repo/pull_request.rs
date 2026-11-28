@@ -305,6 +305,146 @@ fn read_viewed(root: &Path, reference: &PullRequestRef) -> Result<(String, BTree
     Ok((head.unwrap_or_default(), paths))
 }
 
+/// A comment to post on a line, or on the lines from `start` to it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewComment {
+    pub path: String,
+    pub line: u32,
+    pub old_side: bool,
+    /// The first line and its side, for a comment on several lines.
+    pub start: Option<(u32, bool)>,
+    pub body: String,
+}
+
+/// What a review says about the pull request as a whole.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReviewEvent {
+    Comment,
+    Approve,
+    RequestChanges,
+}
+
+impl ReviewEvent {
+    pub fn name(self) -> &'static str {
+        match self {
+            ReviewEvent::Comment => "COMMENT",
+            ReviewEvent::Approve => "APPROVE",
+            ReviewEvent::RequestChanges => "REQUEST_CHANGES",
+        }
+    }
+}
+
+/// The comment as GitHub's API takes it, as Codiff sends it.
+fn comment_payload(comment: &NewComment) -> Value {
+    let side = |old: bool| if old { "LEFT" } else { "RIGHT" };
+    let mut payload = serde_json::json!({
+        "body": comment.body,
+        "line": comment.line,
+        "path": comment.path,
+        "side": side(comment.old_side),
+    });
+    // Codiff sends a start only when it is another line number.
+    if let Some((start, start_old)) = comment.start
+        && start != comment.line
+    {
+        payload["start_line"] = serde_json::json!(start);
+        payload["start_side"] = serde_json::json!(side(start_old));
+    }
+    payload
+}
+
+/// The review as GitHub's API takes it. A comment review needs something to say, and a
+/// request for changes with nothing else says so, as in Codiff.
+fn review_payload(event: ReviewEvent, body: &str, comments: &[NewComment]) -> Result<Value> {
+    let body = body.trim();
+    if event == ReviewEvent::Comment && comments.is_empty() && body.is_empty() {
+        bail!("A comment review requires an inline comment or a review comment.");
+    }
+    let body = match (event, comments.is_empty(), body.is_empty()) {
+        (ReviewEvent::RequestChanges, true, true) => "Requesting changes.",
+        _ => body,
+    };
+    Ok(serde_json::json!({
+        "body": body,
+        "comments": comments.iter().map(comment_payload).collect::<Vec<_>>(),
+        "event": event.name(),
+    }))
+}
+
+const PENDING_REVIEW_ERROR: &str = "You already have a pending GitHub review on this pull request. Submit or discard it on GitHub, then retry. Your comment draft is still here.";
+
+/// Posts one comment at the head GitHub has now. When GitHub refuses it because the
+/// reviewer has a review waiting there, says so, as Codiff does. Like Codiff, it doesn't
+/// check that head against the one corex showed, so after a push the comment goes to the
+/// newer head; marking files viewed is the one action refused then.
+pub fn send_comment(root: &Path, pull_request: &PullRequest, comment: &NewComment) -> Result<()> {
+    let reference = &pull_request.reference;
+    let metadata = read_metadata(root, reference)?;
+    let mut payload = comment_payload(comment);
+    payload["commit_id"] = metadata["head"]["sha"].clone();
+    let path = format!(
+        "repos/{}/{}/pulls/{}/comments",
+        reference.owner, reference.repo, reference.number
+    );
+    let sent = gh(
+        root,
+        &["-X", "POST", &path, "--input", "-"],
+        Some(payload.to_string().as_bytes()),
+    );
+    match sent {
+        Ok(_) => Ok(()),
+        Err(error)
+            if validation_failed(&error)
+                && has_pending_review(root, reference).unwrap_or(false) =>
+        {
+            bail!(PENDING_REVIEW_ERROR)
+        }
+        Err(error) => Err(error),
+    }
+}
+
+/// Submits a review with `comments` on its lines. As in Codiff, the payload has no
+/// `commit_id`, so GitHub takes the review for the head it has now.
+pub fn submit_review(
+    root: &Path,
+    pull_request: &PullRequest,
+    event: ReviewEvent,
+    body: &str,
+    comments: &[NewComment],
+) -> Result<()> {
+    let payload = review_payload(event, body, comments)?;
+    let reference = &pull_request.reference;
+    let path = format!(
+        "repos/{}/{}/pulls/{}/reviews",
+        reference.owner, reference.repo, reference.number
+    );
+    gh(
+        root,
+        &["-X", "POST", &path, "--input", "-"],
+        Some(payload.to_string().as_bytes()),
+    )?;
+    Ok(())
+}
+
+fn validation_failed(error: &anyhow::Error) -> bool {
+    let message = format!("{error:#}").to_lowercase();
+    message.contains("validation failed") || message.contains("http 422")
+}
+
+fn has_pending_review(root: &Path, reference: &PullRequestRef) -> Result<bool> {
+    let path = format!(
+        "repos/{}/{}/pulls/{}/reviews?per_page=100",
+        reference.owner, reference.repo, reference.number
+    );
+    let pages: Value = serde_json::from_slice(&gh(root, &["--paginate", "--slurp", &path], None)?)?;
+    Ok(pages
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|page| page.as_array().into_iter().flatten())
+        .any(|review| review["state"] == "PENDING"))
+}
+
 /// Marks or unmarks `path` as viewed on GitHub. Marking needs the head corex showed, so
 /// a reviewer can't mark changes they haven't seen.
 pub fn set_viewed(root: &Path, pull_request: &PullRequest, path: &str, viewed: bool) -> Result<()> {
@@ -837,6 +977,46 @@ mod tests {
             .map(|comment| comment.id)
             .collect();
         assert_eq!(ids, [5, 6]);
+    }
+
+    #[test]
+    fn comments_and_reviews_go_out_as_codiff_sends_them() {
+        let comment = NewComment {
+            path: "a.rs".into(),
+            line: 9,
+            old_side: false,
+            start: Some((7, true)),
+            body: "Why?".into(),
+        };
+        assert_eq!(
+            comment_payload(&comment),
+            serde_json::json!({ "body": "Why?", "line": 9, "path": "a.rs", "side": "RIGHT", "start_line": 7, "start_side": "LEFT" })
+        );
+        let one_line = NewComment {
+            start: Some((9, false)),
+            old_side: true,
+            ..comment.clone()
+        };
+        assert_eq!(comment_payload(&one_line)["side"], "LEFT");
+        assert!(
+            comment_payload(&one_line).get("start_line").is_none(),
+            "a range of one line is one line"
+        );
+
+        let review = review_payload(ReviewEvent::RequestChanges, "  ", &[]).unwrap();
+        assert_eq!(
+            review,
+            serde_json::json!({ "body": "Requesting changes.", "comments": [], "event": "REQUEST_CHANGES" })
+        );
+        let review = review_payload(
+            ReviewEvent::Approve,
+            " Nice ",
+            std::slice::from_ref(&comment),
+        )
+        .unwrap();
+        assert_eq!(review["body"], "Nice");
+        assert_eq!(review["comments"][0]["start_line"], 7);
+        assert!(review_payload(ReviewEvent::Comment, "", &[]).is_err());
     }
 
     #[test]

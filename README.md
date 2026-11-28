@@ -33,6 +33,8 @@ A pull request shows its review comments under the lines they are on, threads th
 
 Press `c` to write a comment on the cursor's line. In Rex, corex asks for the text in Rex's command palette, which takes it through the system's input method, and elsewhere, or when Rex can't ask, in a box at the bottom of the screen. Drafts show under their lines and are saved per pull request in `$XDG_STATE_HOME/corex/drafts.json`, or `~/.local/state/corex/drafts.json`. On a draft, `e` edits it, `E` edits it in `$VISUAL` or `$EDITOR`, `d` deletes it, and `a` asks the agent about it. A draft whose line is gone from the pull request shows under its file as outdated.
 
+Press `V` to select lines of one hunk and `c` to comment on all of them, and Esc to let the selection go. On a draft, `P` sends it as a comment right away. `S` submits a review: choose Comment, Approve, or Request changes, in Rex's palette or with `c`, `a`, or `r`, write a summary or leave it empty, and every draft that still fits its line goes with it. Drafts that went out are cleared, and the pull request is read again to show them.
+
 ## Walkthroughs
 
 `corex -w` asks an agent to write a walkthrough of the review. It reviews local changes, or the HEAD commit when there are none, and works the same with any other target. The diff shows while the agent works, and the walkthrough opens when it is ready. `--agent`, `--model`, and `--effort` override the settings for one run.
