@@ -180,13 +180,18 @@ impl Session {
         }
     }
 
-    /// Reads the review again and, when it changed, shows it with a walkthrough for it.
-    fn refresh(&mut self, app: &mut App) {
-        // GitHub must have the marks the reviewer made before it is asked for them again.
+    /// Waits for GitHub to answer every viewed mark on its way, and takes the answers.
+    fn settle_viewed(&mut self, app: &mut App) {
         while self.viewed_sync.busy() {
             self.take_saved(app);
             std::thread::sleep(Duration::from_millis(50));
         }
+    }
+
+    /// Reads the review again and, when it changed, shows it with a walkthrough for it.
+    fn refresh(&mut self, app: &mut App) {
+        // GitHub must have the marks the reviewer made before it is asked for them again.
+        self.settle_viewed(app);
         // Watching starts before reading, so a change made meanwhile isn't missed.
         let watcher = self
             .watcher
@@ -295,6 +300,8 @@ fn event_loop(terminal: &mut DefaultTerminal, mut app: App, mut session: Session
             _ => {}
         }
     }
+    // A mark GitHub refuses after the reviewer quit is still undone, so it isn't saved.
+    session.settle_viewed(&mut app);
     // Quitting stops the agent, which the terminal hears about as an interruption.
     if session.generation.is_some() {
         report("idle", "Walkthrough stopped");
