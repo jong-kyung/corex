@@ -790,6 +790,7 @@ case "$*" in
   *"-X POST"*)
     cat >> "$d/posts"
     echo >> "$d/posts"
+    if [ -e "$d/slow" ]; then sleep 1; fi
     if [ -e "$d/fail" ]; then
       echo 'gh: Validation Failed (HTTP 422)' >&2
       exit 1
@@ -1174,6 +1175,28 @@ esac"#,
     assert!(input.contains("Review summary"), "{input}");
     session.send(b"q");
     assert!(session.wait_exit().success());
+}
+
+#[test]
+fn quitting_waits_for_a_comment_on_its_way() {
+    let repo = review();
+    repo.git(&["remote", "add", "origin", "git@github.com:owner/repo.git"]);
+    let gh = fake_gh();
+    std::fs::write(gh.path().join("slow"), "").unwrap();
+    let state_home = TempDir::new().unwrap();
+    let mut session = open_pull_request(&repo, &gh, &state_home, &[]);
+    session.wait_for("fn pr() {}");
+    session.send(b"jc");
+    session.wait_for("Comment on src/app.rs:1");
+    session.send(b"Why?\r");
+    session.wait_for("✎ draft: Why?");
+    session.send(b"jP");
+    session.wait_for("Sending to GitHub");
+    session.send(b"q");
+    assert!(session.wait_exit().success());
+    // GitHub took it, so it isn't a draft to send again.
+    let drafts = std::fs::read_to_string(state_home.path().join("corex/drafts.json")).unwrap();
+    assert!(!drafts.contains("Why?"), "{drafts}");
 }
 
 #[test]

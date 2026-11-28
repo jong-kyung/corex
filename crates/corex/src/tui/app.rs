@@ -223,6 +223,8 @@ pub struct App {
     pub send: Option<Send>,
     pub sending: bool,
     pub send_error: Option<String>,
+    /// The summary of a review GitHub refused, to start the next try with.
+    pub review_summary: String,
     pub asked: Option<Asked>,
     /// Whether the user asked a question that no agent has taken yet.
     pub ask: bool,
@@ -357,6 +359,7 @@ impl App {
             send: None,
             sending: false,
             send_error: None,
+            review_summary: String::new(),
             asked: None,
             ask: false,
             show_answer: false,
@@ -393,6 +396,8 @@ impl App {
         // the drafts, which may sit on lines the new diff still has.
         next.agent = std::mem::take(&mut self.agent);
         next.rex_palette = self.rex_palette;
+        next.sending = self.sending;
+        next.review_summary = std::mem::take(&mut self.review_summary);
         // A message such as "Review submitted." outlives the refresh it asked for.
         next.notice = self.notice.take();
         next.drafts = std::mem::replace(&mut self.drafts, Drafts::in_memory());
@@ -611,7 +616,15 @@ impl App {
 
     /// Puts the cursor on `row` without keeping a margin, as a click does.
     fn move_cursor(&mut self, row: usize) {
-        self.cursor = row.min(self.last_row());
+        let row = row.min(self.last_row());
+        // A jump out of the selected hunk lets the selection go.
+        if self
+            .selection
+            .is_some_and(|anchor| !self.one_range(anchor, row))
+        {
+            self.selection = None;
+        }
+        self.cursor = row;
         self.reveal_cursor();
         self.follow_cursor();
     }
@@ -845,6 +858,9 @@ impl App {
                 .target_at(self.cursor, self.cursor_old)
                 .map(|target| (target, None));
         };
+        if !self.one_range(anchor, self.cursor) {
+            return None;
+        }
         let (first, last) = (anchor.min(self.cursor), anchor.max(self.cursor));
         let last = self.target_at(last, self.cursor_old)?;
         let first = self.target_at(first, self.cursor_old)?;
@@ -872,26 +888,33 @@ impl App {
     }
 
     /// Takes what GitHub accepted: its drafts are gone, and a refresh shows the comments.
-    pub fn sent(&mut self, send: Send) {
+    /// `drafts` are the drafts as they went out, so one edited, or deleted and written
+    /// anew, meanwhile stays.
+    pub fn sent(&mut self, send: Send, drafts: &[Draft]) {
         self.send_error = None;
-        let (ids, message) = match send {
-            Send::Comment(id) => (vec![id], "Comment sent.".to_owned()),
-            Send::Review { drafts, .. } => {
-                let left = self.drafts.drafts.len() - drafts.len();
-                let message = match left {
-                    0 => "Review submitted.".to_owned(),
-                    1 => "Review submitted. 1 outdated draft wasn't sent.".to_owned(),
-                    left => format!("Review submitted. {left} outdated drafts weren't sent."),
-                };
-                (drafts, message)
+        for draft in drafts {
+            if self.drafts.get(draft.id) == Some(draft) {
+                self.drafts.remove(draft.id);
             }
-        };
-        for id in ids {
-            self.drafts.remove(id);
         }
+        let message = match (send, self.drafts.drafts.len()) {
+            (Send::Comment(_), _) => "Comment sent.".to_owned(),
+            (Send::Review { .. }, 0) => "Review submitted.".to_owned(),
+            (Send::Review { .. }, 1) => "Review submitted. 1 draft wasn't sent.".to_owned(),
+            (Send::Review { .. }, left) => format!("Review submitted. {left} drafts weren't sent."),
+        };
+        self.review_summary.clear();
         self.notice = Some(message);
         self.refresh = true;
         self.rebuild();
+    }
+
+    /// Takes what GitHub refused, keeping a review's summary for the next try.
+    pub fn send_failed(&mut self, send: Send, error: String) {
+        if let Send::Review { body, .. } = send {
+            self.review_summary = body;
+        }
+        self.send_error = Some(error);
     }
 
     /// Takes the review chosen, and asks for its summary.
@@ -903,7 +926,8 @@ impl App {
             _ => return,
         };
         let title = "Review summary, which may be empty".to_owned();
-        self.request_input(Purpose::ReviewBody(event), title, String::new());
+        let summary = self.review_summary.clone();
+        self.request_input(Purpose::ReviewBody(event), title, summary);
     }
 
     fn outdated_at_cursor(&self) -> bool {
@@ -1168,6 +1192,8 @@ impl App {
 
     /// Rebuilds the rows of both views after the style or the viewed marks change.
     fn rebuild(&mut self) {
+        // The rows a selection began at may move.
+        self.selection = None;
         let mut tree = rows::build(&self.state.files, &self.code, self.style, &self.marks);
         self.attach_comments(&mut tree, true);
         let (active, stashed) = match self.view {
@@ -1331,7 +1357,11 @@ impl App {
                     let title = format!("Comment on {label}");
                     self.request_input(Purpose::NewDraft(last, first), title, String::new());
                 }
-                (Some(_), None) => {}
+                (Some(_), None) => {
+                    if self.selection.take().is_some() {
+                        self.notice = Some("A comment's lines stay within one hunk.".to_owned());
+                    }
+                }
             },
             Action::SelectRange => {
                 self.selection = match self.selection {

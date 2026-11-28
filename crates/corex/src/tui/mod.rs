@@ -144,8 +144,12 @@ struct Session {
     /// What Rex's palette is asking for.
     palette: Option<(Asked, palette::Asking)>,
     /// What is on its way to GitHub.
-    sending: Option<(app::Send, Receiver<Result<(), String>>)>,
+    /// What is on its way to GitHub, with the drafts as they went.
+    sending: Option<(app::Send, Vec<Draft>, Receiver<Sent>)>,
 }
+
+/// GitHub's answer to what was sent.
+type Sent = Result<(), String>;
 
 /// What a palette question is for: text, or a choice.
 enum Asked {
@@ -211,6 +215,29 @@ impl Session {
         while self.viewed_sync.busy() {
             self.take_saved(app);
             std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    /// Takes GitHub's answer to what was sent, waiting for it when `wait` is set.
+    fn take_sent(&mut self, app: &mut App, wait: bool) {
+        let Some((_, _, receiver)) = &self.sending else {
+            return;
+        };
+        let result = match wait {
+            true => receiver
+                .recv()
+                .unwrap_or_else(|_| Err("Sending stopped.".to_owned())),
+            false => match receiver.try_recv() {
+                Ok(result) => result,
+                Err(mpsc::TryRecvError::Empty) => return,
+                Err(mpsc::TryRecvError::Disconnected) => Err("Sending stopped.".to_owned()),
+            },
+        };
+        let (send, drafts, _) = self.sending.take().expect("sending");
+        app.sending = false;
+        match result {
+            Ok(()) => app.sent(send, &drafts),
+            Err(error) => app.send_failed(send, error),
         }
     }
 
@@ -316,18 +343,15 @@ fn event_loop(terminal: &mut DefaultTerminal, mut app: App, mut session: Session
             && let Some(pull_request) = app.state.pull_request.clone()
         {
             let root = app.state.root.clone();
-            let comments: Vec<NewComment> = match &send {
-                app::Send::Comment(id) => app
-                    .drafts
-                    .get(*id)
-                    .map(Draft::comment)
-                    .into_iter()
-                    .collect(),
-                app::Send::Review { drafts, .. } => drafts
-                    .iter()
-                    .filter_map(|id| app.drafts.get(*id).map(Draft::comment))
-                    .collect(),
+            let ids = match &send {
+                app::Send::Comment(id) => std::slice::from_ref(id),
+                app::Send::Review { drafts, .. } => drafts.as_slice(),
             };
+            let drafts: Vec<Draft> = ids
+                .iter()
+                .filter_map(|id| app.drafts.get(*id).cloned())
+                .collect();
+            let comments: Vec<NewComment> = drafts.iter().map(Draft::comment).collect();
             let job = send.clone();
             let (sender, result) = mpsc::channel();
             std::thread::spawn(move || {
@@ -342,20 +366,9 @@ fn event_loop(terminal: &mut DefaultTerminal, mut app: App, mut session: Session
                 let _ = sender.send(sent.map_err(|error| format!("{error:#}")));
             });
             app.sending = true;
-            session.sending = Some((send, result));
+            session.sending = Some((send, drafts, result));
         }
-        if let Some(result) = session
-            .sending
-            .as_ref()
-            .and_then(|(_, result)| result.try_recv().ok())
-        {
-            let (send, _) = session.sending.take().expect("sending");
-            app.sending = false;
-            match result {
-                Ok(()) => app.sent(send),
-                Err(error) => app.send_error = Some(error),
-            }
-        }
+        session.take_sent(&mut app, false);
         // A new question goes first, replacing one still waiting and stopping its agent,
         // so an answer that just came in for the old one is dropped with it.
         if std::mem::take(&mut app.ask)
@@ -441,6 +454,8 @@ fn event_loop(terminal: &mut DefaultTerminal, mut app: App, mut session: Session
     }
     // A mark GitHub refuses after the reviewer quit is still undone, so it isn't saved.
     session.settle_viewed(&mut app);
+    // Drafts GitHub took are cleared before quitting, so they aren't sent again.
+    session.take_sent(&mut app, true);
     // Quitting stops the agent, which the terminal hears about as an interruption.
     if session.generation.is_some() {
         report("idle", "Walkthrough stopped");

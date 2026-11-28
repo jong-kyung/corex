@@ -9,7 +9,7 @@ use corex_core::repo::ChangedFile;
 use corex_core::repo::pull_request::{NewComment, ReviewComment};
 use serde::{Deserialize, Serialize};
 
-use super::rows::{Code, CodeLine, Row, Rows};
+use super::rows::{Code, CodeLine, Hunk, Row, Rows};
 use super::viewed::replace_file;
 
 /// Lines of a comment's body a card shows before the rest waits for the popup.
@@ -239,14 +239,22 @@ fn anchors(line: &DiffLine, old: bool) -> Option<(bool, u32)> {
 /// Whether `draft` fits a line of the diff of the file at `at`, shown or not: a line with
 /// its number, on its side, with the code it was written on.
 pub fn fits(code: &Code, at: usize, draft: &Draft) -> bool {
-    code.get(at).into_iter().flatten().flatten().any(|hunk| {
+    let has = |hunk: &Hunk, old: bool, line: u32| {
         hunk.lines.iter().any(|code_line| {
-            anchors(&code_line.line, draft.old_side).is_some_and(|(_, number)| number == draft.line)
-                && draft
-                    .text
-                    .as_deref()
-                    .is_none_or(|text| text == code_line.line.text)
+            anchors(&code_line.line, old).is_some_and(|(_, number)| number == line)
+                && (line != draft.line
+                    || draft
+                        .text
+                        .as_deref()
+                        .is_none_or(|text| text == code_line.line.text))
         })
+    };
+    // A range's first line must be in the same hunk too, as GitHub takes it.
+    code.get(at).into_iter().flatten().flatten().any(|hunk| {
+        has(hunk, draft.old_side, draft.line)
+            && draft
+                .start_line
+                .is_none_or(|start| has(hunk, draft.start_old_side, start))
     })
 }
 

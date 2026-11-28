@@ -1604,12 +1604,13 @@ fn a_review_is_chosen_and_sends_the_drafts_that_fit() {
 
     // GitHub took it: the sent draft goes, the outdated one stays, and a refresh comes.
     let send = app.send.take().unwrap();
-    app.sent(send);
+    let sent = vec![app.drafts.get(1).unwrap().clone()];
+    app.sent(send, &sent);
     assert_eq!(app.drafts.drafts.len(), 1);
     assert!(app.refresh);
     assert_eq!(
         app.notice.as_deref(),
-        Some("Review submitted. 1 outdated draft wasn't sent.")
+        Some("Review submitted. 1 draft wasn't sent.")
     );
 }
 
@@ -1641,4 +1642,109 @@ fn one_draft_goes_out_as_a_comment_now() {
     move_to(&mut app, fits);
     press(&mut app, KeyCode::Char('P'));
     assert_eq!(app.send, Some(super::app::Send::Comment(1)));
+}
+
+#[test]
+fn a_draft_changed_while_it_is_sent_stays() {
+    let mut app = pull_request_app(Vec::new());
+    let mut drafts = super::comments::Drafts::in_memory();
+    drafts.add(draft(
+        "src/main.rs",
+        2,
+        Some("    println!(\"hello\");"),
+        "First",
+    ));
+    drafts.add(draft("src/main.rs", 3, Some("    run();"), "Second"));
+    app.set_drafts(drafts);
+    let sent = app.drafts.drafts.clone();
+    // One is edited, and the other deleted and written anew under its id.
+    app.drafts.edit(1, "Edited".into());
+    app.drafts.remove(2);
+    app.drafts
+        .add(draft("src/main.rs", 3, Some("    run();"), "New"));
+    assert_eq!(
+        app.drafts.get(2).map(|draft| draft.body.as_str()),
+        Some("New")
+    );
+    let review = super::app::Send::Review {
+        event: corex_core::repo::pull_request::ReviewEvent::Comment,
+        body: String::new(),
+        drafts: vec![1, 2],
+    };
+    app.sent(review, &sent);
+    let bodies: Vec<&str> = app
+        .drafts
+        .drafts
+        .iter()
+        .map(|draft| draft.body.as_str())
+        .collect();
+    assert_eq!(bodies, ["Edited", "New"]);
+}
+
+#[test]
+fn a_selection_goes_when_the_cursor_jumps_out_of_its_hunk() {
+    let mut app = pull_request_app(Vec::new());
+    render(&mut app, 110, 40);
+    let hello = app
+        .rows
+        .rows
+        .iter()
+        .position(
+            |row| matches!(row, super::rows::Row::Line(code) if code.line.text.contains("hello")),
+        )
+        .unwrap();
+    move_to(&mut app, hello);
+    press(&mut app, KeyCode::Char('V'));
+    press(&mut app, KeyCode::Char(']'));
+    assert!(app.selection.is_none());
+    press(&mut app, KeyCode::Char('j'));
+    press(&mut app, KeyCode::Char('c'));
+    let title = &app.composer.as_ref().unwrap().title;
+    assert!(!title.contains('-'), "{title}");
+}
+
+#[test]
+fn a_range_whose_first_line_left_its_hunk_is_not_sent() {
+    let mut app = pull_request_app(Vec::new());
+    let mut drafts = super::comments::Drafts::in_memory();
+    let range = |start: u32, body: &str| super::comments::Draft {
+        start_line: Some(start),
+        ..draft("src/main.rs", 3, Some("    run();"), body)
+    };
+    drafts.add(range(2, "Fits"));
+    drafts.add(range(41, "Starts in another hunk"));
+    drafts.add(range(30, "Starts on no line"));
+    app.set_drafts(drafts);
+    render(&mut app, 110, 40);
+    press(&mut app, KeyCode::Char('S'));
+    let screen = render(&mut app, 110, 40);
+    assert!(
+        screen.contains("Submit a review with 1 comment"),
+        "{screen}"
+    );
+}
+
+#[test]
+fn a_review_github_refused_keeps_its_summary() {
+    let mut app = pull_request_app(Vec::new());
+    let mut drafts = super::comments::Drafts::in_memory();
+    drafts.add(draft(
+        "src/main.rs",
+        2,
+        Some("    println!(\"hello\");"),
+        "Fits",
+    ));
+    app.set_drafts(drafts);
+    render(&mut app, 110, 40);
+    press(&mut app, KeyCode::Char('S'));
+    press(&mut app, KeyCode::Char('c'));
+    for character in "Looks off".chars() {
+        press(&mut app, KeyCode::Char(character));
+    }
+    press(&mut app, KeyCode::Enter);
+    let send = app.send.take().unwrap();
+    app.send_failed(send, "HTTP 502".into());
+    press(&mut app, KeyCode::Char('S'));
+    press(&mut app, KeyCode::Char('c'));
+    assert_eq!(app.composer.as_ref().unwrap().text, "Looks off");
 }
