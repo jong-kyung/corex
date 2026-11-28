@@ -373,13 +373,23 @@ fn review_payload(event: ReviewEvent, body: &str, comments: &[NewComment]) -> Re
 
 const PENDING_REVIEW_ERROR: &str = "You already have a pending GitHub review on this pull request. Submit or discard it on GitHub, then retry. Your comment draft is still here.";
 
-/// Posts one comment at the head GitHub has now. When GitHub refuses it because the
+/// The head corex showed, while GitHub still has it. Codiff sends comments and reviews to
+/// whatever head GitHub has now, but then a line that moved could take a comment meant
+/// for other code, and an approval could cover changes the reviewer never saw.
+fn shown_head<'a>(root: &Path, pull_request: &'a PullRequest, doing: &str) -> Result<&'a str> {
+    let metadata = read_metadata(root, &pull_request.reference)?;
+    if metadata["head"]["sha"].as_str() != Some(pull_request.head_sha.as_str()) {
+        bail!("The pull request has new changes. Refresh before {doing}.");
+    }
+    Ok(&pull_request.head_sha)
+}
+
+/// Posts one comment at the head corex showed. When GitHub refuses it because the
 /// reviewer has a review waiting there, says so, as Codiff does.
 pub fn send_comment(root: &Path, pull_request: &PullRequest, comment: &NewComment) -> Result<()> {
     let reference = &pull_request.reference;
-    let metadata = read_metadata(root, reference)?;
     let mut payload = comment_payload(comment);
-    payload["commit_id"] = metadata["head"]["sha"].clone();
+    payload["commit_id"] = shown_head(root, pull_request, "sending a comment")?.into();
     let path = format!(
         "repos/{}/{}/pulls/{}/comments",
         reference.owner, reference.repo, reference.number
@@ -401,7 +411,7 @@ pub fn send_comment(root: &Path, pull_request: &PullRequest, comment: &NewCommen
     }
 }
 
-/// Submits a review with `comments` on its lines.
+/// Submits a review with `comments` on its lines, of the head corex showed.
 pub fn submit_review(
     root: &Path,
     pull_request: &PullRequest,
@@ -409,7 +419,8 @@ pub fn submit_review(
     body: &str,
     comments: &[NewComment],
 ) -> Result<()> {
-    let payload = review_payload(event, body, comments)?;
+    let mut payload = review_payload(event, body, comments)?;
+    payload["commit_id"] = shown_head(root, pull_request, "submitting a review")?.into();
     let reference = &pull_request.reference;
     let path = format!(
         "repos/{}/{}/pulls/{}/reviews",

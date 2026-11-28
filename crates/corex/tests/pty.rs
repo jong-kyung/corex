@@ -1138,7 +1138,7 @@ fn a_review_goes_to_github_with_its_drafts() {
     assert_eq!(
         review,
         serde_json::json!({
-            "body": "LGTM", "event": "APPROVE",
+            "body": "LGTM", "event": "APPROVE", "commit_id": "abc123",
             "comments": [{ "body": "Why?", "line": 1, "path": "src/app.rs", "side": "RIGHT" }]
         })
     );
@@ -1197,6 +1197,35 @@ fn quitting_waits_for_a_comment_on_its_way() {
     // GitHub took it, so it isn't a draft to send again.
     let drafts = std::fs::read_to_string(state_home.path().join("corex/drafts.json")).unwrap();
     assert!(!drafts.contains("Why?"), "{drafts}");
+}
+
+#[test]
+fn nothing_goes_to_a_head_the_reviewer_has_not_seen() {
+    let repo = review();
+    repo.git(&["remote", "add", "origin", "git@github.com:owner/repo.git"]);
+    let gh = fake_gh();
+    let state_home = TempDir::new().unwrap();
+    let mut session = open_pull_request(&repo, &gh, &state_home, &[]);
+    session.wait_for("fn pr() {}");
+    session.send(b"jc");
+    session.wait_for("Comment on src/app.rs:1");
+    session.send(b"Why?\r");
+    session.wait_for("✎ draft: Why?");
+    // The author pushes meanwhile.
+    let pull = std::fs::read_to_string(gh.path().join("pull.json")).unwrap();
+    std::fs::write(
+        gh.path().join("pull.json"),
+        pull.replace("abc123", "def456"),
+    )
+    .unwrap();
+    session.send(b"jP");
+    session.wait_for("Refresh before sending a comment.");
+    session.send(b"Sa\r");
+    let screen = session.wait_for("Refresh before submitting a review.");
+    assert!(screen.contains("✎ draft: Why?"), "{screen}");
+    assert!(!gh.path().join("posts").exists());
+    session.send(b"q");
+    assert!(session.wait_exit().success());
 }
 
 #[test]
