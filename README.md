@@ -8,7 +8,7 @@ The project is in early development.
 
 ## Opening corex in Rex
 
-`corex install` adds an action to Rex that opens corex over the current window with shift+cmd+r and closes it again with the same key. It asks what to review in the command palette, where nothing means the local changes, and starts in the directory of the focused terminal. When the palette can't ask, it opens the local changes. A corex that fails within a minute, such as outside a repository, keeps its terminal open so the error can be read.
+`corex install` adds an action to Rex that opens corex over the current window with shift+cmd+r and closes it again with the same key. It asks what to review in the command palette, where nothing means the local changes and the words are read as a shell reads them, so `"/tmp/my repo"` stays one path, and starts in the directory of the focused terminal. When the palette can't ask, it opens the local changes. A corex that fails within a minute, such as outside a repository, keeps its terminal open so the error can be read.
 
 The install writes `corex.lua` and `corex_open.lua` beside Rex's `init.lua`, adds `require("corex")` to `init.lua`, and reloads Rex's configuration. `corex.lua` holds the settings, which a second install keeps:
 

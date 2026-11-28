@@ -27,6 +27,35 @@ local function opened()
   return ids
 end
 
+-- The words of a target as a shell reads them, so a quoted or escaped path with
+-- spaces stays one word, as in: "/tmp/my repo" or /tmp/my\ repo.
+local function words(text)
+  local out, word, started, quote, escaped = {}, {}, false, nil, false
+  for c in text:gmatch(".") do
+    if escaped then
+      table.insert(word, c)
+      escaped = false
+    elseif c == "\\" and quote ~= "'" then
+      escaped, started = true, true
+    elseif quote ~= nil then
+      if c == quote then quote = nil else table.insert(word, c) end
+    elseif c == '"' or c == "'" then
+      quote, started = c, true
+    elseif c:match("%s") then
+      if started then
+        table.insert(out, table.concat(word))
+        word, started = {}, false
+      end
+    else
+      table.insert(word, c)
+      started = true
+    end
+  end
+  if quote ~= nil or escaped then error("unfinished quote in: " .. text, 0) end
+  if started then table.insert(out, table.concat(word)) end
+  return out
+end
+
 -- What to review, asked in the command palette: nil when the reviewer cancels,
 -- and no words for local changes, also when the palette can't ask.
 local function ask_target()
@@ -39,9 +68,7 @@ local function ask_target()
     if why == "cancelled" then return nil end
     return {}
   end
-  local words = {}
-  for word in text:gmatch("%S+") do table.insert(words, word) end
-  return words
+  return words(text)
 end
 
 local function open(ctx, opts, words)
@@ -130,19 +157,18 @@ return function(settings)
         error("unknown placement " .. tostring(placement)
           .. "; use overlay, tab, split, or zoomed", 0)
       end
-      local words
+      local target
       if args.target ~= nil then
-        words = {}
-        for word in args.target:gmatch("%S+") do table.insert(words, word) end
+        target = words(args.target)
       else
-        words = ask_target()
-        if words == nil then return end
+        target = ask_target()
+        if target == nil then return end
       end
       return open(ctx, {
         placement = placement,
         direction = opts.direction,
         args = opts.args,
-      }, words)
+      }, target)
     end,
   }
   if key then rex.bind(key, "corex_toggle") end
