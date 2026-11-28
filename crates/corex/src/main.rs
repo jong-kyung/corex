@@ -20,10 +20,11 @@ use crate::cli::Cli;
 
 fn main() -> ExitCode {
     // A branch named `install` is still reviewed as `corex refs/heads/install`.
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    let ran = match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
-        ["install"] => install::install(),
-        ["uninstall"] => install::uninstall(),
+    // Arguments needn't be UTF-8, such as the path of a walkthrough file.
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    let ran = match args.iter().map(|arg| arg.to_str()).collect::<Vec<_>>()[..] {
+        [Some("install")] => install::install(),
+        [Some("uninstall")] => install::uninstall(),
         _ => run(Cli::parse()),
     };
     match ran {

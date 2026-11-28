@@ -81,3 +81,52 @@ fn install_says_how_to_reload_when_rex_cannot() {
         "require(\"corex\")\n"
     );
 }
+
+#[test]
+fn install_keeps_the_link_corex_was_run_by() {
+    let config = TempDir::new().unwrap();
+    let bin = TempDir::new().unwrap();
+    let rex = fake_rex(bin.path());
+    let link = bin.path().join("corex");
+    std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_corex"), &link).unwrap();
+    let line = format!("local BIN = \"{}\"\n", link.display());
+
+    // Run by its path, and found on PATH.
+    let output = Command::new(&link)
+        .arg("install")
+        .env("REX_CONFIG", config.path().join("init.lua"))
+        .env("COREX_REX_PATH", &rex)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert!(read(&config.path().join("corex_open.lua")).contains(&line));
+    std::fs::remove_file(config.path().join("corex_open.lua")).unwrap();
+    let path = format!(
+        "{}:{}",
+        bin.path().display(),
+        std::env::var("PATH").unwrap()
+    );
+    let output = Command::new("corex")
+        .arg("install")
+        .env("PATH", path)
+        .env("REX_CONFIG", config.path().join("init.lua"))
+        .env("COREX_REX_PATH", &rex)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert!(read(&config.path().join("corex_open.lua")).contains(&line));
+}
+
+#[test]
+fn arguments_needn_t_be_utf8() {
+    use std::os::unix::ffi::OsStrExt;
+    let name = std::ffi::OsStr::from_bytes(b"walk\xff.json");
+    let output = Command::new(env!("CARGO_BIN_EXE_corex"))
+        .arg("--walkthrough-file")
+        .arg(name)
+        .current_dir(std::env::temp_dir())
+        .output()
+        .unwrap();
+    // corex fails on the missing file or repository, but doesn't panic.
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+}
