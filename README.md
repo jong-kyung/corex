@@ -64,4 +64,4 @@ When you review local changes, alone or on a branch, corex checks the working tr
 
 ## Viewed files
 
-Press `v` to mark what the cursor is on as viewed: a file in the tree, a card in a walkthrough, or every card of a stop from its title or prose. Clicking a file or card header toggles that one too. Viewed files and cards collapse. Marks are saved per repository in `$XDG_STATE_HOME/corex/viewed.json`, or `~/.local/state/corex/viewed.json`, and a mark lapses once the file's diff changes.
+Press `v` to mark what the cursor is on as viewed: a file in the tree, a card in a walkthrough, or every card of a stop from its title or prose. Clicking a file or card header toggles that one too. Viewed files and cards collapse. In a pull request, corex starts from the files you have marked viewed on GitHub, and marking or unmarking a whole file there saves it to GitHub too. A mark GitHub refuses is undone with a message, and a pull request with commits newer than the review must be refreshed before files are marked. Marks are saved per repository in `$XDG_STATE_HOME/corex/viewed.json`, or `~/.local/state/corex/viewed.json`, and a mark lapses once the file's diff changes.

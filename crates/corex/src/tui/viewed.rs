@@ -134,6 +134,13 @@ impl Viewed {
     }
 
     /// Marks or unmarks a whole file, replacing any marks on its hunks.
+    /// Marks or unmarks the whole file, as GitHub has it.
+    pub fn set_file(&mut self, file: &ChangedFile, fingerprint: &str, viewed: bool) {
+        if self.file(file, fingerprint) != viewed {
+            self.toggle_file(file, fingerprint);
+        }
+    }
+
     pub fn toggle_file(&mut self, file: &ChangedFile, fingerprint: &str) {
         let viewed = self.file(file, fingerprint);
         for id in hunk_ids(file) {

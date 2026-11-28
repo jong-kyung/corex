@@ -851,6 +851,10 @@ fn draw_hints(frame: &mut Frame, app: &App, area: Rect) {
         let room = width.saturating_sub(line.width());
         line.push_span(Span::raw(clip(&status, room)).yellow());
     }
+    if let Some(error) = &app.viewed_error {
+        let room = width.saturating_sub(line.width());
+        line.push_span(Span::raw(clip(&format!(" {error} "), room)).red());
+    }
     if let Some(error) = &app.refresh_error {
         let room = width.saturating_sub(line.width());
         line.push_span(Span::raw(clip(&format!(" {error} "), room)).red());

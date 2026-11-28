@@ -1,6 +1,8 @@
 //! GitHub pull requests, read with `gh api` as Codiff reads them, so their sections and
 //! hunk ids match Codiff's.
 
+use std::collections::BTreeSet;
+use std::io::Write;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::LazyLock;
@@ -26,6 +28,11 @@ pub struct PullRequest {
     pub description: Option<String>,
     pub head_sha: String,
     pub author: Option<String>,
+    /// GitHub's id for the pull request, which marking files as viewed takes.
+    pub node_id: String,
+    /// The files the reviewer has marked viewed on GitHub, when GitHub could say for this
+    /// head.
+    pub viewed: Option<BTreeSet<String>>,
 }
 
 /// Reads the pull request's files and details. The repository must have a remote for
@@ -35,11 +42,7 @@ pub fn read(root: &Path, reference: &PullRequestRef) -> Result<(Vec<ChangedFile>
         "repos/{}/{}/pulls/{}",
         reference.owner, reference.repo, reference.number
     );
-    let metadata: Value = serde_json::from_slice(&gh(
-        root,
-        &["-H", "Accept: application/vnd.github.full+json", &base],
-    )?)
-    .context("gh returned pull request details that aren't JSON")?;
+    let metadata = read_metadata(root, reference)?;
     let pages: Value = serde_json::from_slice(&gh(
         root,
         &[
@@ -47,11 +50,13 @@ pub fn read(root: &Path, reference: &PullRequestRef) -> Result<(Vec<ChangedFile>
             "--slurp",
             &format!("{base}/files?per_page=100"),
         ],
+        None,
     )?)
     .context("gh returned pull request files that aren't JSON")?;
     let diff = gh(
         root,
         &["-H", "Accept: application/vnd.github.v3.diff", &base],
+        None,
     )?;
     let diff = String::from_utf8_lossy(&diff);
 
@@ -82,10 +87,136 @@ pub fn read(root: &Path, reference: &PullRequestRef) -> Result<(Vec<ChangedFile>
         reference: reference.clone(),
         title: metadata["title"].as_str().unwrap_or_default().to_owned(),
         description,
+        // Viewing a pull request works even when GitHub can't say what was viewed.
+        viewed: read_viewed(root, reference)
+            .ok()
+            .filter(|(head, _)| *head == head_sha)
+            .map(|(_, paths)| paths),
         head_sha,
         author: metadata["user"]["login"].as_str().map(str::to_owned),
+        node_id: metadata["node_id"].as_str().unwrap_or_default().to_owned(),
     };
     Ok((files, pull_request))
+}
+
+fn read_metadata(root: &Path, reference: &PullRequestRef) -> Result<Value> {
+    let path = format!(
+        "repos/{}/{}/pulls/{}",
+        reference.owner, reference.repo, reference.number
+    );
+    serde_json::from_slice(&gh(
+        root,
+        &["-H", "Accept: application/vnd.github.full+json", &path],
+        None,
+    )?)
+    .context("gh returned pull request details that aren't JSON")
+}
+
+const VIEWED_FILES_QUERY: &str =
+    "query($owner: String!, $repo: String!, $number: Int!, $cursor: String) {
+  repository(owner: $owner, name: $repo) {
+    pullRequest(number: $number) {
+      headRefOid
+      files(first: 100, after: $cursor) {
+        nodes { path viewerViewedState }
+        pageInfo { endCursor hasNextPage }
+      }
+    }
+  }
+}";
+
+/// The head GitHub reports and the files the reviewer has marked viewed at it.
+fn read_viewed(root: &Path, reference: &PullRequestRef) -> Result<(String, BTreeSet<String>)> {
+    let mut paths = BTreeSet::new();
+    let mut head: Option<String> = None;
+    let mut cursor: Option<String> = None;
+    loop {
+        let mut args = vec![
+            "graphql".to_owned(),
+            "-f".to_owned(),
+            format!("query={VIEWED_FILES_QUERY}"),
+            "-f".to_owned(),
+            format!("owner={}", reference.owner),
+            "-f".to_owned(),
+            format!("repo={}", reference.repo),
+            "-F".to_owned(),
+            format!("number={}", reference.number),
+        ];
+        if let Some(cursor) = &cursor {
+            args.extend(["-f".to_owned(), format!("cursor={cursor}")]);
+        }
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        let response: Value = serde_json::from_slice(&gh(root, &args, None)?)?;
+        let pull_request = &response["data"]["repository"]["pullRequest"];
+        let (Some(nodes), Some(page_head)) = (
+            pull_request["files"]["nodes"].as_array(),
+            pull_request["headRefOid"].as_str(),
+        ) else {
+            bail!("GitHub did not return file viewed states.");
+        };
+        if response["errors"]
+            .as_array()
+            .is_some_and(|errors| !errors.is_empty())
+        {
+            bail!("GitHub did not return file viewed states.");
+        }
+        if head.as_deref().is_some_and(|head| head != page_head) {
+            bail!("The pull request changed while loading file viewed states.");
+        }
+        head = Some(page_head.to_owned());
+        paths.extend(nodes.iter().filter_map(|node| {
+            (node["viewerViewedState"] == "VIEWED")
+                .then(|| node["path"].as_str().map(str::to_owned))?
+        }));
+        let page = &pull_request["files"]["pageInfo"];
+        let next = page["endCursor"].as_str().map(str::to_owned);
+        match (page["hasNextPage"].as_bool(), next) {
+            (Some(true), Some(next)) if Some(&next) != cursor.as_ref() => cursor = Some(next),
+            (Some(true), _) => bail!("GitHub did not return the next page of file viewed states."),
+            _ => break,
+        }
+    }
+    Ok((head.unwrap_or_default(), paths))
+}
+
+/// Marks or unmarks `path` as viewed on GitHub. Marking needs the head corex showed, so
+/// a reviewer can't mark changes they haven't seen.
+pub fn set_viewed(root: &Path, pull_request: &PullRequest, path: &str, viewed: bool) -> Result<()> {
+    let metadata = read_metadata(root, &pull_request.reference)?;
+    let node_id = metadata["node_id"]
+        .as_str()
+        .context("GitHub did not return the pull request ID.")?;
+    if viewed && metadata["head"]["sha"].as_str() != Some(pull_request.head_sha.as_str()) {
+        bail!("The pull request has new changes. Refresh before marking files as Viewed.");
+    }
+    let (mutation, input) = match viewed {
+        true => ("markFileAsViewed", "MarkFileAsViewedInput"),
+        false => ("unmarkFileAsViewed", "UnmarkFileAsViewedInput"),
+    };
+    let request = serde_json::json!({
+        "query": format!("mutation($input: {input}!) {{ {mutation}(input: $input) {{ clientMutationId }} }}"),
+        "variables": { "input": { "path": path, "pullRequestId": node_id } },
+    });
+    let response: Value = serde_json::from_slice(&gh(
+        root,
+        &["graphql", "--input", "-"],
+        Some(request.to_string().as_bytes()),
+    )?)?;
+    if let Some(error) = response["errors"]
+        .as_array()
+        .and_then(|errors| errors.first())
+    {
+        bail!(
+            "{}",
+            error["message"]
+                .as_str()
+                .unwrap_or("GitHub did not save the file viewed state.")
+        );
+    }
+    if response["data"][mutation].is_null() {
+        bail!("GitHub did not save the file viewed state.");
+    }
+    Ok(())
 }
 
 fn changed_file(
@@ -324,23 +455,33 @@ fn repository_path(url: &str) -> Option<(String, String)> {
 /// Runs `gh api` in `root` against github.com, which every pull request corex reads
 /// is on, even when GH_HOST names a GitHub Enterprise server. `COREX_GH_PATH` can name
 /// another program.
-fn gh(root: &Path, args: &[&str]) -> Result<Vec<u8>> {
+fn gh(root: &Path, args: &[&str], input: Option<&[u8]>) -> Result<Vec<u8>> {
     let program = std::env::var("COREX_GH_PATH")
         .ok()
         .filter(|path| !path.trim().is_empty())
         .unwrap_or_else(|| "gh".to_owned());
-    let output = Command::new(program)
+    let mut child = Command::new(program)
         .args(["api", "--hostname", "github.com"])
         .args(args)
         .current_dir(root)
-        .stdin(Stdio::null())
-        .output()
+        .stdin(if input.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
         .map_err(|error| match error.kind() {
             std::io::ErrorKind::NotFound => anyhow!(
                 "GitHub support requires gh. Install gh, authenticate it, and check that `gh --version` works, or set COREX_GH_PATH to its path."
             ),
             _ => anyhow!("could not run gh: {error}"),
         })?;
+    if let (Some(input), Some(mut stdin)) = (input, child.stdin.take()) {
+        stdin.write_all(input)?;
+    }
+    let output = child.wait_with_output()?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         bail!("gh api {}: {}", args.last().unwrap_or(&""), stderr.trim());

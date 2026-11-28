@@ -1097,3 +1097,47 @@ fn a_long_label_is_cut_with_room_before_the_style() {
     let top = screen.lines().next().unwrap();
     assert!(top.contains("… split"), "{top}");
 }
+
+#[test]
+fn whole_file_marks_of_a_pull_request_wait_for_github() {
+    use corex_core::repo::pull_request::PullRequest;
+    use corex_core::source::PullRequestRef;
+    let mut app = walkthrough_app();
+    press(&mut app, KeyCode::Char('w'));
+    press(&mut app, KeyCode::Char('v'));
+    assert!(
+        app.viewed_sync.is_empty(),
+        "a local review has nothing to sync"
+    );
+
+    let mut app = walkthrough_app();
+    app.state.pull_request = Some(PullRequest {
+        reference: PullRequestRef {
+            owner: "o".into(),
+            repo: "r".into(),
+            number: 7,
+        },
+        title: "T".into(),
+        description: None,
+        head_sha: "abc".into(),
+        author: None,
+        node_id: "PR_7".into(),
+        viewed: None,
+    });
+    render(&mut app, 110, 40);
+    // The second stop holds both hunks of src/lib.rs, so marking it marks the file.
+    press(&mut app, KeyCode::Char('n'));
+    press(&mut app, KeyCode::Char('v'));
+    assert_eq!(app.viewed_sync, [("src/lib.rs".to_owned(), true)]);
+
+    app.viewed_sync.clear();
+    app.restore_viewed("src/lib.rs", false, "Resource not accessible".into());
+    assert!(
+        !app.marks.files[1] && app.viewed_sync.is_empty(),
+        "undoing isn't sent back"
+    );
+    assert_eq!(
+        app.viewed_error.as_deref(),
+        Some("Could not sync Viewed for src/lib.rs with GitHub: Resource not accessible")
+    );
+}

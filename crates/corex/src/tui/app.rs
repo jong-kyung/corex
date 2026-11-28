@@ -142,6 +142,10 @@ pub struct App {
     /// Why the last refresh failed, kept apart from the agent's status so neither hides
     /// the other and a refresh that works again clears it.
     pub refresh_error: Option<String>,
+    /// Pull request files whose viewed mark the reviewer changed, waiting to go to
+    /// GitHub, and why the last one couldn't.
+    pub viewed_sync: Vec<(String, bool)>,
+    pub viewed_error: Option<String>,
     /// The agent and model that answer questions, such as `claude sonnet`.
     pub agent: String,
     pub composer: Option<Composer>,
@@ -178,10 +182,20 @@ impl App {
         keymap: Keymap,
         mode: Mode,
         walkthrough: Option<Walkthrough>,
-        viewed: Viewed,
+        mut viewed: Viewed,
     ) -> Self {
         let code = rows::highlight(&state.files, &Highlighter::new(mode));
         let fingerprints: Vec<String> = state.files.iter().map(viewed::fingerprint).collect();
+        // GitHub knows which files of a pull request the reviewer has viewed.
+        if let Some(on_github) = state
+            .pull_request
+            .as_ref()
+            .and_then(|pull_request| pull_request.viewed.as_ref())
+        {
+            for (file, fingerprint) in state.files.iter().zip(&fingerprints) {
+                viewed.set_file(file, fingerprint, on_github.contains(&file.path));
+            }
+        }
         let marks = Marks::new(&viewed, &state.files, &fingerprints);
         let counts: Vec<LineCount> = state.files.iter().map(line_count).collect();
         let mut totals = [LineCount::default(); 4];
@@ -236,6 +250,8 @@ impl App {
             changed: false,
             refresh: false,
             refresh_error: None,
+            viewed_sync: Vec::new(),
+            viewed_error: None,
             agent: String::new(),
             composer: None,
             asked: None,
@@ -749,9 +765,32 @@ impl App {
         self.refresh_marks();
     }
 
+    /// Recomputes the marks after the reviewer changed one, and queues each file whose
+    /// whole-file mark flipped for GitHub when this is a pull request.
     fn refresh_marks(&mut self) {
+        let before = std::mem::take(&mut self.marks.files);
         self.marks = Marks::new(&self.viewed, &self.state.files, &self.fingerprints);
+        if self.state.pull_request.is_some() {
+            for ((file, was), now) in self.state.files.iter().zip(before).zip(&self.marks.files) {
+                if was != *now {
+                    self.viewed_sync.push((file.path.clone(), *now));
+                }
+            }
+        }
         self.rebuild();
+    }
+
+    /// Puts a file back as GitHub has it after saving the reviewer's mark failed.
+    pub fn restore_viewed(&mut self, path: &str, viewed: bool, error: String) {
+        if let Some(index) = self.state.files.iter().position(|file| file.path == path) {
+            self.viewed
+                .set_file(&self.state.files[index], &self.fingerprints[index], viewed);
+            self.marks = Marks::new(&self.viewed, &self.state.files, &self.fingerprints);
+            self.rebuild();
+        }
+        self.viewed_error = Some(format!(
+            "Could not sync Viewed for {path} with GitHub: {error}"
+        ));
     }
 
     /// A click on a file or card header toggles that file or card, like a checkbox.

@@ -4,6 +4,7 @@ mod cli;
 mod config;
 mod generation;
 mod tui;
+mod viewed_sync;
 mod watcher;
 
 use std::process::ExitCode;
