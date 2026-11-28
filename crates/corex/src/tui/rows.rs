@@ -6,6 +6,7 @@ use corex_core::hunks::{DiffLine, HunkRange, LineKind, extract_patch_hunks};
 use corex_core::repo::{ChangedFile, FileStatus, LoadState, Section, SectionKind};
 use corex_core::summary::LineCount;
 
+use super::comments::CommentRef;
 use super::highlight::{Highlighter, LineColors, changed_words};
 use super::text::{sanitize, width};
 use super::viewed::Marks;
@@ -48,6 +49,13 @@ pub enum Row {
     },
     /// Lines between two hunks of a card that include hunks of other stops.
     Skipped(u32),
+    /// One line of a review thread's or a draft's card, under the line it is about.
+    Comment {
+        reference: CommentRef,
+        text: String,
+        /// Whether a draft's line is gone from the pull request.
+        outdated: bool,
+    },
 }
 
 /// A hunk line with its syntax colors and the words that changed against its pair.

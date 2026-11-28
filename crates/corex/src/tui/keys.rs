@@ -32,6 +32,10 @@ pub enum Action {
     Ask,
     ShowAnswer,
     SwitchSide,
+    Comment,
+    EditComment,
+    EditCommentExternally,
+    DeleteComment,
     ToggleDiffStyle,
     ToggleFocus,
     Select,
@@ -40,7 +44,7 @@ pub enum Action {
 }
 
 impl Action {
-    pub const ALL: [Action; 28] = [
+    pub const ALL: [Action; 32] = [
         Action::MoveDown,
         Action::MoveUp,
         Action::ScrollLeft,
@@ -64,6 +68,10 @@ impl Action {
         Action::Ask,
         Action::ShowAnswer,
         Action::SwitchSide,
+        Action::Comment,
+        Action::EditComment,
+        Action::EditCommentExternally,
+        Action::DeleteComment,
         Action::ToggleDiffStyle,
         Action::ToggleFocus,
         Action::Select,
@@ -109,6 +117,18 @@ impl Action {
             Action::Ask => ("ask", &["a"], "ask the agent about the cursor's line"),
             Action::ShowAnswer => ("show_answer", &["A"], "show the last answer again"),
             Action::SwitchSide => ("switch_side", &["o"], "move the cursor to the other side"),
+            Action::Comment => ("comment", &["c"], "comment on the cursor's line"),
+            Action::EditComment => ("edit_comment", &["e"], "edit the draft under the cursor"),
+            Action::EditCommentExternally => (
+                "edit_comment_externally",
+                &["E"],
+                "edit the draft in $EDITOR",
+            ),
+            Action::DeleteComment => (
+                "delete_comment",
+                &["d"],
+                "delete the draft under the cursor",
+            ),
             Action::ToggleDiffStyle => ("toggle_diff_style", &["s"], "switch split and unified"),
             Action::ToggleFocus => (
                 "toggle_focus",
@@ -426,7 +446,8 @@ mod tests {
         );
         assert_eq!(
             keymap.action(key(KeyCode::Char('d'), KeyModifiers::NONE)),
-            None
+            Some(Action::DeleteComment),
+            "Ctrl makes another key"
         );
     }
 

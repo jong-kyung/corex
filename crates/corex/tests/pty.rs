@@ -67,6 +67,8 @@ impl Session {
         command.env("TERM", "xterm-256color");
         command.env("XDG_CONFIG_HOME", config_home.path());
         command.env("XDG_STATE_HOME", state_home.path());
+        // Tests run in Rex as often as not, and a test asks Rex's palette only on purpose.
+        command.env_remove("REX_BLOCK");
         // Walkthroughs are cached under the config home unless a test shares a cache.
         command.env("XDG_CACHE_HOME", config_home.path().join("cache"));
         for (name, value) in env {
@@ -793,6 +795,8 @@ case "$*" in
       echo '{{"data":{{"markFileAsViewed":{{"clientMutationId":null}},"unmarkFileAsViewed":{{"clientMutationId":null}}}}}}'
     fi ;;
   *viewerViewedState*) cat "$d/viewed.json" ;;
+  *reviewThreads*) echo '{{}}' ;;
+  */comments*) if [ -e "$d/comments.json" ]; then cat "$d/comments.json"; else echo '[[]]'; fi ;;
   *v3.diff*) cat "$d/diff" ;;
   */files*) cat "$d/files.json" ;;
   *) cat "$d/pull.json" ;;
@@ -970,4 +974,128 @@ fn quitting_undoes_a_mark_github_refuses_meanwhile() {
         !saved.contains("file:src/app.rs"),
         "the refused mark isn't kept: {saved}"
     );
+}
+
+/// A script in its own directory that stands in for a program: it records its
+/// arguments and input there, then runs `body`.
+fn fake_program(name: &str, body: &str) -> (TempDir, String) {
+    let dir = TempDir::new().unwrap();
+    let script = dir.path().join(name);
+    std::fs::write(
+        &script,
+        format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{0}/args'\ncat > '{0}/input'\n{body}\n",
+            dir.path().display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let program = script.to_str().unwrap().to_owned();
+    (dir, program)
+}
+
+/// Opens pull request 7 with its own gh and state home, and `env` besides.
+fn open_pull_request(
+    repo: &Repo,
+    gh: &TempDir,
+    state_home: &TempDir,
+    env: &[(&str, &str)],
+) -> Session {
+    let program = gh.path().join("gh");
+    let mut env: Vec<(&str, &str)> = env.to_vec();
+    env.push(("COREX_GH_PATH", program.to_str().unwrap()));
+    Session::start_with(repo, &["#7"], None, state_home, &env)
+}
+
+#[test]
+fn a_comment_is_typed_in_rex_palette() {
+    let repo = review();
+    repo.git(&["remote", "add", "origin", "git@github.com:owner/repo.git"]);
+    let gh = fake_gh();
+    let (rex, program) = fake_program("rex", r#"echo '{"text":"Typed in Rex"}'"#);
+    let state_home = TempDir::new().unwrap();
+    let env = [("REX_BLOCK", "block"), ("COREX_REX_PATH", program.as_str())];
+    let mut session = open_pull_request(&repo, &gh, &state_home, &env);
+    session.wait_for("fn pr() {}");
+    // The cursor starts on the file header, one row above the first line of code.
+    session.send(b"jc");
+    session.wait_for("✎ draft: Typed in Rex");
+    let args = std::fs::read_to_string(rex.path().join("args")).unwrap();
+    assert!(
+        args.starts_with("do\n") && args.contains("--action\ncorex_input\n"),
+        "{args}"
+    );
+    let input = std::fs::read_to_string(rex.path().join("input")).unwrap();
+    assert!(
+        input.contains(r#""title":"Comment on src/app.rs:1""#),
+        "{input}"
+    );
+    session.send(b"q");
+    assert!(session.wait_exit().success());
+}
+
+#[test]
+fn without_rex_palette_corex_asks_and_keeps_the_draft() {
+    let repo = review();
+    repo.git(&["remote", "add", "origin", "git@github.com:owner/repo.git"]);
+    let gh = fake_gh();
+    std::fs::write(
+        gh.path().join("comments.json"),
+        r#"[[{"id":1,"user":{"login":"alice"},"body":"Why rename?","path":"src/app.rs","line":2,"side":"RIGHT"}]]"#,
+    )
+    .unwrap();
+    let (_rex, program) = fake_program("rex", r#"echo '{"reason":"unsupported"}'"#);
+    let state_home = TempDir::new().unwrap();
+    let env = [("REX_BLOCK", "block"), ("COREX_REX_PATH", program.as_str())];
+    let mut session = open_pull_request(&repo, &gh, &state_home, &env);
+    session.wait_for("┃ alice: Why rename?");
+    session.send(b"jc");
+    session.wait_for("Rex couldn't ask (unsupported), so corex asks here.");
+    session.wait_for("Comment on src/app.rs:1");
+    session.send("첫 줄은 그대로\r".as_bytes());
+    session.wait_for("✎ draft: 첫 줄은 그대로");
+    session.send(b"q");
+    assert!(session.wait_exit().success());
+
+    // The draft outlives corex, and E edits it in the editor.
+    // The editor has the terminal, so it reads nothing from it.
+    let editor_dir = TempDir::new().unwrap();
+    let editor = editor_dir.path().join("editor");
+    std::fs::write(&editor, "#!/bin/sh\nprintf 'Edited outside' > \"$1\"\n").unwrap();
+    std::fs::set_permissions(&editor, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let env = [("EDITOR", editor.to_str().unwrap())];
+    let mut session = open_pull_request(&repo, &gh, &state_home, &env);
+    session.wait_for("✎ draft: 첫 줄은 그대로");
+    session.send(b"jjE");
+    session.wait_for("✎ draft: Edited outside");
+    session.send(b"q");
+    assert!(session.wait_exit().success());
+}
+
+#[test]
+fn a_question_typed_in_rex_palette_is_asked_at_once() {
+    let repo = review();
+    repo.git(&["remote", "add", "origin", "git@github.com:owner/repo.git"]);
+    let gh = fake_gh();
+    let (_rex, rex) = fake_program("rex", r#"echo '{"text":"Why rename?"}'"#);
+    let claude = fake_claude(
+        r#"echo '{"type":"result","is_error":false,"result":"","structured_output":{"version":1,"reply":"Because of the new name."}}'"#,
+    );
+    let claude_program = claude.path().join("claude");
+    let state_home = TempDir::new().unwrap();
+    let env = [
+        ("REX_BLOCK", "block"),
+        ("COREX_REX_PATH", rex.as_str()),
+        ("COREX_CLAUDE_PATH", claude_program.to_str().unwrap()),
+    ];
+    let mut session = open_pull_request(&repo, &gh, &state_home, &env);
+    session.wait_for("fn pr() {}");
+    // Nothing else happens after the palette answers, and nothing is pressed meanwhile.
+    session.send(b"ja");
+    session.wait_for("Because of the new name.");
+    // The first key closes the answer.
+    session.send(b"\x1b");
+    session.wait_until("the answer closed", |frame| !frame.contains("Because of"));
+    session.send(b"q");
+    assert!(session.wait_exit().success());
 }

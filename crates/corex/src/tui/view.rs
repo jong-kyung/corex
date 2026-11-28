@@ -11,6 +11,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Clear, Paragraph};
 
 use super::app::{App, Focus, Status, View};
+use super::comments::CommentRef;
 use super::keys::Action;
 use super::narrative::{self, Outline};
 use crate::agent::Progress;
@@ -71,6 +72,9 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     if app.show_answer {
         draw_answer(frame, app);
     }
+    if app.popup.is_some() {
+        draw_comment(frame, app);
+    }
 }
 
 /// The question being written, in a box over the bottom of the screen.
@@ -78,16 +82,13 @@ fn draw_composer(frame: &mut Frame, app: &App, bottom: Rect) {
     let Some(composer) = &app.composer else {
         return;
     };
+    // Above the bottom bar, which keeps showing notices, such as why Rex couldn't ask.
     let area = Rect {
-        y: bottom.y.saturating_sub(2),
+        y: bottom.y.saturating_sub(3),
         height: 3,
         ..bottom
     };
-    let title = format!(
-        " Ask {} about {} · enter asks · esc cancels ",
-        app.agent,
-        composer.target.label()
-    );
+    let title = format!(" {} · enter · esc cancels ", composer.title);
     let room = usize::from(area.width.saturating_sub(3));
     let text = keep_end(&composer.text, room);
     frame.render_widget(Clear, area);
@@ -135,10 +136,39 @@ fn draw_answer(frame: &mut Frame, app: &mut App) {
     };
     lines.extend(answer);
 
+    let title = format!(" {} · {} ", app.agent, asked.target.label());
+    draw_popup(frame, title, lines, &mut app.answer_scroll);
+}
+
+/// A comment or a thread in full.
+fn draw_comment(frame: &mut Frame, app: &mut App) {
+    let Some((title, body)) = &app.popup else {
+        return;
+    };
+    let text_width = usize::from(
+        frame
+            .area()
+            .width
+            .saturating_sub(4)
+            .min(84)
+            .saturating_sub(4),
+    )
+    .max(1);
+    let lines: Vec<Line> = wrap_indented(body, text_width)
+        .into_iter()
+        .map(|line| Line::from(format!(" {line}")))
+        .collect();
+    let title = format!(" {title} ");
+    draw_popup(frame, title, lines, &mut app.popup_scroll);
+}
+
+/// `lines` in a box in the middle of the screen, scrolled by `scroll`.
+fn draw_popup(frame: &mut Frame, title: String, lines: Vec<Line<'static>>, scroll: &mut usize) {
+    let area = frame.area();
+    let popup_width = area.width.saturating_sub(4).min(84);
     let height = (lines.len() as u16 + 2).min(area.height);
     let visible = usize::from(height.saturating_sub(2));
-    app.answer_scroll = app.answer_scroll.min(lines.len().saturating_sub(visible));
-    let title = format!(" {} · {} ", app.agent, asked.target.label());
+    *scroll = (*scroll).min(lines.len().saturating_sub(visible));
     let [_, middle, _] = Layout::vertical([
         Constraint::Fill(1),
         Constraint::Length(height),
@@ -155,7 +185,7 @@ fn draw_answer(frame: &mut Frame, app: &mut App) {
     frame.render_widget(
         Paragraph::new(lines)
             .block(Block::bordered().title(title))
-            .scroll((app.answer_scroll as u16, 0)),
+            .scroll((*scroll as u16, 0)),
         popup,
     );
 }
@@ -396,6 +426,15 @@ fn draw_diff(frame: &mut Frame, app: &App, area: Rect) {
                 viewed,
                 ..
             } => card_header(app, *file, *section, *count, *viewed, width),
+            Row::Comment {
+                reference, text, ..
+            } => {
+                let line = Line::from(fit(&format!("  ┃ {text}"), width));
+                match reference {
+                    CommentRef::Draft(_) => line.yellow(),
+                    CommentRef::Thread(_) => line.italic(),
+                }
+            }
             Row::Skipped(count) => {
                 let unit = if *count == 1 { "line" } else { "lines" };
                 Line::from(fit(&format!("  ⋯ {count} {unit} outside this stop"), width)).dim()
@@ -850,6 +889,10 @@ fn draw_hints(frame: &mut Frame, app: &App, area: Rect) {
         let status = format!(" Asking {}: {seconds}s ", app.agent);
         let room = width.saturating_sub(line.width());
         line.push_span(Span::raw(clip(&status, room)).yellow());
+    }
+    if let Some(notice) = &app.notice {
+        let room = width.saturating_sub(line.width());
+        line.push_span(Span::raw(clip(&format!(" {notice} "), room)).yellow());
     }
     if let Some(error) = &app.viewed_error {
         let room = width.saturating_sub(line.width());

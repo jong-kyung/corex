@@ -27,6 +27,12 @@ claude_model = "sonnet"
 
 `corex pr 75`, `corex '#75'`, or a pull request's URL opens a GitHub pull request of the repository, read with `gh`, which must be installed and logged in. A number goes to the GitHub repository of `origin`, or of another remote when `origin` isn't on GitHub, and a URL must name a repository that one of the remotes points at. The hunk ids are Codiff's, such as `src/app.rs:pull-request:75:h1`, so a walkthrough written in either tool opens in the other. `-w` writes a walkthrough with the pull request's title and description as context. `COREX_GH_PATH` points corex at another `gh`, and GitLab merge requests aren't supported.
 
+## Review comments
+
+A pull request shows its review comments under the lines they are on, threads that nobody resolved and that GitHub still places on a line, as Codiff does. Press Enter on a comment for the whole thread.
+
+Press `c` to write a comment on the cursor's line. In Rex, corex asks for the text in Rex's command palette, which takes it through the system's input method, and elsewhere, or when Rex can't ask, in a box at the bottom of the screen. Drafts show under their lines and are saved per pull request in `$XDG_STATE_HOME/corex/drafts.json`, or `~/.local/state/corex/drafts.json`. On a draft, `e` edits it, `E` edits it in `$VISUAL` or `$EDITOR`, `d` deletes it, and `a` asks the agent about it. A draft whose line is gone from the pull request shows under its file as outdated.
+
 ## Walkthroughs
 
 `corex -w` asks an agent to write a walkthrough of the review. It reviews local changes, or the HEAD commit when there are none, and works the same with any other target. The diff shows while the agent works, and the walkthrough opens when it is ready. `--agent`, `--model`, and `--effort` override the settings for one run.
@@ -56,7 +62,7 @@ A key is a character or a key name such as `enter`, `tab`, `down`, `pagedown`, o
 
 ## Asking the agent
 
-Press `a` to ask the agent about the line under the cursor, or click a line of code to ask about it. Type the question and press Enter. The agent answers from the file's patch and the list of changed files, as Codiff's Ask does, and the answer opens in a popup that Esc closes and `A` opens again. corex keeps no comments for local reviews, so only the last question and its answer stay.
+Press `a` to ask the agent about the line under the cursor, or click a line of code to ask about it. Type the question, in Rex's command palette when corex runs in Rex, and press Enter. The agent answers from the file's patch and the list of changed files, as Codiff's Ask does, and the answer opens in a popup that Esc closes and `A` opens again. corex keeps no comments for local reviews, so only the last question and its answer stay.
 
 ## Refreshing
 

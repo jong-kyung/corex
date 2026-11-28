@@ -842,7 +842,12 @@ fn asking_about_the_line_under_the_cursor() {
         press(&mut app, KeyCode::Char('j'));
     }
     press(&mut app, KeyCode::Char('a'));
-    let target = &app.composer.as_ref().expect("a opens the composer").target;
+    let target = &app
+        .composer
+        .as_ref()
+        .expect("a opens the composer")
+        .target()
+        .unwrap();
     assert_eq!(target.label(), "src/lib.rs:1 (old)", "the staged deletion");
     assert_eq!(target.section, 0);
 
@@ -884,7 +889,9 @@ fn clicking_code_asks_about_that_side_of_the_line() {
             row,
             modifiers: KeyModifiers::NONE,
         });
-        app.composer.take().map(|composer| composer.target.label())
+        app.composer
+            .take()
+            .map(|composer| composer.target().unwrap().label())
     };
     let (left, right) = (app.diff_area.x + 4, app.diff_area.right() - 4);
     assert_eq!(click(&mut app, left).as_deref(), Some("src/lib.rs:1 (old)"));
@@ -952,14 +959,14 @@ fn o_moves_the_cursor_between_sides_of_a_split_diff() {
     }
     press(&mut app, KeyCode::Char('a'));
     assert_eq!(
-        app.composer.take().unwrap().target.label(),
+        app.composer.take().unwrap().target().unwrap().label(),
         "src/lib.rs:1",
         "new by default"
     );
     press(&mut app, KeyCode::Char('o'));
     press(&mut app, KeyCode::Char('a'));
     assert_eq!(
-        app.composer.take().unwrap().target.label(),
+        app.composer.take().unwrap().target().unwrap().label(),
         "src/lib.rs:1 (old)"
     );
 
@@ -1028,7 +1035,10 @@ fn a_context_line_on_the_old_side_keeps_its_old_number() {
         row,
         modifiers: KeyModifiers::NONE,
     });
-    assert_eq!(app.composer.unwrap().target.label(), "src/main.rs:40 (old)");
+    assert_eq!(
+        app.composer.unwrap().target().unwrap().label(),
+        "src/main.rs:40 (old)"
+    );
 }
 
 #[test]
@@ -1050,13 +1060,13 @@ fn clicks_stay_in_an_open_popup() {
     assert!(app.composer.is_none(), "the help popup takes the click");
     app.show_help = false;
     app.handle_mouse(click);
-    let draft = app.composer.as_ref().unwrap().target.clone();
+    let draft = app.composer.as_ref().unwrap().target().unwrap().clone();
     app.handle_mouse(MouseEvent {
         row: row + 1,
         ..click
     });
     assert_eq!(
-        app.composer.unwrap().target,
+        *app.composer.unwrap().target().unwrap(),
         draft,
         "an open question keeps its draft"
     );
@@ -1123,6 +1133,7 @@ fn whole_file_marks_of_a_pull_request_wait_for_github() {
         author: None,
         node_id: "PR_7".into(),
         viewed: None,
+        comments: Vec::new(),
     });
     render(&mut app, 110, 40);
     // The second stop holds both hunks of src/lib.rs, staged and unstaged. Marking the
@@ -1169,4 +1180,336 @@ fn whole_file_marks_of_a_pull_request_wait_for_github() {
         app.viewed_error.as_deref(),
         Some("Could not sync Viewed for src/lib.rs with GitHub: Resource not accessible")
     );
+}
+
+/// Moves the cursor to `row` with the keys, so the selection follows it.
+fn move_to(app: &mut App, row: usize) {
+    while app.cursor < row {
+        press(app, KeyCode::Char('j'));
+    }
+    while app.cursor > row {
+        press(app, KeyCode::Char('k'));
+    }
+}
+
+fn pull_request_app(comments: Vec<corex_core::repo::pull_request::ReviewComment>) -> App {
+    use corex_core::repo::pull_request::PullRequest;
+    use corex_core::source::PullRequestRef;
+    let mut state = review();
+    state.pull_request = Some(PullRequest {
+        reference: PullRequestRef {
+            owner: "o".into(),
+            repo: "r".into(),
+            number: 7,
+        },
+        title: "T".into(),
+        description: None,
+        head_sha: "abc".into(),
+        author: None,
+        node_id: "PR_7".into(),
+        viewed: None,
+        comments,
+    });
+    let mut app = App::new(
+        state,
+        "PR #7".into(),
+        DiffStyle::Unified,
+        Keymap::default(),
+        Mode::Dark,
+        None,
+        Viewed::in_memory(),
+    );
+    app.agent = "claude".into();
+    app
+}
+
+fn review_comment(
+    id: u64,
+    reply: Option<u64>,
+    author: &str,
+    body: &str,
+) -> corex_core::repo::pull_request::ReviewComment {
+    corex_core::repo::pull_request::ReviewComment {
+        id,
+        in_reply_to: reply,
+        author: author.into(),
+        body: body.into(),
+        path: "src/main.rs".into(),
+        line: 2,
+        old_side: false,
+        start_line: None,
+    }
+}
+
+#[test]
+fn review_threads_show_under_their_line() {
+    let mut app = pull_request_app(vec![
+        review_comment(1, None, "alice", "Why louder?\nIt was fine."),
+        review_comment(2, Some(1), "bob", "Users asked."),
+    ]);
+    let screen = render(&mut app, 110, 40);
+    let lines: Vec<&str> = screen.lines().collect();
+    let hello = lines
+        .iter()
+        .position(|line| line.contains("println!(\"hello\")"))
+        .unwrap();
+    assert!(
+        lines[hello + 1].contains("┃ alice: Why louder?"),
+        "{screen}"
+    );
+    assert!(lines[hello + 2].contains("┃   It was fine."));
+    assert!(lines[hello + 3].contains("┃   ↳ bob: Users asked."));
+
+    // Enter on the card shows the whole thread.
+    app.cursor = app
+        .rows
+        .rows
+        .iter()
+        .position(|row| matches!(row, super::rows::Row::Comment { .. }))
+        .unwrap();
+    press(&mut app, KeyCode::Enter);
+    let screen = render(&mut app, 110, 40);
+    assert!(
+        screen.contains("src/main.rs:2")
+            && screen.contains("bob:")
+            && screen.contains("Users asked.")
+    );
+    press(&mut app, KeyCode::Esc);
+    assert!(app.popup.is_none());
+}
+
+#[test]
+fn drafts_are_written_edited_asked_about_and_deleted() {
+    let mut app = pull_request_app(Vec::new());
+    render(&mut app, 110, 40);
+    let hello = app
+        .rows
+        .rows
+        .iter()
+        .position(
+            |row| matches!(row, super::rows::Row::Line(code) if code.line.text.contains("hello")),
+        )
+        .unwrap();
+    move_to(&mut app, hello);
+    press(&mut app, KeyCode::Char('c'));
+    assert_eq!(
+        app.composer.as_ref().unwrap().title,
+        "Comment on src/main.rs:2"
+    );
+    for character in "Why louder?".chars() {
+        press(&mut app, KeyCode::Char(character));
+    }
+    press(&mut app, KeyCode::Enter);
+    let screen = render(&mut app, 110, 40);
+    assert!(screen.contains("┃ ✎ draft: Why louder?"), "{screen}");
+    assert_eq!(app.drafts.drafts[0].line, 2);
+
+    // On the draft, e edits it with its text.
+    move_to(&mut app, hello + 1);
+    press(&mut app, KeyCode::Char('e'));
+    assert_eq!(app.composer.as_ref().unwrap().text, "Why louder?");
+    for character in " Users?".chars() {
+        press(&mut app, KeyCode::Char(character));
+    }
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(app.drafts.drafts[0].body, "Why louder? Users?");
+
+    // a asks the agent the draft as it is.
+    press(&mut app, KeyCode::Char('a'));
+    assert!(app.composer.is_none() && app.ask);
+    assert_eq!(app.asked.as_ref().unwrap().question, "Why louder? Users?");
+    press(&mut app, KeyCode::Esc);
+
+    press(&mut app, KeyCode::Char('d'));
+    assert!(app.drafts.drafts.is_empty());
+    assert!(!render(&mut app, 110, 40).contains("draft:"));
+}
+
+#[test]
+fn comments_need_a_pull_request_and_lost_drafts_say_so() {
+    let mut app = app(DiffStyle::Unified);
+    render(&mut app, 110, 30);
+    while app.target_at(app.cursor, false).is_none() {
+        press(&mut app, KeyCode::Char('j'));
+    }
+    press(&mut app, KeyCode::Char('c'));
+    assert!(app.composer.is_none());
+    assert!(render(&mut app, 110, 30).contains("Comments are for pull requests."));
+
+    // A draft on a line the diff no longer shows sits under its file's header.
+    let mut app = pull_request_app(Vec::new());
+    let mut drafts = super::comments::Drafts::in_memory();
+    drafts.add(super::comments::Draft {
+        id: 0,
+        path: "src/main.rs".into(),
+        line: 900,
+        old_side: false,
+        start_line: None,
+        text: None,
+        body: "Gone".into(),
+    });
+    app.set_drafts(drafts);
+    let screen = render(&mut app, 110, 40);
+    let lines: Vec<&str> = screen.lines().collect();
+    let header = lines
+        .iter()
+        .position(|line| line.contains("▾ src/main.rs"))
+        .unwrap();
+    assert!(
+        lines[header + 1].contains("✎ draft: Gone  (outdated)"),
+        "{screen}"
+    );
+}
+
+fn draft(path: &str, line: u32, text: Option<&str>, body: &str) -> super::comments::Draft {
+    super::comments::Draft {
+        id: 0,
+        path: path.into(),
+        line,
+        old_side: false,
+        start_line: None,
+        text: text.map(str::to_owned),
+        body: body.into(),
+    }
+}
+
+#[test]
+fn drafts_off_their_line_or_file_stay_within_reach() {
+    let mut app = pull_request_app(Vec::new());
+    let mut drafts = super::comments::Drafts::in_memory();
+    // Line 2 of src/main.rs is `println!("hello");` now, so the first draft still fits
+    // and the second was written on code that has moved.
+    drafts.add(draft(
+        "src/main.rs",
+        2,
+        Some("    println!(\"hello\");"),
+        "Fits",
+    ));
+    drafts.add(draft(
+        "src/main.rs",
+        2,
+        Some("    println!(\"hi\");"),
+        "Moved",
+    ));
+    drafts.add(draft("gone.rs", 3, None, "File left"));
+    app.set_drafts(drafts);
+    let screen = render(&mut app, 110, 40);
+    let lines: Vec<&str> = screen.lines().collect();
+    let hello = lines
+        .iter()
+        .position(|line| line.contains("+    println!(\"hello\")"))
+        .unwrap();
+    assert!(lines[hello + 1].contains("✎ draft: Fits"), "{screen}");
+    let header = lines
+        .iter()
+        .position(|line| line.contains("▾ src/main.rs"))
+        .unwrap();
+    assert!(
+        lines[header + 1].contains("✎ draft: Moved  (outdated)"),
+        "{screen}"
+    );
+    assert!(
+        lines[1].contains("✎ draft: File left  (outdated, gone.rs:3)"),
+        "{screen}"
+    );
+
+    // An outdated draft can't be asked about, since its line is gone, but it can go.
+    move_to(&mut app, 0);
+    assert!(matches!(app.rows.rows[0], super::rows::Row::Comment { .. }));
+    press(&mut app, KeyCode::Char('a'));
+    assert!(!app.ask, "nothing to ask about");
+    press(&mut app, KeyCode::Char('d'));
+    assert_eq!(app.drafts.drafts.len(), 2);
+}
+
+#[test]
+fn a_comment_popup_takes_the_mouse() {
+    let mut app = pull_request_app(vec![review_comment(1, None, "alice", &"line\n".repeat(80))]);
+    let screen = render(&mut app, 110, 30);
+    let card = app
+        .rows
+        .rows
+        .iter()
+        .position(|row| matches!(row, super::rows::Row::Comment { .. }))
+        .unwrap();
+    move_to(&mut app, card);
+    press(&mut app, KeyCode::Enter);
+    render(&mut app, 110, 30);
+    let row = screen
+        .lines()
+        .position(|line| line.contains("println!(\"hello\")"))
+        .unwrap() as u16;
+    let (cursor, scroll) = (app.cursor, app.scroll);
+    app.handle_mouse(MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: 60,
+        row,
+        modifiers: KeyModifiers::NONE,
+    });
+    app.handle_mouse(MouseEvent {
+        kind: MouseEventKind::ScrollDown,
+        column: 60,
+        row,
+        modifiers: KeyModifiers::NONE,
+    });
+    assert!(
+        app.composer.is_none() && app.input.is_none(),
+        "the click stays in the popup"
+    );
+    assert_eq!(
+        (app.cursor, app.scroll),
+        (cursor, scroll),
+        "the diff stays put"
+    );
+    assert_eq!(app.popup_scroll, 1, "the wheel scrolls the thread");
+}
+
+#[test]
+fn a_viewed_file_hides_its_drafts_without_calling_them_outdated() {
+    let mut app = pull_request_app(Vec::new());
+    let mut drafts = super::comments::Drafts::in_memory();
+    drafts.add(draft(
+        "src/main.rs",
+        2,
+        Some("    println!(\"hello\");"),
+        "Fits",
+    ));
+    drafts.add(draft("src/main.rs", 900, None, "Gone"));
+    app.set_drafts(drafts);
+    render(&mut app, 110, 40);
+    let header = app
+        .rows
+        .rows
+        .iter()
+        .position(|row| matches!(row, super::rows::Row::File(2)))
+        .unwrap();
+    move_to(&mut app, header);
+    press(&mut app, KeyCode::Char('v'));
+    let screen = render(&mut app, 110, 40);
+    assert!(screen.contains("▸ src/main.rs"), "{screen}");
+    assert!(
+        !screen.contains("Fits"),
+        "a draft that fits hides with its file:\n{screen}"
+    );
+    assert!(
+        screen.contains("✎ draft: Gone  (outdated)"),
+        "one whose line is gone still shows"
+    );
+}
+
+#[test]
+fn the_draft_file_follows_no_link_made_first() {
+    let victim = tempfile::NamedTempFile::new().unwrap();
+    let guess = std::env::temp_dir().join(format!("corex-draft-{}.md", std::process::id()));
+    let _ = std::fs::remove_file(&guess);
+    std::os::unix::fs::symlink(victim.path(), &guess).unwrap();
+    let file = super::draft_file("Why?").unwrap();
+    assert_ne!(file.path(), guess);
+    assert_eq!(std::fs::read_to_string(file.path()).unwrap(), "Why?");
+    assert_eq!(
+        std::fs::read_to_string(victim.path()).unwrap(),
+        "",
+        "the linked file is untouched"
+    );
+    std::fs::remove_file(guess).unwrap();
 }
