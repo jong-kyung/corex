@@ -473,6 +473,7 @@ impl App {
             section,
             line: number,
             old_side,
+            text: line.text.clone(),
         };
         let mut kind = None;
         for above in self.rows.rows[..row].iter().rev() {
@@ -760,6 +761,13 @@ impl App {
         }
     }
 
+    fn outdated_at_cursor(&self) -> bool {
+        matches!(
+            self.rows.rows.get(self.cursor),
+            Some(Row::Comment { outdated: true, .. })
+        )
+    }
+
     fn draft_at_cursor(&self) -> Option<u64> {
         match self.comment_at_cursor()? {
             CommentRef::Draft(id) => Some(id),
@@ -796,6 +804,7 @@ impl App {
                     line: target.line,
                     old_side: target.old_side,
                     start_line: None,
+                    text: Some(target.text),
                     body: text,
                 });
                 self.rebuild();
@@ -1110,13 +1119,18 @@ impl App {
             Action::Regenerate => self.regenerate = self.may_regenerate(),
             Action::Refresh => self.refresh = true,
             Action::Ask => {
-                // A draft is asked about as it is, as Codiff's Ask does.
-                if let Some(draft) = self.draft_at_cursor().and_then(|id| self.drafts.get(id)) {
+                // A draft is asked about as it is, as Codiff's Ask does, unless its line is gone.
+                if self.outdated_at_cursor() {
+                    self.notice = Some("This draft's line is gone; edit or delete it.".to_owned());
+                } else if let Some(draft) =
+                    self.draft_at_cursor().and_then(|id| self.drafts.get(id))
+                {
                     let target = Target {
                         path: draft.path.clone(),
                         section: 0,
                         line: draft.line,
                         old_side: draft.old_side,
+                        text: draft.text.clone().unwrap_or_default(),
                     };
                     let question = draft.body.clone();
                     self.ask_about(target, question);
@@ -1209,9 +1223,10 @@ impl App {
     pub fn handle_mouse(&mut self, mouse: MouseEvent) {
         // An open popup or question takes the mouse, so nothing reaches the diff beneath.
         // The wheel scrolls a popup, as its keys do.
-        let popup = match (self.show_answer, self.show_help) {
-            (true, _) => Some(&mut self.answer_scroll),
-            (false, true) => Some(&mut self.help_scroll),
+        let popup = match (self.popup.is_some(), self.show_answer, self.show_help) {
+            (true, _, _) => Some(&mut self.popup_scroll),
+            (false, true, _) => Some(&mut self.answer_scroll),
+            (false, false, true) => Some(&mut self.help_scroll),
             _ => None,
         };
         if let Some(scroll) = popup {

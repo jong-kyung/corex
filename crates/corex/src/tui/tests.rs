@@ -1345,6 +1345,7 @@ fn comments_need_a_pull_request_and_lost_drafts_say_so() {
         line: 900,
         old_side: false,
         start_line: None,
+        text: None,
         body: "Gone".into(),
     });
     app.set_drafts(drafts);
@@ -1358,4 +1359,107 @@ fn comments_need_a_pull_request_and_lost_drafts_say_so() {
         lines[header + 1].contains("✎ draft: Gone  (outdated)"),
         "{screen}"
     );
+}
+
+fn draft(path: &str, line: u32, text: Option<&str>, body: &str) -> super::comments::Draft {
+    super::comments::Draft {
+        id: 0,
+        path: path.into(),
+        line,
+        old_side: false,
+        start_line: None,
+        text: text.map(str::to_owned),
+        body: body.into(),
+    }
+}
+
+#[test]
+fn drafts_off_their_line_or_file_stay_within_reach() {
+    let mut app = pull_request_app(Vec::new());
+    let mut drafts = super::comments::Drafts::in_memory();
+    // Line 2 of src/main.rs is `println!("hello");` now, so the first draft still fits
+    // and the second was written on code that has moved.
+    drafts.add(draft(
+        "src/main.rs",
+        2,
+        Some("    println!(\"hello\");"),
+        "Fits",
+    ));
+    drafts.add(draft(
+        "src/main.rs",
+        2,
+        Some("    println!(\"hi\");"),
+        "Moved",
+    ));
+    drafts.add(draft("gone.rs", 3, None, "File left"));
+    app.set_drafts(drafts);
+    let screen = render(&mut app, 110, 40);
+    let lines: Vec<&str> = screen.lines().collect();
+    let hello = lines
+        .iter()
+        .position(|line| line.contains("+    println!(\"hello\")"))
+        .unwrap();
+    assert!(lines[hello + 1].contains("✎ draft: Fits"), "{screen}");
+    let header = lines
+        .iter()
+        .position(|line| line.contains("▾ src/main.rs"))
+        .unwrap();
+    assert!(
+        lines[header + 1].contains("✎ draft: Moved  (outdated)"),
+        "{screen}"
+    );
+    assert!(
+        lines[1].contains("✎ draft: File left  (outdated, gone.rs:3)"),
+        "{screen}"
+    );
+
+    // An outdated draft can't be asked about, since its line is gone, but it can go.
+    move_to(&mut app, 0);
+    assert!(matches!(app.rows.rows[0], super::rows::Row::Comment { .. }));
+    press(&mut app, KeyCode::Char('a'));
+    assert!(!app.ask, "nothing to ask about");
+    press(&mut app, KeyCode::Char('d'));
+    assert_eq!(app.drafts.drafts.len(), 2);
+}
+
+#[test]
+fn a_comment_popup_takes_the_mouse() {
+    let mut app = pull_request_app(vec![review_comment(1, None, "alice", &"line\n".repeat(80))]);
+    let screen = render(&mut app, 110, 30);
+    let card = app
+        .rows
+        .rows
+        .iter()
+        .position(|row| matches!(row, super::rows::Row::Comment { .. }))
+        .unwrap();
+    move_to(&mut app, card);
+    press(&mut app, KeyCode::Enter);
+    render(&mut app, 110, 30);
+    let row = screen
+        .lines()
+        .position(|line| line.contains("println!(\"hello\")"))
+        .unwrap() as u16;
+    let (cursor, scroll) = (app.cursor, app.scroll);
+    app.handle_mouse(MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: 60,
+        row,
+        modifiers: KeyModifiers::NONE,
+    });
+    app.handle_mouse(MouseEvent {
+        kind: MouseEventKind::ScrollDown,
+        column: 60,
+        row,
+        modifiers: KeyModifiers::NONE,
+    });
+    assert!(
+        app.composer.is_none() && app.input.is_none(),
+        "the click stays in the popup"
+    );
+    assert_eq!(
+        (app.cursor, app.scroll),
+        (cursor, scroll),
+        "the diff stays put"
+    );
+    assert_eq!(app.popup_scroll, 1, "the wheel scrolls the thread");
 }

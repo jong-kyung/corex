@@ -53,6 +53,8 @@ pub enum Row {
     Comment {
         reference: CommentRef,
         text: String,
+        /// Whether a draft's line is gone from the pull request.
+        outdated: bool,
     },
 }
 

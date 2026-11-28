@@ -426,7 +426,9 @@ fn draw_diff(frame: &mut Frame, app: &App, area: Rect) {
                 viewed,
                 ..
             } => card_header(app, *file, *section, *count, *viewed, width),
-            Row::Comment { reference, text } => {
+            Row::Comment {
+                reference, text, ..
+            } => {
                 let line = Line::from(fit(&format!("  ┃ {text}"), width));
                 match reference {
                     CommentRef::Draft(_) => line.yellow(),

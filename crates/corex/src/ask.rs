@@ -25,6 +25,8 @@ pub struct Target {
     pub line: u32,
     /// Whether the line is on the old side, as a deleted line is.
     pub old_side: bool,
+    /// The line's code.
+    pub text: String,
 }
 
 impl Target {
@@ -279,6 +281,7 @@ mod tests {
             section: 0,
             line: 1,
             old_side: false,
+            text: "new".into(),
         };
         let prompt = prompt(&state, None, &target, "Why rename this?", "Claude Code");
         assert!(prompt.starts_with("You are Claude Code inside corex."));

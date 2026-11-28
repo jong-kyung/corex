@@ -1,7 +1,7 @@
 //! Review comments of a pull request, the reviewer's drafts, and the rows that show them
 //! under their lines.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use corex_core::hunks::{DiffLine, LineKind};
@@ -9,7 +9,7 @@ use corex_core::repo::ChangedFile;
 use corex_core::repo::pull_request::ReviewComment;
 use serde::{Deserialize, Serialize};
 
-use super::rows::{Row, Rows};
+use super::rows::{CodeLine, Row, Rows};
 use super::viewed::replace_file;
 
 /// Lines of a comment's body a card shows before the rest waits for the popup.
@@ -25,6 +25,10 @@ pub struct Draft {
     /// Where a comment on several lines starts.
     #[serde(default)]
     pub start_line: Option<u32>,
+    /// The code of the line when the draft was written, which tells whether a later
+    /// version of the pull request still has it there.
+    #[serde(default)]
+    pub text: Option<String>,
     pub body: String,
 }
 
@@ -219,26 +223,31 @@ fn anchors(line: &DiffLine, old: bool) -> Option<(bool, u32)> {
     }
 }
 
-/// The lines a row shows, by side: both of a unified line, and each half of a split one.
-fn row_lines(row: &Row) -> Vec<(bool, u32)> {
+/// The lines a row shows, by side, with their code: both sides of a unified line, and
+/// each half of a split one.
+fn row_lines(row: &Row) -> Vec<(bool, u32, &str)> {
+    fn line(code: &CodeLine, old: bool) -> Option<(bool, u32, &str)> {
+        anchors(&code.line, old).map(|(side, number)| (side, number, code.line.text.as_str()))
+    }
     match row {
         Row::Line(code) => [true, false]
             .iter()
-            .filter_map(|old| anchors(&code.line, *old))
+            .filter_map(|old| line(code, *old))
             .collect(),
         Row::Pair(left, right) => left
             .as_ref()
-            .and_then(|code| anchors(&code.line, true))
+            .and_then(|code| line(code, true))
             .into_iter()
-            .chain(right.as_ref().and_then(|code| anchors(&code.line, false)))
+            .chain(right.as_ref().and_then(|code| line(code, false)))
             .collect(),
         _ => Vec::new(),
     }
 }
 
-/// Puts each thread and draft under the first row of its line, and, in the file tree,
-/// drafts whose line is gone under their file's header, as outdated. The item and hunk
-/// starts move with their rows.
+/// Puts each thread and draft under the first row of its line. A draft fits a line only
+/// with the code it was written on, so one whose code moved or whose line is gone shows,
+/// in the file tree, under its file's header as outdated, and one whose file left the
+/// pull request at the top. The item and hunk starts move with their rows.
 pub fn attach(
     rows: &mut Rows,
     files: &[ChangedFile],
@@ -250,78 +259,97 @@ pub fn attach(
     if comments.is_empty() && drafts.drafts.is_empty() {
         return;
     }
-    let anchored = |path: &str, old_side: bool, line: u32| -> Vec<CommentRef> {
-        let threads = threads.iter().enumerate().filter_map(|(index, thread)| {
-            let first = &comments[thread.first];
-            (first.path == path && first.old_side == old_side && first.line == line)
-                .then_some(CommentRef::Thread(index))
-        });
-        let drafts = drafts.drafts.iter().filter_map(|draft| {
-            (draft.path == path && draft.old_side == old_side && draft.line == line)
-                .then_some(CommentRef::Draft(draft.id))
-        });
-        threads.chain(drafts).collect()
-    };
-
-    // The lines each file shows, so a draft whose line is gone can be told apart.
-    let mut file: Option<usize> = None;
-    let mut lines_shown: HashSet<(usize, bool, u32)> = HashSet::new();
-    for row in &rows.rows {
-        if let Row::File(index) | Row::Card { file: index, .. } = row {
-            file = Some(*index);
-        }
-        if let Some(index) = file {
-            lines_shown.extend(
-                row_lines(row)
-                    .into_iter()
-                    .map(|(side, line)| (index, side, line)),
-            );
-        }
-    }
-
-    let old_rows = std::mem::take(&mut rows.rows);
-    let mut moved = Vec::with_capacity(old_rows.len());
+    // First, where each card goes: under the first row with its line.
+    let mut under: HashMap<usize, Vec<CommentRef>> = HashMap::new();
     let mut placed: HashSet<CommentRef> = HashSet::new();
     let mut file: Option<usize> = None;
-    let push_card = |rows: &mut Vec<Row>, reference: CommentRef, outdated: bool| {
+    for (index, row) in rows.rows.iter().enumerate() {
+        if let Row::File(at) | Row::Card { file: at, .. } = row {
+            file = Some(*at);
+        }
+        let Some(path) = file.map(|at| files[at].path.as_str()) else {
+            continue;
+        };
+        for (old_side, line, text) in row_lines(row) {
+            let at = |path_of: &str, side: bool, number: u32| {
+                path_of == path && side == old_side && number == line
+            };
+            let threads = threads
+                .iter()
+                .enumerate()
+                .filter_map(|(at_thread, thread)| {
+                    let first = &comments[thread.first];
+                    at(&first.path, first.old_side, first.line)
+                        .then_some(CommentRef::Thread(at_thread))
+                });
+            let drafts = drafts.drafts.iter().filter_map(|draft| {
+                let same_code = draft.text.as_deref().is_none_or(|code| code == text);
+                (at(&draft.path, draft.old_side, draft.line) && same_code)
+                    .then_some(CommentRef::Draft(draft.id))
+            });
+            for reference in threads.chain(drafts).collect::<Vec<_>>() {
+                if placed.insert(reference) {
+                    under.entry(index).or_default().push(reference);
+                }
+            }
+        }
+    }
+    let unplaced = |path: &str| -> Vec<&Draft> {
+        drafts
+            .drafts
+            .iter()
+            .filter(|draft| draft.path == path && !placed.contains(&CommentRef::Draft(draft.id)))
+            .collect()
+    };
+
+    // Then the rows with the cards among them.
+    let push_card = |rows: &mut Vec<Row>, reference: CommentRef, outdated: Option<String>| {
         for (index, text) in card(comments, threads, drafts, reference)
             .into_iter()
             .enumerate()
         {
-            let text = match (outdated, index) {
-                (true, 0) => format!("{text}  (outdated)"),
+            let text = match (&outdated, index) {
+                (Some(note), 0) => format!("{text}  ({note})"),
                 _ => text,
             };
-            rows.push(Row::Comment { reference, text });
+            rows.push(Row::Comment {
+                reference,
+                text,
+                outdated: outdated.is_some(),
+            });
         }
     };
-    for row in old_rows {
+    let old_rows = std::mem::take(&mut rows.rows);
+    let mut moved = Vec::with_capacity(old_rows.len());
+    if tree {
+        let in_review: HashSet<&str> = files.iter().map(|file| file.path.as_str()).collect();
+        for draft in drafts
+            .drafts
+            .iter()
+            .filter(|draft| !in_review.contains(draft.path.as_str()))
+        {
+            let note = format!("outdated, {}", draft.label());
+            push_card(&mut rows.rows, CommentRef::Draft(draft.id), Some(note));
+        }
+    }
+    for (index, row) in old_rows.into_iter().enumerate() {
         moved.push(rows.rows.len());
-        if let Row::File(index) | Row::Card { file: index, .. } = &row {
-            file = Some(*index);
-        }
-        let lines = row_lines(&row);
-        let header = matches!(row, Row::File(_));
+        let header = match &row {
+            Row::File(at) if tree => Some(*at),
+            _ => None,
+        };
         rows.rows.push(row);
-        let Some(index) = file else { continue };
-        let path = &files[index].path;
-        if header && tree {
-            for draft in &drafts.drafts {
-                let reference = CommentRef::Draft(draft.id);
-                if draft.path == *path
-                    && !lines_shown.contains(&(index, draft.old_side, draft.line))
-                    && placed.insert(reference)
-                {
-                    push_card(&mut rows.rows, reference, true);
-                }
+        if let Some(at) = header {
+            for draft in unplaced(&files[at].path) {
+                push_card(
+                    &mut rows.rows,
+                    CommentRef::Draft(draft.id),
+                    Some("outdated".into()),
+                );
             }
         }
-        for (old_side, line) in lines {
-            for reference in anchored(path, old_side, line) {
-                if placed.insert(reference) {
-                    push_card(&mut rows.rows, reference, false);
-                }
-            }
+        for reference in under.remove(&index).unwrap_or_default() {
+            push_card(&mut rows.rows, reference, None);
         }
     }
     for start in rows
@@ -381,6 +409,7 @@ mod tests {
             line: 3,
             old_side: false,
             start_line: None,
+            text: None,
             body: "Why?".into(),
         };
         let mut one = Drafts::load(Some(store.clone()), "https://github.com/o/r/pull/1");
