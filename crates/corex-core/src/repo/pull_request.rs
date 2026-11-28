@@ -142,14 +142,22 @@ fn read_comments(root: &Path, reference: &PullRequestRef) -> Result<Vec<ReviewCo
         .context("gh returned review comments that aren't JSON")?;
     // Without the resolved threads, every comment shows, which is better than none.
     let resolved = resolved_comment_ids(root, reference).unwrap_or_default();
-    Ok(pages
+    Ok(unresolved_comments(&pages, &resolved))
+}
+
+/// The comments of `pages` outside resolved threads. A reply names its thread's first
+/// comment, so a reply past the comments GitHub listed for a resolved thread is left
+/// out with it.
+fn unresolved_comments(pages: &Value, resolved: &BTreeSet<u64>) -> Vec<ReviewComment> {
+    pages
         .as_array()
         .into_iter()
         .flatten()
         .flat_map(|page| page.as_array().into_iter().flatten())
         .filter_map(|comment| {
             let id = comment["id"].as_u64()?;
-            if resolved.contains(&id) {
+            let thread = comment["in_reply_to_id"].as_u64().unwrap_or(id);
+            if resolved.contains(&id) || resolved.contains(&thread) {
                 return None;
             }
             Some(ReviewComment {
@@ -171,7 +179,7 @@ fn read_comments(root: &Path, reference: &PullRequestRef) -> Result<Vec<ReviewCo
                     .and_then(|line| u32::try_from(line).ok()),
             })
         })
-        .collect())
+        .collect()
 }
 
 const RESOLVED_THREADS_QUERY: &str =
@@ -810,6 +818,25 @@ mod tests {
             ..reference
         };
         assert!(check_remote(root, &other, "").is_err());
+    }
+
+    #[test]
+    fn replies_of_resolved_threads_stay_out() {
+        let comment = |id: u64, reply: Option<u64>| serde_json::json!({ "id": id, "in_reply_to_id": reply, "user": { "login": "u" }, "body": "b", "path": "a.rs", "line": 1, "side": "RIGHT" });
+        // GitHub listed thread 1's first hundred comments as resolved, and reply 102 is past them.
+        let pages = serde_json::json!([[
+            comment(1, None),
+            comment(101, Some(1)),
+            comment(102, Some(1)),
+            comment(5, None),
+            comment(6, Some(5))
+        ]]);
+        let resolved: BTreeSet<u64> = [1, 101].into_iter().collect();
+        let ids: Vec<u64> = unresolved_comments(&pages, &resolved)
+            .iter()
+            .map(|comment| comment.id)
+            .collect();
+        assert_eq!(ids, [5, 6]);
     }
 
     #[test]
