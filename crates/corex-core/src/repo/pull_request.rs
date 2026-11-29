@@ -2,10 +2,11 @@
 //! hunk ids match Codiff's.
 
 use std::collections::BTreeSet;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::LazyLock;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail};
 use regex::Regex;
@@ -718,6 +719,10 @@ fn repository_path(url: &str) -> Option<(String, String)> {
     (!repo.contains('/')).then(|| (owner.to_owned(), repo.to_owned()))
 }
 
+/// How long a `gh api` call may take before corex stops it, so a GitHub that doesn't
+/// answer can't keep corex from quitting or refreshing.
+const GH_TIMEOUT: Duration = Duration::from_secs(60);
+
 /// Runs `gh api` in `root` against github.com, which every pull request corex reads
 /// is on, even when GH_HOST names a GitHub Enterprise server. `COREX_GH_PATH` can name
 /// another program.
@@ -726,6 +731,17 @@ fn gh(root: &Path, args: &[&str], input: Option<&[u8]>) -> Result<Vec<u8>> {
         .ok()
         .filter(|path| !path.trim().is_empty())
         .unwrap_or_else(|| "gh".to_owned());
+    run_gh(&program, root, args, input, GH_TIMEOUT)
+}
+
+/// Runs `program api` with `args`, stopping it after `timeout`.
+fn run_gh(
+    program: &str,
+    root: &Path,
+    args: &[&str],
+    input: Option<&[u8]>,
+    timeout: Duration,
+) -> Result<Vec<u8>> {
     let mut child = Command::new(program)
         .args(["api", "--hostname", "github.com"])
         .args(args)
@@ -744,15 +760,47 @@ fn gh(root: &Path, args: &[&str], input: Option<&[u8]>) -> Result<Vec<u8>> {
             ),
             _ => anyhow!("could not run gh: {error}"),
         })?;
+    // Each stream has a thread of its own, so a large one can't fill a pipe and stall gh.
     if let (Some(input), Some(mut stdin)) = (input, child.stdin.take()) {
-        stdin.write_all(input)?;
+        let input = input.to_vec();
+        std::thread::spawn(move || {
+            let _ = stdin.write_all(&input);
+        });
     }
-    let output = child.wait_with_output()?;
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
+    let read = |stream: Option<Box<dyn Read + Send>>| {
+        std::thread::spawn(move || {
+            let mut bytes = Vec::new();
+            if let Some(mut stream) = stream {
+                let _ = stream.read_to_end(&mut bytes);
+            }
+            bytes
+        })
+    };
+    let stdout = read(child.stdout.take().map(|stream| Box::new(stream) as _));
+    let stderr = read(child.stderr.take().map(|stream| Box::new(stream) as _));
+    let deadline = Instant::now() + timeout;
+    let status = loop {
+        if let Some(status) = child.try_wait()? {
+            break status;
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            bail!(
+                "gh api {} took longer than {} seconds, so corex stopped it.",
+                args.last().unwrap_or(&""),
+                timeout.as_secs()
+            );
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let stdout = stdout.join().unwrap_or_default();
+    let stderr = stderr.join().unwrap_or_default();
+    if !status.success() {
+        let stderr = String::from_utf8_lossy(&stderr);
         bail!("gh api {}: {}", args.last().unwrap_or(&""), stderr.trim());
     }
-    Ok(output.stdout)
+    Ok(stdout)
 }
 
 #[cfg(test)]
@@ -1038,5 +1086,43 @@ mod tests {
             Some(("o".into(), "r".into()))
         );
         assert_eq!(github_repository("git@gitlab.com:o/r.git"), None);
+    }
+
+    #[test]
+    fn a_gh_that_doesnt_answer_is_stopped() {
+        let directory = tempfile::tempdir().unwrap();
+        let program = directory.path().join("gh");
+        let pid = directory.path().join("pid");
+        std::fs::write(
+            &program,
+            format!("#!/bin/sh\necho $$ > '{}'\nexec sleep 30\n", pid.display()),
+        )
+        .unwrap();
+        std::fs::set_permissions(
+            &program,
+            std::os::unix::fs::PermissionsExt::from_mode(0o755),
+        )
+        .unwrap();
+        let started = Instant::now();
+        let error = run_gh(
+            program.to_str().unwrap(),
+            directory.path(),
+            &["repos/o/r/pulls/1"],
+            Some(b"{}"),
+            Duration::from_secs(1),
+        )
+        .unwrap_err();
+        assert!(started.elapsed() < Duration::from_secs(10));
+        assert!(
+            error.to_string().contains("took longer than 1 seconds"),
+            "{error}"
+        );
+        // It doesn't run on.
+        let pid = std::fs::read_to_string(pid).unwrap();
+        let alive = Command::new("kill")
+            .args(["-0", pid.trim()])
+            .status()
+            .unwrap();
+        assert!(!alive.success());
     }
 }
