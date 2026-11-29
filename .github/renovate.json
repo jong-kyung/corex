@@ -45,12 +45,10 @@
     {
       "customType": "regex",
       "managerFilePatterns": [
-        "/^rust-toolchain\\.toml$/",
-        "/^\\.github/workflows/.+\\.ya?ml$/"
+        "/^rust-toolchain\\.toml$/"
       ],
       "matchStrings": [
-        "channel\\s*=\\s*\"(?<currentValue>\\d+\\.\\d+(\\.\\d+)?)\"",
-        "toolchain: (?<currentValue>\\d+\\.\\d+\\.\\d+)"
+        "channel\\s*=\\s*\"(?<currentValue>\\d+\\.\\d+(\\.\\d+)?)\""
       ],
       "depNameTemplate": "rust",
       "packageNameTemplate": "rust-lang/rust",
