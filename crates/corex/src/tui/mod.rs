@@ -128,7 +128,10 @@ pub fn run(
         });
     let _ = execute!(stdout(), DisableMouseCapture);
     ratatui::restore();
-    result
+    for failure in result? {
+        eprintln!("corex: {failure}");
+    }
+    Ok(())
 }
 
 /// What the event loop keeps besides the app: how to read the review again, and the
@@ -282,7 +285,13 @@ impl Session {
     }
 }
 
-fn event_loop(terminal: &mut DefaultTerminal, mut app: App, mut session: Session) -> Result<()> {
+/// Runs the review until the reviewer quits, and returns what went wrong with GitHub on
+/// the way out, which the terminal shows once it is back.
+fn event_loop(
+    terminal: &mut DefaultTerminal,
+    mut app: App,
+    mut session: Session,
+) -> Result<Vec<String>> {
     while !app.quit {
         while let Some(update) = session.generation.as_ref().and_then(Generation::poll) {
             if matches!(update, Update::Done(_)) {
@@ -470,14 +479,27 @@ fn event_loop(terminal: &mut DefaultTerminal, mut app: App, mut session: Session
         }
     }
     // A mark GitHub refuses after the reviewer quit is still undone, so it isn't saved.
+    let viewed_error = app.viewed_error.clone();
     session.settle_viewed(&mut app);
     // Drafts GitHub took are cleared before quitting, so they aren't sent again.
+    let send_error = app.send_error.clone();
     session.take_sent(&mut app, true);
     // Quitting stops the agent, which the terminal hears about as an interruption.
     if session.generation.is_some() {
         report("idle", "Walkthrough stopped");
     }
-    Ok(())
+    let mut failed = Vec::new();
+    if app.viewed_error != viewed_error {
+        failed.extend(app.viewed_error);
+    }
+    if app.send_error != send_error
+        && let Some(error) = app.send_error
+    {
+        failed.push(format!(
+            "Could not send to GitHub: {error}. Your drafts are still saved."
+        ));
+    }
+    Ok(failed)
 }
 
 /// Reads the walkthrough file at `path` and applies it to `state`, with Codiff's errors:
