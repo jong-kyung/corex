@@ -55,7 +55,12 @@ fn install_keeps_the_settings_and_uninstall_removes_everything() {
     let settings = config.path().join("corex.lua");
     let edited = read(&settings).replace("-- placement = \"overlay\"", "placement = \"tab\"");
     std::fs::write(&settings, &edited).unwrap();
-    std::fs::write(config.path().join("corex_open.lua"), "old").unwrap();
+    // An older install's action, which corex wrote, so a new one replaces it.
+    std::fs::write(
+        config.path().join("corex_open.lua"),
+        "-- corex writes this file. Do not edit it.\nlocal BIN = \"/old/corex\"\n",
+    )
+    .unwrap();
     let output = corex(config.path(), &rex, &["install"]);
     assert!(output.status.success(), "{output:?}");
     assert_eq!(read(&settings), edited);
@@ -67,6 +72,80 @@ fn install_keeps_the_settings_and_uninstall_removes_everything() {
     assert_eq!(read(&init), "rex.bind(\"cmd+d\", \"pane.split\")\n");
     assert!(!settings.exists());
     assert!(!config.path().join("corex_open.lua").exists());
+}
+
+/// Runs corex with `REX_CONFIG` at `init` itself.
+fn corex_with_init(init: &Path, rex: &Path, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_corex"))
+        .args(args)
+        .env("REX_CONFIG", init)
+        .env("COREX_REX_PATH", rex)
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn install_refuses_a_rex_config_that_names_corexs_own_files() {
+    let config = TempDir::new().unwrap();
+    let bin = TempDir::new().unwrap();
+    let rex = fake_rex(bin.path());
+    for name in ["corex.lua", "corex_open.lua"] {
+        let init = config.path().join(name);
+        std::fs::write(&init, "rex.bind(\"cmd+d\", \"pane.split\")\n").unwrap();
+        let output = corex_with_init(&init, &rex, &["install"]);
+        assert!(!output.status.success(), "{output:?}");
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains("REX_CONFIG"),
+            "{output:?}"
+        );
+        assert_eq!(read(&init), "rex.bind(\"cmd+d\", \"pane.split\")\n");
+        std::fs::remove_file(&init).unwrap();
+    }
+    assert_eq!(
+        std::fs::read_dir(config.path()).unwrap().count(),
+        0,
+        "nothing written"
+    );
+}
+
+#[test]
+fn install_and_uninstall_leave_files_that_arent_corexs() {
+    let config = TempDir::new().unwrap();
+    let bin = TempDir::new().unwrap();
+    let rex = fake_rex(bin.path());
+    let mine = "-- my own action\n";
+    std::fs::write(config.path().join("corex_open.lua"), mine).unwrap();
+    std::fs::write(config.path().join("init.lua"), "keep()\n").unwrap();
+    let output = corex(config.path(), &rex, &["install"]);
+    assert!(!output.status.success(), "{output:?}");
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("isn't corex's"),
+        "{output:?}"
+    );
+    assert_eq!(read(&config.path().join("corex_open.lua")), mine);
+    assert_eq!(
+        read(&config.path().join("init.lua")),
+        "keep()\n",
+        "nothing written"
+    );
+    assert!(!config.path().join("corex.lua").exists());
+
+    // Settings someone else wrote stay on uninstall too.
+    std::fs::write(config.path().join("corex.lua"), "-- my settings\n").unwrap();
+    std::fs::write(
+        config.path().join("init.lua"),
+        "keep()\nrequire(\"corex\")\n",
+    )
+    .unwrap();
+    let output = corex(config.path(), &rex, &["uninstall"]);
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(read(&config.path().join("init.lua")), "keep()\n");
+    assert_eq!(read(&config.path().join("corex.lua")), "-- my settings\n");
+    assert_eq!(read(&config.path().join("corex_open.lua")), mine);
+    assert!(
+        String::from_utf8_lossy(&output.stdout).contains("isn't corex's"),
+        "{output:?}"
+    );
 }
 
 #[test]
@@ -292,4 +371,30 @@ fn implode_leaves_a_build_wherever_cargo_put_it() {
     assert!(output.status.success(), "{output:?}");
     assert!(corex.exists(), "a build stays");
     assert!(!home.path("state/corex").exists());
+}
+
+#[test]
+fn install_keeps_the_permissions_of_rexs_configuration() {
+    use std::os::unix::fs::PermissionsExt;
+    let config = TempDir::new().unwrap();
+    let bin = TempDir::new().unwrap();
+    let rex = fake_rex(bin.path());
+    let init = config.path().join("init.lua");
+    std::fs::write(&init, "keep()\n").unwrap();
+    std::fs::set_permissions(&init, std::fs::Permissions::from_mode(0o640)).unwrap();
+    let output = corex(config.path(), &rex, &["install"]);
+    assert!(output.status.success(), "{output:?}");
+    let mode = |name: &str| {
+        std::fs::metadata(config.path().join(name))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777
+    };
+    assert_eq!(mode("init.lua"), 0o640, "init.lua keeps its permissions");
+    assert_eq!(
+        mode("corex_open.lua"),
+        0o644,
+        "a new file gets the usual ones"
+    );
 }
