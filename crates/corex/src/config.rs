@@ -23,6 +23,8 @@ pub struct Config {
     pub theme: Theme,
     /// The agent that writes walkthroughs, and the model and effort each one uses.
     pub agent: Agent,
+    pub codex_model: Option<String>,
+    pub codex_effort: Option<String>,
     pub claude_model: Option<String>,
     pub claude_effort: Option<String>,
     pub pi_model: Option<String>,
@@ -54,9 +56,13 @@ impl Theme {
     }
 }
 
+/// Codex's model unless told otherwise, as in Codiff.
+const CODEX_MODEL: &str = "gpt-6.1-terra";
+
 impl Config {
-    /// The agent settings, with the command line's choices over the config's. Claude
-    /// uses Sonnet unless told otherwise, as Codiff does.
+    /// The agent settings, with the command line's choices over the config's. As in
+    /// Codiff, Codex uses its default model at medium effort, and Claude uses Sonnet,
+    /// unless told otherwise.
     pub fn agent_settings(
         &self,
         agent: Option<Agent>,
@@ -65,6 +71,16 @@ impl Config {
     ) -> Result<Settings> {
         let agent = agent.unwrap_or(self.agent);
         let (model, effort) = match agent {
+            Agent::Codex => {
+                let model = model
+                    .or_else(|| self.codex_model.clone())
+                    .unwrap_or_else(|| CODEX_MODEL.to_owned());
+                // Codiff knows other models' efforts, and leaves the rest to Codex.
+                let effort = effort
+                    .or_else(|| self.codex_effort.clone())
+                    .or_else(|| (model == CODEX_MODEL).then(|| "medium".to_owned()));
+                (Some(model), effort)
+            }
             Agent::Claude => (
                 model
                     .or_else(|| self.claude_model.clone())
@@ -227,6 +243,32 @@ mod tests {
             error.contains("claude does not take the effort \"off\""),
             "{error}"
         );
-        assert!(parse("agent = \"codex\"\n").is_err());
+        assert!(parse("agent = \"opencode\"\n").is_err());
+    }
+
+    #[test]
+    fn codex_is_the_default_agent_with_codiffs_model() {
+        let settings = |text: &str, model: Option<&str>| {
+            parse(text)
+                .unwrap()
+                .agent_settings(None, model.map(Into::into), None)
+                .unwrap()
+        };
+        let codex = settings("", None);
+        assert_eq!(
+            (codex.agent, codex.model.as_deref(), codex.effort.as_deref()),
+            (Agent::Codex, Some("gpt-6.1-terra"), Some("medium"))
+        );
+        // Another model's effort is Codex's to choose, unless the settings name one.
+        let other = settings("", Some("gpt-5.5"));
+        assert_eq!(
+            (other.model.as_deref(), other.effort),
+            (Some("gpt-5.5"), None)
+        );
+        let chosen = settings("codex_model = \"gpt-5.5\"\ncodex_effort = \"high\"\n", None);
+        assert_eq!(
+            (chosen.model.as_deref(), chosen.effort.as_deref()),
+            (Some("gpt-5.5"), Some("high"))
+        );
     }
 }

@@ -1,8 +1,8 @@
-//! Runs Claude Code or Pi headless to answer one prompt with JSON, with tools off so
-//! the answer comes from the prompt alone.
+//! Runs Codex, Claude Code, or Pi headless to answer one prompt with JSON, with tools
+//! off, or Codex in a read-only sandbox, so the answer comes from the prompt.
 
 use std::io::{BufRead, BufReader, Read, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
@@ -15,7 +15,9 @@ use serde_json::Value;
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Deserialize, clap::ValueEnum)]
 #[serde(rename_all = "lowercase")]
 pub enum Agent {
+    // The default, as in Codiff.
     #[default]
+    Codex,
     Claude,
     Pi,
 }
@@ -24,6 +26,7 @@ impl Agent {
     /// How prompts and messages name the agent.
     pub fn label(self) -> &'static str {
         match self {
+            Agent::Codex => "Codex",
             Agent::Claude => "Claude Code",
             Agent::Pi => "Pi",
         }
@@ -31,16 +34,17 @@ impl Agent {
 
     pub fn name(self) -> &'static str {
         match self {
+            Agent::Codex => "codex",
             Agent::Claude => "claude",
             Agent::Pi => "pi",
         }
     }
 
-    /// The least time a walkthrough gets, since Claude can be slow to start and Pi
-    /// slower still.
+    /// The least time a walkthrough gets, since Claude and Codex can be slow to start
+    /// and Pi slower still.
     pub fn minimum_timeout(self) -> Duration {
         match self {
-            Agent::Claude => Duration::from_secs(90),
+            Agent::Codex | Agent::Claude => Duration::from_secs(90),
             Agent::Pi => Duration::from_secs(180),
         }
     }
@@ -48,6 +52,9 @@ impl Agent {
     /// The effort levels the agent's CLI accepts.
     pub fn efforts(self) -> &'static [&'static str] {
         match self {
+            Agent::Codex => &[
+                "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra",
+            ],
             Agent::Claude => &["low", "medium", "high", "xhigh", "max"],
             Agent::Pi => &["off", "minimal", "low", "medium", "high", "xhigh", "max"],
         }
@@ -60,7 +67,7 @@ pub struct Settings {
     pub agent: Agent,
     /// `None` leaves the choice to the agent's CLI.
     pub model: Option<String>,
-    /// Claude's `--effort` or Pi's `--thinking`.
+    /// Codex's `model_reasoning_effort`, Claude's `--effort`, or Pi's `--thinking`.
     pub effort: Option<String>,
 }
 
@@ -84,7 +91,27 @@ pub fn run(
 ) -> Result<String> {
     let label = settings.agent.label();
     let mut command = Command::new(program(settings.agent));
+    // Codex reads the schema from a file and writes its answer to one.
+    let scratch = tempfile::tempdir()?;
+    let answer_path = scratch.path().join("answer.json");
     let input = match settings.agent {
+        Agent::Codex => {
+            let schema_path = scratch.path().join("schema.json");
+            std::fs::write(&schema_path, schema.to_string())?;
+            command.arg("exec");
+            if let Some(model) = &settings.model {
+                command.args(["-m", model]);
+            }
+            if let Some(effort) = &settings.effort {
+                command.args(["-c", &format!("model_reasoning_effort={effort:?}")]);
+            }
+            command.arg("--cd").arg(root);
+            command.args(["--sandbox", "read-only", "--ephemeral", "--ignore-rules"]);
+            command.args(["--color", "never", "--json", "--output-schema"]);
+            command.arg(&schema_path).arg("--output-last-message");
+            command.arg(&answer_path).arg("-");
+            prompt.to_owned()
+        }
         Agent::Claude => {
             command.args(["-p", "--output-format", "stream-json", "--verbose"]);
             command.args([
@@ -164,6 +191,7 @@ pub fn run(
     let deadline = Instant::now() + timeout;
     let mut output = String::new();
     let mut stream = ClaudeStream::default();
+    let mut codex = CodexStream::default();
     let mut last = Progress::Waiting;
     // The end of the output isn't the end of the agent, nor the other way around, so the
     // deadline and cancelling hold until both have come.
@@ -188,8 +216,12 @@ pub fn run(
         }
         match received.recv_timeout(left.min(Duration::from_millis(100))) {
             Ok(line) => {
-                if settings.agent == Agent::Claude
-                    && let Some(now) = stream.push(&line)
+                let now = match settings.agent {
+                    Agent::Codex => codex.push(&line),
+                    Agent::Claude => stream.push(&line),
+                    Agent::Pi => None,
+                };
+                if let Some(now) = now
                     && now != last
                 {
                     last = now;
@@ -216,21 +248,48 @@ pub fn run(
         bail!("{label} exited with {status}: {detail}");
     }
     match settings.agent {
+        Agent::Codex => match std::fs::read_to_string(&answer_path) {
+            Ok(answer) if !answer.trim().is_empty() => Ok(answer),
+            _ => codex.answer(),
+        },
         Agent::Claude => stream.answer(),
         Agent::Pi => pi_answer(&output),
     }
 }
 
-/// The agent's program, which `COREX_CLAUDE_PATH` or `COREX_PI_PATH` can replace.
-fn program(agent: Agent) -> String {
-    std::env::var(path_variable(agent))
-        .ok()
-        .filter(|path| !path.trim().is_empty())
-        .unwrap_or_else(|| agent.name().to_owned())
+/// The agent's program, which `COREX_CODEX_PATH`, `COREX_CLAUDE_PATH`, or
+/// `COREX_PI_PATH` can replace. Codex not on `PATH` is also looked for where Codex.app
+/// and ChatGPT.app keep it, as Codiff does.
+fn program(agent: Agent) -> PathBuf {
+    if let Some(path) = std::env::var_os(path_variable(agent)).filter(|path| !path.is_empty()) {
+        return PathBuf::from(path);
+    }
+    let on_path = std::env::var_os("PATH").is_some_and(|paths| {
+        std::env::split_paths(&paths).any(|directory| directory.join(agent.name()).is_file())
+    });
+    if agent == Agent::Codex && !on_path {
+        let home = std::env::home_dir().unwrap_or_default();
+        let bundled = [
+            "Codex.app/Contents/Resources/codex",
+            "ChatGPT.app/Contents/Resources/codex",
+            "ChatGPT.app/Contents/Resources/codex-cli/bin/codex",
+        ];
+        let found = bundled.iter().find_map(|inside| {
+            [Path::new("/Applications"), &home.join("Applications")]
+                .iter()
+                .map(|applications| applications.join(inside))
+                .find(|path| path.is_file())
+        });
+        if let Some(path) = found {
+            return path;
+        }
+    }
+    PathBuf::from(agent.name())
 }
 
 fn path_variable(agent: Agent) -> &'static str {
     match agent {
+        Agent::Codex => "COREX_CODEX_PATH",
         Agent::Claude => "COREX_CLAUDE_PATH",
         Agent::Pi => "COREX_PI_PATH",
     }
@@ -305,6 +364,38 @@ impl ClaudeStream {
     }
 }
 
+/// Reads `codex exec --json` events: what the model is doing, and its last message.
+#[derive(Default)]
+struct CodexStream {
+    message: Option<String>,
+}
+
+impl CodexStream {
+    /// Takes one line, and returns what the model is doing when the line tells.
+    fn push(&mut self, line: &str) -> Option<Progress> {
+        let event: Value = serde_json::from_str(line.trim()).ok()?;
+        let item = event["item"]["type"].as_str().unwrap_or_default();
+        match (event["type"].as_str()?, item) {
+            ("thread.started", _) => Some(Progress::Thinking),
+            ("item.started" | "item.completed", "agent_message") => {
+                if let Some(text) = event["item"]["text"].as_str()
+                    && !text.trim().is_empty()
+                {
+                    self.message = Some(text.to_owned());
+                }
+                Some(Progress::Writing)
+            }
+            ("item.started", _) | ("item.completed", "reasoning") => Some(Progress::Thinking),
+            _ => None,
+        }
+    }
+
+    /// The last message, for when Codex wrote no answer file.
+    fn answer(self) -> Result<String> {
+        self.message.context("Codex finished without an answer.")
+    }
+}
+
 /// The JSON in Pi's plain-text answer: the whole text, a fenced block, or the first
 /// balanced object.
 fn pi_answer(output: &str) -> Result<String> {
@@ -372,6 +463,26 @@ fn one_line(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn follows_codex_events() {
+        let mut stream = CodexStream::default();
+        assert_eq!(
+            stream.push(r#"{"type":"thread.started","thread_id":"t"}"#),
+            Some(Progress::Thinking)
+        );
+        assert_eq!(
+            stream.push(r#"{"type":"item.completed","item":{"type":"reasoning","text":"Hm"}}"#),
+            Some(Progress::Thinking)
+        );
+        assert_eq!(
+            stream.push(r#"{"type":"item.completed","item":{"type":"agent_message","text":"{\"title\":\"T\"}"}}"#),
+            Some(Progress::Writing)
+        );
+        assert_eq!(stream.push(r#"{"type":"turn.completed","usage":{}}"#), None);
+        assert_eq!(stream.answer().unwrap(), r#"{"title":"T"}"#);
+        assert!(CodexStream::default().answer().is_err());
+    }
 
     #[test]
     fn follows_claude_stream_events() {
