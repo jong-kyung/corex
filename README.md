@@ -52,13 +52,13 @@ The mouse wheel scrolls the view and keeps the cursor on screen, and a click mov
 
 `corex -w` asks an agent to write a walkthrough of what you review. Without a target it covers the local changes, or the last commit when there are none, and it works the same with any other target. The diff shows while the agent works, and the walkthrough replaces it when it is ready. `w` switches back to the file tree.
 
-The agent is Claude Code by default, run as `claude`, or `pi` when the settings choose it, and the one in use must be installed. corex sends it the diff with its tools turned off, so the agent answers from the diff alone. These options change the agent for one run:
+The agent is Codex by default, as in Codiff, or Claude Code or `pi` when the settings choose one, and the one in use must be installed and logged in. corex looks for `codex` on `PATH`, and then for the copy inside Codex.app or ChatGPT.app. It sends the agent the diff with its tools turned off, or with Codex in a read-only sandbox, so the agent answers from the diff. These options change the agent for one run:
 
 | Option | What it does |
 | --- | --- |
-| `--agent claude`, `--agent pi` | Choose the agent |
+| `--agent codex`, `--agent claude`, `--agent pi` | Choose the agent |
 | `--model <name>` | Choose the agent's model |
-| `--effort <level>` | Set Claude's effort or pi's thinking level |
+| `--effort <level>` | Set the reasoning effort of Codex or Claude, or pi's thinking level |
 
 corex keeps every walkthrough it receives, so the same review with the same settings opens at once the next time. Press `R` to have the agent write it again, starting from the walkthrough on screen. While the agent works, corex tells Rex how it is going, so a tab in the background shows when the walkthrough is ready or has failed.
 
@@ -127,7 +127,9 @@ diff_style = "split"     # or "unified"
 show_whitespace = false  # true shows whitespace-only changes, which also changes walkthrough hunk ids
 theme = "auto"           # or "dark" or "light", where auto follows the terminal's background
 
-agent = "claude"         # or "pi", the agent that writes walkthroughs
+agent = "codex"          # or "claude" or "pi", the agent that writes walkthroughs
+codex_model = "gpt-6.1-terra"
+codex_effort = "medium"  # none, minimal, low, medium, high, xhigh, max, or ultra, left to Codex for another model
 claude_model = "sonnet"
 # claude_effort = "high"  # low, medium, high, xhigh, or max
 # pi_model = "provider/model"
@@ -158,4 +160,4 @@ corex keeps these files:
 - Viewed marks in `$XDG_STATE_HOME/corex/viewed.json`, or `~/.local/state/corex/viewed.json`
 - Pull request drafts in `$XDG_STATE_HOME/corex/drafts.json`, or `~/.local/state/corex/drafts.json`
 
-These variables point corex at other programs: `COREX_CLAUDE_PATH` for `claude`, `COREX_PI_PATH` for `pi`, and `COREX_GH_PATH` for `gh`.
+These variables point corex at other programs: `COREX_CODEX_PATH` for `codex`, `COREX_CLAUDE_PATH` for `claude`, `COREX_PI_PATH` for `pi`, and `COREX_GH_PATH` for `gh`.

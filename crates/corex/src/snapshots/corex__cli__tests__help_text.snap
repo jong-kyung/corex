@@ -12,9 +12,9 @@ Arguments:
 Options:
   -w, --walkthrough              Start an LLM walkthrough; use HEAD when there are no local changes
       --walkthrough-file <PATH>  Open a pre-authored narrative walkthrough JSON file
-      --agent <AGENT>            Override the agent backend for this session [possible values: claude, pi]
+      --agent <AGENT>            Override the agent backend for this session [possible values: codex, claude, pi]
       --model <MODEL>            Override the model for the selected agent backend
-      --effort <EFFORT>          Override the effort: Claude's --effort or Pi's --thinking level
+      --effort <EFFORT>          Override the effort: Codex's or Claude's reasoning effort, or Pi's thinking level
   -h, --help                     Print help
   -V, --version                  Print version
 

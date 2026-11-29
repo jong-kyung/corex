@@ -50,6 +50,16 @@ impl Session {
         env: &[(&str, &str)],
     ) -> Self {
         let config_home = TempDir::new().unwrap();
+        // A test that stands in for Claude Code has it write, unless it picks an agent.
+        let claude = env.iter().any(|(name, _)| *name == "COREX_CLAUDE_PATH");
+        let config = match config {
+            Some(config) if !claude || config.contains("agent = ") => Some(config.to_owned()),
+            config if claude => Some(format!(
+                "agent = \"claude\"\n{}",
+                config.unwrap_or_default()
+            )),
+            _ => None,
+        };
         if let Some(config) = config {
             std::fs::create_dir(config_home.path().join("corex")).unwrap();
             std::fs::write(config_home.path().join("corex/config.toml"), config).unwrap();
@@ -1222,6 +1232,53 @@ fn a_comment_github_refuses_for_a_pending_review_stays_a_draft() {
     assert!(screen.contains("✎ draft: Why?"), "{screen}");
     let posts = std::fs::read_to_string(gh.path().join("posts")).unwrap();
     assert!(posts.contains(r#""commit_id":"abc123""#), "{posts}");
+    session.send(b"q");
+    assert!(session.wait_exit().success());
+}
+
+#[test]
+fn codex_writes_the_walkthrough_by_default() {
+    let repo = review();
+    let answer = r#"{"version":4,"kind":"narrative","title":"Rename","focus":"Names.","chapters":[{"id":"c1","title":"Core","icon":"path","blurb":"Names.","stops":[{"id":"s1","title":"Name the top","importance":"critical","prose":"Renames the top function.","hunkIds":["h1"]}]}]}"#;
+    // Codex reads the schema and writes its answer to the files its arguments name. The
+    // stand-in's file is named claude, but COREX_CODEX_PATH runs it as Codex.
+    let codex = fake_claude(&format!(
+        r#"while [ $# -gt 0 ]; do
+  case "$1" in
+    --output-schema) cp "$2" "$(dirname "$0")/schema" ;;
+    --output-last-message) out="$2" ;;
+  esac
+  shift
+done
+echo '{{"type":"thread.started","thread_id":"t"}}'
+while [ ! -e "$(dirname "$0")/go" ]; do sleep 0.05; done
+echo '{{"type":"item.completed","item":{{"type":"agent_message","text":"ignored"}}}}'
+printf '%s' '{answer}' > "$out""#
+    ));
+    let program = codex.path().join("claude");
+    let env = [("COREX_CODEX_PATH", program.to_str().unwrap())];
+    // No settings, so Codex writes it.
+    let mut session = Session::start_with(&repo, &["-w"], None, &TempDir::new().unwrap(), &env);
+    session.wait_for("Writing a walkthrough with codex gpt-6.1-terra: thinking");
+    std::fs::write(codex.path().join("go"), "").unwrap();
+    session.wait_for("Renames the top function.");
+
+    let args = std::fs::read_to_string(codex.path().join("args")).unwrap();
+    for expected in [
+        "exec\n",
+        "-m\ngpt-6.1-terra\n",
+        "-c\nmodel_reasoning_effort=\"medium\"\n",
+        "--sandbox\nread-only\n",
+        "--ephemeral\n",
+        "--json\n",
+    ] {
+        assert!(args.contains(expected), "{expected:?} in {args}");
+    }
+    assert!(args.ends_with("\n-\n"), "the prompt comes on stdin: {args}");
+    let schema = std::fs::read_to_string(codex.path().join("schema")).unwrap();
+    assert!(schema.contains("\"chapters\""), "{schema}");
+    let prompt = std::fs::read_to_string(codex.path().join("prompt")).unwrap();
+    assert!(prompt.contains("\"id\":\"h1\""));
     session.send(b"q");
     assert!(session.wait_exit().success());
 }

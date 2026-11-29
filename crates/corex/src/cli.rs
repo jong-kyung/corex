@@ -33,7 +33,7 @@ pub struct Cli {
     #[arg(long)]
     pub model: Option<String>,
 
-    /// Override the effort: Claude's --effort or Pi's --thinking level.
+    /// Override the effort: Codex's or Claude's reasoning effort, or Pi's thinking level.
     #[arg(long)]
     pub effort: Option<String>,
 }
@@ -72,6 +72,6 @@ mod tests {
     #[test]
     fn rejects_conflicting_walkthrough_sources() {
         assert!(parse(&["-w", "--walkthrough-file", "w.json"]).is_err());
-        assert!(parse(&["--agent", "codex"]).is_err());
+        assert!(parse(&["--agent", "opencode"]).is_err());
     }
 }
