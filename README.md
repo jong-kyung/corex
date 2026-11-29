@@ -173,3 +173,7 @@ corex keeps these files:
 - Pull request drafts in `$XDG_STATE_HOME/corex/drafts.json`, or `~/.local/state/corex/drafts.json`
 
 These variables point corex at other programs: `COREX_CODEX_PATH` for `codex`, `COREX_CLAUDE_PATH` for `claude`, `COREX_PI_PATH` for `pi`, and `COREX_GH_PATH` for `gh`.
+
+## License
+
+corex is under the [MIT License](LICENSE). It includes portions of [Codiff](https://github.com/nkzw-tech/codiff), which is also under the MIT License, and the license file carries Codiff's notice too.
