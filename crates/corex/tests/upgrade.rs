@@ -125,3 +125,43 @@ fn upgrade_says_when_there_is_no_such_release() {
     let output = upgrade(&corex, &server, &["0.0.2"]);
     assert!(String::from_utf8_lossy(&output.stderr).contains("corex has no release 0.0.2."));
 }
+
+#[test]
+fn upgrade_without_a_version_never_goes_back() {
+    let server = Server::start();
+    // Older than this corex, as the latest release is next to a prerelease installed.
+    serve_release(&server, "0.0.1", true, None);
+    let dir = TempDir::new().unwrap();
+    let corex = copy_corex(dir.path(), "bin/corex");
+    for args in [&[][..], &["--check"]] {
+        let output = upgrade(&corex, &server, args);
+        assert!(output.status.success(), "{output:?}");
+        assert!(
+            stdout(&output).contains("No release is newer than corex"),
+            "{output:?}"
+        );
+    }
+    let same =
+        std::fs::read(&corex).unwrap() == std::fs::read(env!("CARGO_BIN_EXE_corex")).unwrap();
+    assert!(same, "corex stays as it is");
+}
+
+#[test]
+fn upgrade_points_homebrew_and_builds_elsewhere_without_asking_github() {
+    // A server with no release, as when GitHub can't answer.
+    let server = Server::start();
+    let dir = TempDir::new().unwrap();
+    let corex = copy_corex(dir.path(), "Cellar/corex/0.1.0/bin/corex");
+    let output = upgrade(&corex, &server, &[]);
+    assert!(output.status.success(), "{output:?}");
+    assert!(
+        stdout(&output).contains("brew upgrade jong-kyung/tap/corex"),
+        "{output:?}"
+    );
+    let output = upgrade(Path::new(env!("CARGO_BIN_EXE_corex")), &server, &[]);
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("is a build"),
+        "{output:?}"
+    );
+    assert!(server.asked.lock().unwrap().is_empty());
+}

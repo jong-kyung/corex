@@ -111,30 +111,40 @@ pub fn upgrade(version: Option<&str>, check: bool) -> Result<()> {
         .transpose()
         .context("The version must be semantic, such as 0.2.0")?;
     let running = running()?;
+    // Where corex came from decides before GitHub is asked, which it may not answer.
+    if !check {
+        match running.origin {
+            Origin::Build => bail!(
+                "This corex is a build in {}, so build the new one instead.",
+                running.file.display()
+            ),
+            Origin::Homebrew => {
+                println!("Homebrew installed corex, so run `{BREW_UPGRADE}`.");
+                return Ok(());
+            }
+            Origin::Direct => {}
+        }
+    }
     let agent = agent(Duration::from_secs(300));
     let (version, release) = release(&agent, wanted.as_ref())?;
     let current = current();
-    let command = match running.origin {
-        Origin::Homebrew => BREW_UPGRADE,
-        _ => "corex upgrade",
-    };
-    if check {
-        match version > current {
-            true => println!("corex {version} is out, and this is {current}. Run `{command}`."),
-            false => println!("corex {current} is the latest."),
-        }
+    // Only a version asked for goes back, as a prerelease installed may be newer than
+    // the latest release.
+    if wanted.is_none() && version <= current {
+        println!("No release is newer than corex {current}.");
         return Ok(());
     }
-    match running.origin {
-        Origin::Build => bail!(
-            "This corex is a build in {}, so build the new one instead.",
-            running.file.display()
-        ),
-        Origin::Homebrew => {
-            println!("Homebrew installed corex, so run `{BREW_UPGRADE}`.");
-            return Ok(());
+    if check {
+        let command = match running.origin {
+            Origin::Homebrew => BREW_UPGRADE,
+            _ => "corex upgrade",
+        };
+        match version > current {
+            true => println!("corex {version} is out, and this is {current}. Run `{command}`."),
+            // Only when a version is asked for.
+            false => println!("corex {version} isn't newer than corex {current}."),
         }
-        Origin::Direct => {}
+        return Ok(());
     }
     if version == current {
         println!("corex {current} is already installed.");
