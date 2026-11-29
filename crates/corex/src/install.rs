@@ -4,7 +4,7 @@
 //! written once, and which requires `corex_open.lua`, the action, written anew each
 //! time with the path of this corex.
 
-use std::io::ErrorKind;
+use std::io::{ErrorKind, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -131,17 +131,23 @@ pub fn install() -> Result<()> {
     Ok(())
 }
 
+pub fn uninstall() -> Result<()> {
+    remove_from_rex(&init_path()?)?;
+    println!("removed the corex action, its key, and its settings from Rex");
+    reload();
+    Ok(())
+}
+
 /// Removes the line that requires corex first, so a failure never leaves Rex
 /// requiring a file that is gone.
-pub fn uninstall() -> Result<()> {
-    let init = init_path()?;
-    let text = read(&init)?;
+fn remove_from_rex(init: &Path) -> Result<()> {
+    let text = read(init)?;
     if text.lines().any(is_require) {
         let kept: Vec<&str> = text.split('\n').filter(|line| !is_require(line)).collect();
-        write(&init, &kept.join("\n"))?;
+        write(init, &kept.join("\n"))?;
     }
     for name in [SETTINGS, ACTION] {
-        let path = beside(&init, name);
+        let path = beside(init, name);
         match std::fs::remove_file(&path) {
             Err(error) if error.kind() != ErrorKind::NotFound => {
                 return Err(error).with_context(|| format!("Could not remove {}", path.display()));
@@ -149,8 +155,119 @@ pub fn uninstall() -> Result<()> {
             _ => {}
         }
     }
-    println!("removed the corex action, its key, and its settings from Rex");
-    reload();
+    Ok(())
+}
+
+/// Whether `path` is a build of corex, in a profile directory of Cargo's, such as
+/// `target/debug`, which Cargo marks with a lock file whatever the directory is called.
+fn is_build(path: &Path) -> bool {
+    path.parent()
+        .is_some_and(|profile| profile.join(".cargo-lock").exists())
+}
+
+/// The command that removes corex when Homebrew installed it, which keeps its files in
+/// a `Cellar`.
+const BREW_UNINSTALL: &str = "brew uninstall jong-kyung/tap/corex";
+
+/// Removes corex from Rex and everything corex keeps, and corex itself unless it is a
+/// build or Homebrew's, after the reviewer types `boom`, or at once with `yes`.
+pub fn implode(yes: bool) -> Result<()> {
+    let init = init_path()?;
+    let in_rex = read(&init)?.lines().any(is_require)
+        || [SETTINGS, ACTION]
+            .iter()
+            .any(|name| beside(&init, name).exists());
+    let directory = |file: Option<PathBuf>| {
+        file.and_then(|file| file.parent().map(Path::to_path_buf))
+            .filter(|directory| directory.exists())
+    };
+    let directories: Vec<(String, PathBuf)> = [
+        ("settings", directory(crate::config::location())),
+        (
+            "viewed marks and pull request drafts not yet sent",
+            directory(crate::tui::viewed::Viewed::default_store()),
+        ),
+        (
+            "walkthroughs",
+            directory(crate::generation::default_cache()),
+        ),
+    ]
+    .into_iter()
+    .filter_map(|(what, directory)| Some((what, directory?)))
+    // The XDG directories may be one, which makes these one `corex` directory.
+    .fold(Vec::new(), |mut directories, (what, directory)| {
+        match directories
+            .iter_mut()
+            .find(|(_, seen): &&mut (String, PathBuf)| *seen == directory)
+        {
+            Some((whats, _)) => *whats = format!("{whats}, and {what}"),
+            None => directories.push((what.to_owned(), directory)),
+        }
+        directories
+    });
+    let invoked = invoked_path()?;
+    let running = std::fs::canonicalize(&invoked).unwrap_or_else(|_| invoked.clone());
+    let build = is_build(&running);
+    let brewed = running
+        .components()
+        .any(|part| part.as_os_str() == "Cellar");
+
+    println!("corex implode removes:");
+    if in_rex {
+        println!("  the corex action in Rex, beside {}", init.display());
+    }
+    for (what, directory) in &directories {
+        println!("  {what}: {}", directory.display());
+    }
+    if build {
+        println!(
+            "corex itself stays, since it is a build: {}",
+            running.display()
+        );
+    } else if brewed {
+        println!("corex itself stays for Homebrew to remove: {BREW_UNINSTALL}");
+    } else {
+        println!("  corex: {}", running.display());
+        if invoked != running {
+            println!("  its link: {}", invoked.display());
+        }
+    }
+    if !yes {
+        if !std::io::stdin().is_terminal() {
+            anyhow::bail!(
+                "Nothing was removed. Run `corex implode --yes` to remove it all without asking."
+            );
+        }
+        print!("Type boom to remove them, or anything else to cancel: ");
+        std::io::stdout().flush()?;
+        let mut answer = String::new();
+        std::io::stdin().read_line(&mut answer)?;
+        if answer.trim() != "boom" {
+            println!("Cancelled. Nothing was removed.");
+            return Ok(());
+        }
+    }
+
+    if in_rex {
+        remove_from_rex(&init)?;
+        reload();
+    }
+    for (_, directory) in &directories {
+        std::fs::remove_dir_all(directory)
+            .with_context(|| format!("Could not remove {}", directory.display()))?;
+    }
+    if !build && !brewed {
+        if invoked != running && invoked.is_symlink() {
+            std::fs::remove_file(&invoked)
+                .with_context(|| format!("Could not remove {}", invoked.display()))?;
+        }
+        std::fs::remove_file(&running)
+            .with_context(|| format!("Could not remove {}", running.display()))?;
+    }
+    println!("corex is gone.");
+    if brewed {
+        println!("Run `{BREW_UNINSTALL}` to remove corex itself.");
+    }
     Ok(())
 }
 
@@ -179,6 +296,16 @@ mod tests {
     fn quotes_for_lua() {
         assert_eq!(quote(r#"/a "b"\c"#), r#""/a \"b\"\\c""#);
         assert_eq!(quote("a\nb"), r#""a\nb""#);
+    }
+
+    #[test]
+    fn tells_a_build_of_corex() {
+        let out = tempfile::tempdir().unwrap();
+        let profile = out.path().join("corex-build/debug");
+        std::fs::create_dir_all(&profile).unwrap();
+        assert!(!super::is_build(&profile.join("corex")));
+        std::fs::write(profile.join(".cargo-lock"), "").unwrap();
+        assert!(super::is_build(&profile.join("corex")));
     }
 
     #[test]

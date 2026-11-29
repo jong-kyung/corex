@@ -130,3 +130,166 @@ fn arguments_needn_t_be_utf8() {
     // corex fails on the missing file or repository, but doesn't panic.
     assert_eq!(output.status.code(), Some(1), "{output:?}");
 }
+
+/// A home for `corex implode` with corex's settings, state, and cache, an install in
+/// Rex, and every variable that names them pointing inside it.
+struct Home {
+    dir: TempDir,
+}
+
+impl Home {
+    fn new() -> Self {
+        let dir = TempDir::new().unwrap();
+        for file in [
+            "config/corex/config.toml",
+            "state/corex/drafts.json",
+            "cache/corex/walkthroughs/w.json",
+            "rex/corex.lua",
+            "rex/corex_open.lua",
+        ] {
+            let path = dir.path().join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, "").unwrap();
+        }
+        std::fs::write(
+            dir.path().join("rex/init.lua"),
+            "keep()\nrequire(\"corex\")\n",
+        )
+        .unwrap();
+        std::fs::create_dir(dir.path().join("bin")).unwrap();
+        Self { dir }
+    }
+
+    fn path(&self, path: &str) -> std::path::PathBuf {
+        self.dir.path().join(path)
+    }
+
+    /// Runs `program` with `args`, and nothing on stdin.
+    fn run(&self, program: &Path, args: &[&str]) -> Output {
+        self.run_with(program, args, &[])
+    }
+
+    /// Runs `program` with `args` and the variables in `env` over the home's.
+    fn run_with(&self, program: &Path, args: &[&str], env: &[(&str, &str)]) -> Output {
+        let mut command = Command::new(program);
+        command
+            .args(args)
+            .env("HOME", self.path("home"))
+            .env("XDG_CONFIG_HOME", self.path("config"))
+            .env("XDG_STATE_HOME", self.path("state"))
+            .env("XDG_CACHE_HOME", self.path("cache"))
+            .env("REX_CONFIG", self.path("rex/init.lua"))
+            .env("COREX_REX_PATH", fake_rex(&self.path("bin")))
+            .envs(env.iter().map(|(name, path)| (name, self.path(path))))
+            .stdin(std::process::Stdio::null());
+        // On Linux a copy just written can't run while another test's fork still holds
+        // it open for writing, so it is tried again for a moment.
+        for _ in 0..100 {
+            match command.output() {
+                Err(error) if error.kind() == std::io::ErrorKind::ExecutableFileBusy => {
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+                output => return output.unwrap(),
+            }
+        }
+        panic!("{} stayed busy", program.display());
+    }
+
+    /// A copy of corex at `path`, as an install put in place by hand.
+    fn copy_corex(&self, path: &str) -> std::path::PathBuf {
+        let copy = self.path(path);
+        std::fs::create_dir_all(copy.parent().unwrap()).unwrap();
+        std::fs::copy(env!("CARGO_BIN_EXE_corex"), &copy).unwrap();
+        copy
+    }
+}
+
+#[test]
+fn implode_removes_corex_and_everything_it_keeps() {
+    let home = Home::new();
+    let corex = home.copy_corex("local/corex");
+    let link = home.path("bin/corex");
+    std::os::unix::fs::symlink(&corex, &link).unwrap();
+
+    let output = home.run(&link, &["implode", "--yes"]);
+    assert!(output.status.success(), "{output:?}");
+    for gone in [
+        "config/corex",
+        "state/corex",
+        "cache/corex",
+        "rex/corex.lua",
+        "rex/corex_open.lua",
+    ] {
+        assert!(!home.path(gone).exists(), "{gone} is gone");
+    }
+    assert_eq!(read(&home.path("rex/init.lua")), "keep()\n");
+    assert!(
+        !corex.exists() && !link.is_symlink(),
+        "corex and its link are gone"
+    );
+    assert!(read(&home.path("bin/calls")).contains("config reload"));
+}
+
+#[test]
+fn implode_asks_first_and_leaves_a_build() {
+    let home = Home::new();
+    // Without a terminal to ask on, nothing goes.
+    let output = home.run(Path::new(env!("CARGO_BIN_EXE_corex")), &["implode"]);
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("corex implode --yes"));
+    assert!(home.path("state/corex/drafts.json").exists());
+
+    let output = home.run(Path::new(env!("CARGO_BIN_EXE_corex")), &["implode", "-y"]);
+    assert!(output.status.success(), "{output:?}");
+    assert!(!home.path("state/corex").exists());
+    assert!(
+        Path::new(env!("CARGO_BIN_EXE_corex")).exists(),
+        "a build stays"
+    );
+}
+
+#[test]
+fn implode_leaves_homebrews_corex_to_homebrew() {
+    let home = Home::new();
+    let corex = home.copy_corex("brew/Cellar/corex/0.1.0/bin/corex");
+    let link = home.path("bin/corex");
+    std::os::unix::fs::symlink(&corex, &link).unwrap();
+    let output = home.run(&link, &["implode", "--yes"]);
+    assert!(output.status.success(), "{output:?}");
+    assert!(corex.exists() && link.is_symlink(), "Homebrew's files stay");
+    assert!(!home.path("state/corex").exists());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("brew uninstall jong-kyung/tap/corex"),
+        "{stdout}"
+    );
+}
+
+#[test]
+fn implode_takes_xdg_directories_that_are_one() {
+    let home = Home::new();
+    for file in ["shared/corex/config.toml", "shared/corex/drafts.json"] {
+        std::fs::create_dir_all(home.path(file).parent().unwrap()).unwrap();
+        std::fs::write(home.path(file), "").unwrap();
+    }
+    let corex = home.copy_corex("local/corex");
+    let env = [
+        ("XDG_CONFIG_HOME", "shared"),
+        ("XDG_STATE_HOME", "shared"),
+        ("XDG_CACHE_HOME", "shared"),
+    ];
+    let output = home.run_with(&corex, &["implode", "--yes"], &env);
+    assert!(output.status.success(), "{output:?}");
+    assert!(!home.path("shared/corex").exists() && !corex.exists());
+}
+
+#[test]
+fn implode_leaves_a_build_wherever_cargo_put_it() {
+    let home = Home::new();
+    let corex = home.copy_corex("corex-build/debug/corex");
+    std::fs::write(home.path("corex-build/debug/.cargo-lock"), "").unwrap();
+    let output = home.run(&corex, &["implode", "--yes"]);
+    assert!(output.status.success(), "{output:?}");
+    assert!(corex.exists(), "a build stays");
+    assert!(!home.path("state/corex").exists());
+}

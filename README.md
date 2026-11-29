@@ -118,6 +118,18 @@ local settings = {
 
 Run `rex config reload` after changing them. `corex_open.lua` holds the action and the path of corex, so run `corex install` again after moving corex. `rex do corex_toggle target="pr 12" placement=tab` opens a review without asking, and `corex uninstall` removes all of it.
 
+## Removing corex
+
+`corex implode` removes corex and everything it keeps on your machine:
+
+- The action in Rex, as `corex uninstall` does
+- The settings in `~/.config/corex`
+- The viewed marks and the pull request drafts not yet sent, in `~/.local/state/corex`
+- The walkthroughs in `~/.cache/corex`
+- corex itself, with the link you ran it by
+
+It lists what it will remove and goes ahead once you type `boom`, and `corex implode --yes` goes ahead without asking. A corex that Homebrew installed stays for `brew uninstall jong-kyung/tap/corex` to remove, and so does a build in a Cargo target directory.
+
 ## Settings
 
 corex reads settings from `config.toml` in `$XDG_CONFIG_HOME/corex`, or in `~/.config/corex` when `XDG_CONFIG_HOME` is unset. Every setting is optional, and these are the defaults:
