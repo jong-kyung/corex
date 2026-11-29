@@ -442,9 +442,11 @@ fn event_loop(terminal: &mut DefaultTerminal, mut app: App, mut session: Session
         }
         if let Some(upgrade) = &session.upgrade {
             match upgrade.try_recv() {
+                // Drawn at once, since nothing else may wake the loop before a key.
                 Ok(notice) => {
                     app.upgrade = Some(notice);
                     session.upgrade = None;
+                    continue;
                 }
                 Err(mpsc::TryRecvError::Disconnected) => session.upgrade = None,
                 Err(mpsc::TryRecvError::Empty) => {}

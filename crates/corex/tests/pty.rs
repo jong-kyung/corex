@@ -1366,3 +1366,25 @@ fn the_review_says_once_a_day_when_a_newer_corex_is_out() {
     }
     assert_eq!(looked(), 1, "the second review uses the first one's look");
 }
+
+#[test]
+fn the_review_of_a_commit_shows_a_newer_corex_without_a_key() {
+    let repo = review();
+    let server = http::Server::start();
+    http::serve_release(&server, "9.9.9", true, None);
+    let dir = TempDir::new().unwrap();
+    let corex = dir.path().join("corex");
+    std::fs::copy(env!("CARGO_BIN_EXE_corex"), &corex).unwrap();
+    let cache = TempDir::new().unwrap();
+    let releases = format!("{}/releases", server.url);
+    let env = [
+        ("COREX_RELEASES_URL", releases.as_str()),
+        ("XDG_CACHE_HOME", cache.path().to_str().unwrap()),
+    ];
+    // A commit has no watcher to keep the review drawing.
+    let state_home = TempDir::new().unwrap();
+    let mut session = Session::start_program(&corex, &repo, &["HEAD"], None, &state_home, &env);
+    session.wait_for("corex 9.9.9 is out: corex upgrade");
+    session.send(b"q");
+    assert!(session.wait_exit().success());
+}
