@@ -1225,3 +1225,69 @@ fn a_comment_github_refuses_for_a_pending_review_stays_a_draft() {
     session.send(b"q");
     assert!(session.wait_exit().success());
 }
+
+#[test]
+fn keys_typed_in_korean_reach_corex_as_their_places() {
+    let repo = review();
+    let mut session = Session::start(&repo, &[], None);
+    session.wait_for("fn top() {}");
+    let top = |frame: &str| frame.lines().next().unwrap_or_default().to_owned();
+
+    // What Rex sends with the Korean input method on: ㄴ at s, and ? as shift+/.
+    session.send(b"\x1b[12596::115u");
+    session.wait_until("the unified diff", |frame| top(frame).contains("unified"));
+    session.send(b"\x1b[47:63;2u");
+    session.wait_for(" Keys · ");
+    // Shift pressed alone leaves the help open, so ㄴ closes it rather than switching back.
+    session.send(b"\x1b[57441;2u");
+    session.send(b"\x1b[12596::115u");
+    let screen = session.wait_until("the help closed", |frame| !frame.contains(" Keys · "));
+    assert!(top(&screen).contains("unified"), "{screen}");
+
+    // ctrl+ㅊ is ctrl+c.
+    session.send(b"\x1b[12618::99;5u");
+    assert!(session.wait_exit().success());
+    let output = session.output_after_exit();
+    let has = |sequence: &[u8]| {
+        output
+            .windows(sequence.len())
+            .any(|window| window == sequence)
+    };
+    assert!(has(b"\x1b[>13u"), "keys are asked for as their places");
+    assert!(has(b"\x1b[<1u"), "and back as typed on the way out");
+}
+
+#[test]
+fn the_composer_takes_keys_as_typed() {
+    let repo = review();
+    repo.git(&["remote", "add", "origin", "git@github.com:owner/repo.git"]);
+    let gh = fake_gh();
+    let state_home = TempDir::new().unwrap();
+    let mut session = open_pull_request(&repo, &gh, &state_home, &[]);
+    session.wait_for("fn pr() {}");
+    let count = |sequence: &[u8]| {
+        let output = session.output.lock().unwrap();
+        output
+            .windows(sequence.len())
+            .filter(|window| *window == sequence)
+            .count()
+    };
+    assert_eq!(count(b"\x1b[<1u"), 0);
+    session.send(b"jc");
+    session.wait_for("Comment on src/app.rs:1");
+    // The input method composes what the composer gets, so ㅓ stays ㅓ there.
+    let started = Instant::now();
+    while count(b"\x1b[<1u") == 0 && started.elapsed() < TIMEOUT {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(count(b"\x1b[<1u"), 1, "keys are as typed in the composer");
+    session.send("왜 ㅓ?\r".as_bytes());
+    session.wait_for("✎ draft: 왜 ㅓ?");
+    let started = Instant::now();
+    while count(b"\x1b[>13u") < 2 && started.elapsed() < TIMEOUT {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(count(b"\x1b[>13u"), 2, "keys are their places again");
+    session.send(b"q");
+    assert!(session.wait_exit().success());
+}

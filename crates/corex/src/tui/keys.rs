@@ -272,6 +272,30 @@ fn normalize((code, mut modifiers): Key) -> Key {
     }
 }
 
+/// The keys of the Korean two-set layout and the letters at their places, where a
+/// doubled consonant, ㅒ, and ㅖ take Shift.
+const KOREAN: &str = "ㅂqㅈwㄷeㄱrㅅtㅛyㅕuㅑiㅐoㅔpㅁaㄴsㅇdㄹfㅎgㅗhㅓjㅏkㅣlㅋzㅌxㅊcㅍvㅠbㅜnㅡmㅃQㅉWㄸEㄲRㅆTㅒOㅖP";
+
+/// The key at the same place on a US layout, for a key typed with the Korean input
+/// method on, which the terminal reports as its letter: ㅓ is `j`, ㄲ is `R`, and ㅓ
+/// with Shift is `J`. Other keys stay as they are.
+pub fn from_korean(mut key: KeyEvent) -> KeyEvent {
+    let KeyCode::Char(typed) = key.code else {
+        return key;
+    };
+    let mut letters = KOREAN.chars();
+    while let (Some(korean), Some(letter)) = (letters.next(), letters.next()) {
+        if korean == typed {
+            key.code = KeyCode::Char(match key.modifiers.contains(KeyModifiers::SHIFT) {
+                true => letter.to_ascii_uppercase(),
+                false => letter,
+            });
+            break;
+        }
+    }
+    key
+}
+
 /// Parses a key such as `j`, `G`, `ctrl+d`, `shift+tab`, or `ㅓ`.
 pub fn parse_key(text: &str) -> Result<Key, String> {
     let text = text.trim();
@@ -523,5 +547,24 @@ mod tests {
             .map(|action| keymap.labels(*action).len())
             .sum();
         assert_eq!(keymap.actions.len(), labels);
+    }
+
+    #[test]
+    fn korean_keys_are_the_letters_at_their_places() {
+        let typed = |character: char, modifiers: KeyModifiers| {
+            from_korean(KeyEvent::new(KeyCode::Char(character), modifiers)).code
+        };
+        let none = KeyModifiers::NONE;
+        assert_eq!(typed('ㅓ', none), KeyCode::Char('j'));
+        assert_eq!(typed('ㅡ', none), KeyCode::Char('m'));
+        assert_eq!(typed('ㅓ', KeyModifiers::SHIFT), KeyCode::Char('J'));
+        assert_eq!(typed('ㄲ', none), KeyCode::Char('R'));
+        assert_eq!(typed('ㅖ', none), KeyCode::Char('P'));
+        assert_eq!(typed('ㅊ', KeyModifiers::CONTROL), KeyCode::Char('c'));
+        assert_eq!(typed('?', none), KeyCode::Char('?'));
+        assert_eq!(typed('가', none), KeyCode::Char('가'));
+        // Every letter of the layout has its place.
+        let places: String = KOREAN.chars().skip(1).step_by(2).collect();
+        assert_eq!(places, "qwertyuiopasdfghjklzxcvbnmQWERTOP");
     }
 }

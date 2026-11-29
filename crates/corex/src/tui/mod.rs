@@ -24,7 +24,8 @@ use corex_core::source::Source;
 use corex_core::walkthrough::{self, Walkthrough};
 use ratatui::DefaultTerminal;
 use ratatui::crossterm::event::{
-    self, DisableMouseCapture, EnableMouseCapture, Event, KeyEventKind,
+    self, DisableMouseCapture, EnableMouseCapture, Event, KeyCode, KeyEventKind,
+    KeyboardEnhancementFlags, PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
 };
 use ratatui::crossterm::execute;
 use ratatui::crossterm::terminal::{
@@ -90,7 +91,7 @@ pub fn run(
     // ratatui's panic hook restores the screen but not mouse reporting.
     let hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
-        let _ = execute!(stdout(), DisableMouseCapture);
+        let _ = execute!(stdout(), DisableMouseCapture, PopKeyboardEnhancementFlags);
         hook(info);
     }));
     let result = execute!(stdout(), EnableMouseCapture)
@@ -125,8 +126,22 @@ pub fn run(
             event_loop(&mut terminal, app, session)
         });
     let _ = execute!(stdout(), DisableMouseCapture);
+    set_key_places(false);
     ratatui::restore();
     result
+}
+
+/// Asks the terminal to report each key as its place on a US layout too, with no input
+/// method composing it, so keys typed with the Korean input method on still reach
+/// corex at once. A terminal without the kitty keyboard protocol ignores it.
+fn set_key_places(on: bool) {
+    let flags = KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES
+        | KeyboardEnhancementFlags::REPORT_ALTERNATE_KEYS
+        | KeyboardEnhancementFlags::REPORT_ALL_KEYS_AS_ESCAPE_CODES;
+    let _ = match on {
+        true => execute!(stdout(), PushKeyboardEnhancementFlags(flags)),
+        false => execute!(stdout(), PopKeyboardEnhancementFlags),
+    };
 }
 
 /// What the event loop keeps besides the app: how to read the review again, and the
@@ -279,6 +294,7 @@ impl Session {
 }
 
 fn event_loop(terminal: &mut DefaultTerminal, mut app: App, mut session: Session) -> Result<()> {
+    let mut korean_keys = false;
     while !app.quit {
         while let Some(update) = session.generation.as_ref().and_then(Generation::poll) {
             if matches!(update, Update::Done(_)) {
@@ -391,7 +407,7 @@ fn event_loop(terminal: &mut DefaultTerminal, mut app: App, mut session: Session
         if let Some(id) = app.external_edit.take()
             && let Some(draft) = app.drafts.get(id)
         {
-            match edit_externally(terminal, &draft.body) {
+            match edit_externally(terminal, &draft.body, korean_keys) {
                 Ok(text) => app.finish_input(app::Purpose::EditDraft(id), text),
                 Err(error) => app.notice = Some(format!("Could not edit the draft: {error:#}")),
             }
@@ -443,11 +459,23 @@ fn event_loop(terminal: &mut DefaultTerminal, mut app: App, mut session: Session
             || session.sending.is_some()
             || session.viewed_sync.busy()
             || (session.watcher.is_some() && !app.changed);
+        // Keys arrive as their places while composing is off, and as typed in the composer.
+        let places = app.composer.is_none();
+        if places != korean_keys {
+            set_key_places(places);
+            korean_keys = places;
+        }
         if waiting && !event::poll(Duration::from_millis(250))? {
             continue;
         }
         match event::read()? {
-            Event::Key(key) if key.kind == KeyEventKind::Press => app.handle_key(key),
+            // Shift or Ctrl pressed alone, which the terminal reports when keys arrive as
+            // their places, isn't a key of corex.
+            Event::Key(key) if matches!(key.code, KeyCode::Modifier(_)) => {}
+            Event::Key(key) if key.kind == KeyEventKind::Press => match app.composer {
+                Some(_) => app.handle_key(key),
+                None => app.handle_key(keys::from_korean(key)),
+            },
             Event::Mouse(mouse) => app.handle_mouse(mouse),
             _ => {}
         }
@@ -481,11 +509,15 @@ pub fn read_walkthrough_file(path: &Path, state: &ReviewState) -> Result<Walkthr
 }
 
 /// Hands the terminal to `$VISUAL` or `$EDITOR` to edit `text`, and takes it back.
-fn edit_externally(screen: &mut DefaultTerminal, text: &str) -> Result<String> {
+/// `places` is whether keys arrive as their places, which the editor shouldn't get.
+fn edit_externally(screen: &mut DefaultTerminal, text: &str, places: bool) -> Result<String> {
     let scratch = draft_file(text)?;
     let path = scratch.path();
     // The same terminal goes back to the shell's screen and returns, which keeps it
     // from asking the terminal where its cursor is.
+    if places {
+        set_key_places(false);
+    }
     terminal::disable_raw_mode()?;
     execute!(stdout(), DisableMouseCapture, LeaveAlternateScreen)?;
     let editor = ["VISUAL", "EDITOR"]
@@ -511,6 +543,9 @@ fn edit_externally(screen: &mut DefaultTerminal, text: &str) -> Result<String> {
         EnableMouseCapture,
         terminal::Clear(terminal::ClearType::All)
     )?;
+    if places {
+        set_key_places(true);
+    }
     // Emptying both buffers makes the next frame draw every cell. Terminal::clear would
     // do it too, but it first asks the terminal for the cursor, which not all answer.
     screen.swap_buffers();

@@ -75,6 +75,8 @@ help = ""
 
 A key is a character or a key name such as `enter`, `tab`, `down`, `pagedown`, or `f5`, with optional `ctrl`, `alt`, `shift`, or `cmd` modifiers joined by `+`. A capital letter means Shift. Press `?` in corex to see every action and its keys, all of which can be rebound. A few keys stay fixed: Ctrl-C always quits, the question box takes Enter to ask, Esc to cancel, and Backspace to erase, and any key other than `move_down` and `move_up` closes a popup.
 
+Keys work with the Korean input method on, as in Rex and other terminals with the kitty keyboard protocol: corex asks for each key as its place on the keyboard and reads ㅓ as `j`, ㄲ as `R`, and ㅓ with Shift as `J`, by the two-set layout. The comment and question boxes take keys as typed, so Korean text composes there as usual.
+
 ## Moving around
 
 `j` and `k` move a cursor one row, and the view follows it with three rows to spare. Page keys move the cursor and the view together, the mouse wheel scrolls the view and keeps the cursor on screen, and a click moves the cursor. `n`, `p`, `]`, `[`, `}`, and `{` put the cursor on the next or previous file, stop, hunk, or chapter at the top of the screen. The sidebar follows the cursor. In a split diff the cursor is on the new side, and `o` moves it to the old side and back.
