@@ -213,6 +213,8 @@ pub struct App {
     pub popup: Option<(String, String)>,
     pub popup_scroll: usize,
     pub notice: Option<String>,
+    /// That a newer corex is out, and how to get it.
+    pub upgrade: Option<String>,
     /// The row a range of lines to comment on starts at.
     pub selection: Option<usize>,
     /// A choice the event loop is to ask Rex's palette for, and corex's own chooser.
@@ -353,6 +355,7 @@ impl App {
             popup: None,
             popup_scroll: 0,
             notice: None,
+            upgrade: None,
             selection: None,
             pick: None,
             chooser: None,
@@ -396,6 +399,7 @@ impl App {
         // the drafts, which may sit on lines the new diff still has.
         next.agent = std::mem::take(&mut self.agent);
         next.rex_palette = self.rex_palette;
+        next.upgrade = self.upgrade.take();
         next.sending = self.sending;
         next.review_summary = std::mem::take(&mut self.review_summary);
         // A message such as "Review submitted." outlives the refresh it asked for.

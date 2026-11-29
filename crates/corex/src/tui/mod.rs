@@ -120,6 +120,7 @@ pub fn run(
                 viewed_sync: ViewedSync::start(),
                 palette: None,
                 sending: None,
+                upgrade: crate::upgrade::check_in_background(),
             };
             session.narrate(&mut app, None);
             event_loop(&mut terminal, app, session)
@@ -144,6 +145,8 @@ struct Session {
     /// What Rex's palette is asking for.
     palette: Option<(Asked, palette::Asking)>,
     /// What is on its way to GitHub.
+    /// The look for a newer corex, until it answers.
+    upgrade: Option<Receiver<String>>,
     /// What is on its way to GitHub, with the drafts as they went.
     sending: Option<(app::Send, Vec<Draft>, Receiver<Sent>)>,
 }
@@ -437,7 +440,20 @@ fn event_loop(terminal: &mut DefaultTerminal, mut app: App, mut session: Session
         if startable {
             continue;
         }
+        if let Some(upgrade) = &session.upgrade {
+            match upgrade.try_recv() {
+                // Drawn at once, since nothing else may wake the loop before a key.
+                Ok(notice) => {
+                    app.upgrade = Some(notice);
+                    session.upgrade = None;
+                    continue;
+                }
+                Err(mpsc::TryRecvError::Disconnected) => session.upgrade = None,
+                Err(mpsc::TryRecvError::Empty) => {}
+            }
+        }
         let waiting = session.generation.is_some()
+            || session.upgrade.is_some()
             || session.asking.is_some()
             || session.palette.is_some()
             || session.sending.is_some()

@@ -20,7 +20,13 @@ Or with the install script, which puts corex in `~/.local/bin`:
 curl -fsSL https://raw.githubusercontent.com/jong-kyung/corex/main/install.sh | sh
 ```
 
-The script checks the download against its checksum. `COREX_INSTALL_DIR` sets another directory, and `COREX_VERSION` installs another release, such as `COREX_VERSION=0.1.0`. Run the script again to update corex.
+The script checks the download against its checksum. `COREX_INSTALL_DIR` sets another directory, and `COREX_VERSION` installs another release, such as `COREX_VERSION=0.1.0`.
+
+### Upgrading
+
+`corex upgrade` replaces corex with its latest release, after checking the download against its checksum. `corex upgrade 0.1.0` installs that release instead, and `corex upgrade --check` only says whether a newer one is out. A corex that Homebrew installed upgrades with `brew upgrade jong-kyung/tap/corex`, which `corex upgrade` points to.
+
+Once a day, corex also looks for a newer release while you review, and the bottom line says when one is out. Set `COREX_NO_UPDATE_CHECK=1` to turn that off.
 
 Then run `corex install` to open corex from Rex, as [Opening corex in Rex](#opening-corex-in-rex) describes.
 
@@ -186,7 +192,7 @@ A key is a character or a key name such as `enter`, `tab`, `down`, `pagedown`, o
 
 corex keeps these files:
 
-- Walkthroughs in `$XDG_CACHE_HOME/corex/walkthroughs`, or `~/.cache/corex/walkthroughs`
+- Walkthroughs in `$XDG_CACHE_HOME/corex/walkthroughs`, or `~/.cache/corex/walkthroughs`, and the last look for a release in `upgrade.json` beside them
 - Viewed marks in `$XDG_STATE_HOME/corex/viewed.json`, or `~/.local/state/corex/viewed.json`
 - Pull request drafts in `$XDG_STATE_HOME/corex/drafts.json`, or `~/.local/state/corex/drafts.json`
 

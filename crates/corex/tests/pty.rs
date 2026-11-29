@@ -1,6 +1,7 @@
 //! End-to-end tests that run the corex binary in a pseudo-terminal and read its screen
 //! through a terminal emulator.
 
+mod http;
 #[path = "../../corex-core/tests/support/mod.rs"]
 mod support;
 
@@ -49,6 +50,20 @@ impl Session {
         state_home: &TempDir,
         env: &[(&str, &str)],
     ) -> Self {
+        let program = std::path::Path::new(env!("CARGO_BIN_EXE_corex"));
+        Self::start_program(program, repo, args, config, state_home, env)
+    }
+
+    /// Starts `program` rather than this build of corex, such as a copy that isn't a
+    /// build.
+    fn start_program(
+        program: &std::path::Path,
+        repo: &Repo,
+        args: &[&str],
+        config: Option<&str>,
+        state_home: &TempDir,
+        env: &[(&str, &str)],
+    ) -> Self {
         let config_home = TempDir::new().unwrap();
         // A test that stands in for Claude Code has it write, unless it picks an agent.
         let claude = env.iter().any(|(name, _)| *name == "COREX_CLAUDE_PATH");
@@ -71,7 +86,7 @@ impl Session {
             pixel_height: 0,
         };
         let pair = native_pty_system().openpty(size).unwrap();
-        let mut command = CommandBuilder::new(env!("CARGO_BIN_EXE_corex"));
+        let mut command = CommandBuilder::new(program);
         command.args(args);
         command.cwd(repo.path());
         command.env("TERM", "xterm-256color");
@@ -87,7 +102,18 @@ impl Session {
         for (name, value) in env {
             command.env(name, value);
         }
-        let child = pair.slave.spawn_command(command).unwrap();
+        // On Linux a copy just written can't run while another test's fork still holds it
+        // open for writing, so it is tried again for a moment.
+        let mut tries = 0;
+        let child = loop {
+            match pair.slave.spawn_command(command.clone()) {
+                Err(error) if tries < 100 && format!("{error:#}").contains("Text file busy") => {
+                    tries += 1;
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                spawned => break spawned.unwrap(),
+            }
+        };
         drop(pair.slave);
 
         let screen = Arc::new(Mutex::new(vt100::Parser::new(
@@ -1307,4 +1333,58 @@ fn implode_goes_ahead_only_on_boom() {
     session.wait_for_output("corex is gone.");
     assert!(session.wait_exit().success());
     assert!(!state_home.path().join("corex").exists());
+}
+
+#[test]
+fn the_review_says_once_a_day_when_a_newer_corex_is_out() {
+    let repo = review();
+    let server = http::Server::start();
+    http::serve_release(&server, "9.9.9", true, None);
+    // A copy, since a build doesn't look.
+    let dir = TempDir::new().unwrap();
+    let corex = dir.path().join("corex");
+    std::fs::copy(env!("CARGO_BIN_EXE_corex"), &corex).unwrap();
+    let cache = TempDir::new().unwrap();
+    let releases = format!("{}/releases", server.url);
+    let env = [
+        ("COREX_RELEASES_URL", releases.as_str()),
+        ("XDG_CACHE_HOME", cache.path().to_str().unwrap()),
+    ];
+    let looked = || {
+        let asked = server.asked.lock().unwrap();
+        asked
+            .iter()
+            .filter(|path| *path == "/releases/latest")
+            .count()
+    };
+    for _ in 0..2 {
+        let state_home = TempDir::new().unwrap();
+        let mut session = Session::start_program(&corex, &repo, &[], None, &state_home, &env);
+        session.wait_for("corex 9.9.9 is out: corex upgrade");
+        session.send(b"q");
+        assert!(session.wait_exit().success());
+    }
+    assert_eq!(looked(), 1, "the second review uses the first one's look");
+}
+
+#[test]
+fn the_review_of_a_commit_shows_a_newer_corex_without_a_key() {
+    let repo = review();
+    let server = http::Server::start();
+    http::serve_release(&server, "9.9.9", true, None);
+    let dir = TempDir::new().unwrap();
+    let corex = dir.path().join("corex");
+    std::fs::copy(env!("CARGO_BIN_EXE_corex"), &corex).unwrap();
+    let cache = TempDir::new().unwrap();
+    let releases = format!("{}/releases", server.url);
+    let env = [
+        ("COREX_RELEASES_URL", releases.as_str()),
+        ("XDG_CACHE_HOME", cache.path().to_str().unwrap()),
+    ];
+    // A commit has no watcher to keep the review drawing.
+    let state_home = TempDir::new().unwrap();
+    let mut session = Session::start_program(&corex, &repo, &["HEAD"], None, &state_home, &env);
+    session.wait_for("corex 9.9.9 is out: corex upgrade");
+    session.send(b"q");
+    assert!(session.wait_exit().success());
 }
