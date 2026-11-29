@@ -63,6 +63,16 @@ pub struct Drafts {
     pub drafts: Vec<Draft>,
     /// Why the drafts couldn't be read or saved, the last time it failed.
     pub problem: Option<String>,
+    /// Changes not saved yet, which go with the next save that works.
+    pending: Vec<DraftChange>,
+}
+
+/// A change to a pull request's drafts, made to the drafts as the file has them.
+#[derive(Clone)]
+enum DraftChange {
+    /// A draft added or edited.
+    Put(Draft),
+    Remove(u64),
 }
 
 impl Drafts {
@@ -73,6 +83,7 @@ impl Drafts {
             url: String::new(),
             drafts: Vec::new(),
             problem: None,
+            pending: Vec::new(),
         }
     }
 
@@ -90,6 +101,7 @@ impl Drafts {
             url: url.to_owned(),
             drafts,
             problem,
+            pending: Vec::new(),
         }
     }
 
@@ -107,17 +119,25 @@ impl Drafts {
         self.drafts.iter().find(|draft| draft.id == id)
     }
 
-    /// Adds `draft` with an id that no draft of the pull request has, in this corex or
-    /// in the file another corex may have added to.
+    /// Adds `draft`. A draft saved to the file takes a random id, so no other corex's
+    /// draft has it, even when its saving waits for a later save.
     pub fn add(&mut self, mut draft: Draft) {
-        let mine = self.drafts.iter().map(|draft| draft.id).max().unwrap_or(0);
-        draft.id = mine + 1;
-        self.change(|saved| {
-            let theirs = saved.iter().map(|draft| draft.id).max().unwrap_or(0);
-            draft.id = mine.max(theirs) + 1;
-            saved.push(draft.clone());
-        });
-        self.drafts.push(draft);
+        draft.id = match self.store {
+            Some(_) => self.unused_id(),
+            None => self.drafts.iter().map(|draft| draft.id).max().unwrap_or(0) + 1,
+        };
+        self.drafts.push(draft.clone());
+        self.change(DraftChange::Put(draft));
+    }
+
+    fn unused_id(&self) -> u64 {
+        use std::hash::{BuildHasher, RandomState};
+        loop {
+            let id = RandomState::new().hash_one(self.drafts.len());
+            if id != 0 && self.get(id).is_none() {
+                return id;
+            }
+        }
     }
 
     pub fn edit(&mut self, id: u64, body: String) {
@@ -126,33 +146,45 @@ impl Drafts {
         };
         draft.body = body;
         let draft = draft.clone();
-        self.change(
-            |saved| match saved.iter_mut().find(|saved| saved.id == id) {
-                Some(saved) => *saved = draft,
-                None => saved.push(draft),
-            },
-        );
+        self.change(DraftChange::Put(draft));
     }
 
     pub fn remove(&mut self, id: u64) {
         self.drafts.retain(|draft| draft.id != id);
-        self.change(|saved| saved.retain(|draft| draft.id != id));
+        self.change(DraftChange::Remove(id));
     }
 
-    /// Applies `change` to the pull request's drafts as the file has them now, so the
-    /// drafts another corex saved for it stay. Drafts that can't be saved stay on
-    /// screen until corex quits.
-    fn change(&mut self, change: impl FnOnce(&mut Vec<Draft>)) {
+    /// Saves `change`, with any that failed before, to the pull request's drafts as the
+    /// file has them now, so the drafts another corex saved for it stay. Changes that
+    /// can't be saved stay on screen and wait for the next save.
+    fn change(&mut self, change: DraftChange) {
         let Some(path) = &self.store else { return };
-        let url = &self.url;
+        self.pending.push(change);
+        let (url, pending) = (&self.url, &self.pending);
         let saved = store::update(path, |all: &mut AllDrafts| {
             let drafts = all.entry(url.clone()).or_default();
-            change(drafts);
+            for change in pending {
+                match change {
+                    DraftChange::Put(draft) => {
+                        match drafts.iter_mut().find(|saved| saved.id == draft.id) {
+                            Some(saved) => *saved = draft.clone(),
+                            None => drafts.push(draft.clone()),
+                        }
+                    }
+                    DraftChange::Remove(id) => drafts.retain(|saved| saved.id != *id),
+                }
+            }
             if drafts.is_empty() {
                 all.remove(url);
             }
         });
-        self.problem = saved.err();
+        match saved {
+            Ok(()) => {
+                self.pending.clear();
+                self.problem = None;
+            }
+            Err(problem) => self.problem = Some(problem),
+        }
     }
 }
 
@@ -496,16 +528,16 @@ mod tests {
         });
         Drafts::load(Some(store.clone()), "https://github.com/o/r/pull/2").add(draft);
         let mut again = Drafts::load(Some(store.clone()), "https://github.com/o/r/pull/1");
-        assert_eq!(
-            again
-                .drafts
-                .iter()
-                .map(|draft| draft.id)
-                .collect::<Vec<_>>(),
-            [1, 2]
-        );
-        again.edit(2, "Changed".into());
-        again.remove(1);
+        let bodies: Vec<&str> = again
+            .drafts
+            .iter()
+            .map(|draft| draft.body.as_str())
+            .collect();
+        assert_eq!(bodies, ["Why?", "And this?"]);
+        let (first, second) = (again.drafts[0].id, again.drafts[1].id);
+        assert_ne!(first, second);
+        again.edit(second, "Changed".into());
+        again.remove(first);
         let last = Drafts::load(Some(store), "https://github.com/o/r/pull/1");
         assert_eq!(last.drafts.len(), 1);
         assert_eq!(last.drafts[0].body, "Changed");
@@ -535,20 +567,20 @@ mod tests {
         one.add(bare("One"));
         two.add(bare("Two"));
         let saved = |store: &PathBuf| {
-            let mut drafts: Vec<(u64, String)> = Drafts::load(Some(store.clone()), url)
+            let mut drafts: Vec<String> = Drafts::load(Some(store.clone()), url)
                 .drafts
                 .into_iter()
-                .map(|draft| (draft.id, draft.body))
+                .map(|draft| draft.body)
                 .collect();
             drafts.sort();
             drafts
         };
-        assert_eq!(saved(&store), [(1, "One".into()), (2, "Two".into())]);
-        assert_eq!(two.drafts[0].id, 2, "the second takes the next id");
+        assert_eq!(saved(&store), ["One", "Two"]);
+        assert_ne!(one.drafts[0].id, two.drafts[0].id);
 
-        one.edit(1, "One, edited".into());
-        two.remove(2);
-        assert_eq!(saved(&store), [(1, "One, edited".into())]);
+        one.edit(one.drafts[0].id, "One, edited".into());
+        two.remove(two.drafts[0].id);
+        assert_eq!(saved(&store), ["One, edited"]);
     }
 
     #[test]
@@ -568,5 +600,36 @@ mod tests {
                 .contains("leaves the file alone")
         );
         assert_eq!(std::fs::read_to_string(&store).unwrap(), "{ not json");
+    }
+
+    /// Runs `during` while `directory` can't be written to, as when a disk is full.
+    fn read_only(directory: &Path, during: impl FnOnce()) {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(directory, std::fs::Permissions::from_mode(0o500)).unwrap();
+        during();
+        std::fs::set_permissions(directory, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+
+    #[test]
+    fn changes_that_failed_to_save_go_with_the_next_save() {
+        let directory = tempfile::TempDir::new().unwrap();
+        let store = directory.path().join("drafts.json");
+        let url = "https://github.com/o/r/pull/1";
+        let mut drafts = Drafts::load(Some(store.clone()), url);
+        drafts.add(bare("Gone"));
+        let gone = drafts.drafts[0].id;
+        read_only(directory.path(), || {
+            drafts.add(bare("Kept"));
+            drafts.remove(gone);
+            assert!(drafts.problem.is_some());
+        });
+        drafts.add(bare("Later"));
+        assert!(drafts.problem.is_none());
+        let bodies: Vec<String> = Drafts::load(Some(store), url)
+            .drafts
+            .into_iter()
+            .map(|draft| draft.body)
+            .collect();
+        assert_eq!(bodies, ["Kept", "Later"]);
     }
 }
