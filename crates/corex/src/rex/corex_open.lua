@@ -33,6 +33,8 @@ local function words(text)
   local out, word, started, quote, escaped = {}, {}, false, nil, false
   for c in text:gmatch(".") do
     if escaped then
+      -- Within double quotes, a backslash escapes only what it does in a shell.
+      if quote == '"' and not c:match('[$`"\\\n]') then table.insert(word, "\\") end
       table.insert(word, c)
       escaped = false
     elseif c == "\\" and quote ~= "'" then
