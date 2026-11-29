@@ -46,9 +46,12 @@ fn read(path: &Path) -> Result<String> {
 }
 
 /// Writes `text` to `path` through a temporary file beside it, so a failure can't leave
-/// Rex's configuration half written.
+/// Rex's configuration half written. A link, such as one into a dotfiles repository,
+/// stays a link, and the file it leads to is the one written.
 fn write(path: &Path, text: &str) -> Result<()> {
     let failed = || format!("Could not write {}", path.display());
+    let linked = std::fs::canonicalize(path).ok();
+    let path = linked.as_deref().unwrap_or(path);
     let directory = path.parent().unwrap_or(Path::new("."));
     let mut staged = tempfile::NamedTempFile::new_in(directory).with_context(failed)?;
     staged.write_all(text.as_bytes()).with_context(failed)?;

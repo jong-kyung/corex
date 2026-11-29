@@ -398,3 +398,25 @@ fn install_keeps_the_permissions_of_rexs_configuration() {
         "a new file gets the usual ones"
     );
 }
+
+#[test]
+fn install_and_uninstall_write_through_a_linked_configuration() {
+    let config = TempDir::new().unwrap();
+    let dotfiles = TempDir::new().unwrap();
+    let bin = TempDir::new().unwrap();
+    let rex = fake_rex(bin.path());
+    let source = dotfiles.path().join("init.lua");
+    std::fs::write(&source, "keep()\n").unwrap();
+    let init = config.path().join("init.lua");
+    std::os::unix::fs::symlink(&source, &init).unwrap();
+
+    let output = corex(config.path(), &rex, &["install"]);
+    assert!(output.status.success(), "{output:?}");
+    assert!(init.is_symlink(), "the link stays");
+    assert_eq!(read(&source), "keep()\nrequire(\"corex\")\n");
+
+    let output = corex(config.path(), &rex, &["uninstall"]);
+    assert!(output.status.success(), "{output:?}");
+    assert!(init.is_symlink(), "the link stays");
+    assert_eq!(read(&source), "keep()\n");
+}
