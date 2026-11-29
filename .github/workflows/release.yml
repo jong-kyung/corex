@@ -1,7 +1,7 @@
 # Stage two: a version change landing on main releases that version. Start a release
 # with Prepare Release rather than by editing Cargo.toml by hand. Running this
 # workflow by hand releases the version on main when it has no tag yet, such as the
-# first release or one whose publishing failed.
+# first release or one whose publishing failed, and refuses any other branch.
 name: Release
 
 on:
@@ -30,6 +30,7 @@ jobs:
       contents: read
     outputs:
       version: ${{ steps.version.outputs.version }}
+      prerelease: ${{ steps.version.outputs.prerelease }}
       release: ${{ steps.version.outputs.release }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -43,10 +44,21 @@ jobs:
           EVENT: ${{ github.event_name }}
         run: |
           set -euo pipefail
+          # Every job builds and publishes the commit this run is for, so it must be
+          # main's, also when the run is started by hand from another branch.
+          if [ "$GITHUB_REF" != refs/heads/main ]; then
+            echo "::error::Release releases main, not $GITHUB_REF"
+            exit 1
+          fi
           read_version() { sed -n '/^\[workspace\.package\]/,/^\[/s/^version = "\(.*\)"/\1/p'; }
           version="$(read_version < Cargo.toml)"
           [ -n "$version" ] || { echo "::error::Cargo.toml has no workspace version"; exit 1; }
           echo "version=$version" >> "$GITHUB_OUTPUT"
+          # A prerelease has a hyphen before any build metadata, which may hold hyphens too.
+          case "${version%%+*}" in
+            *-*) echo 'prerelease=true' >> "$GITHUB_OUTPUT" ;;
+            *) echo 'prerelease=false' >> "$GITHUB_OUTPUT" ;;
+          esac
 
           # A push releases a version change, not any edit of Cargo.toml. It compares
           # with what main held before the push rather than HEAD^, since one push can
@@ -134,14 +146,17 @@ jobs:
     if: needs.check.outputs.release == 'true'
     runs-on: ubuntu-latest
     environment: release
-    # One release publishes at a time, so two can't race to the tag or the formula.
+    # One release publishes at a time, so two can't race to the tag or the formula, and
+    # the others wait in line rather than replace one another.
     concurrency:
       group: publish-corex
       cancel-in-progress: false
+      queue: max
     permissions:
       contents: write # the tag and the GitHub release
     env:
       VERSION: ${{ needs.check.outputs.version }}
+      PRERELEASE: ${{ needs.check.outputs.prerelease }}
       GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -157,7 +172,7 @@ jobs:
         run: |
           set -euo pipefail
           prerelease=()
-          case "$VERSION" in *-*) prerelease=(--prerelease) ;; esac
+          if [ "$PRERELEASE" = true ]; then prerelease=(--prerelease); fi
           gh release create "v$VERSION" dist/* \
             --repo "$GITHUB_REPOSITORY" \
             --target "$GITHUB_SHA" \
@@ -167,7 +182,7 @@ jobs:
 
       # Homebrew gets releases only, not prereleases.
       - name: Update the Homebrew formula
-        if: ${{ !contains(needs.check.outputs.version, '-') }}
+        if: needs.check.outputs.prerelease == 'false'
         env:
           TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
         run: |
