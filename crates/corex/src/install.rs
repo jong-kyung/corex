@@ -8,13 +8,16 @@ use std::io::{ErrorKind, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 
 const REQUIRE: &str = r#"require("corex")"#;
 const SETTINGS: &str = "corex.lua";
 const ACTION: &str = "corex_open.lua";
 const SETTINGS_LUA: &str = include_str!("rex/corex.lua");
 const ACTION_LUA: &str = include_str!("rex/corex_open.lua");
+/// How the files corex writes start, which tells them from files someone else wrote.
+const SETTINGS_MARK: &str = "-- \"corex install\" wrote this file.";
+const ACTION_MARK: &str = "-- corex writes this file.";
 
 /// Rex's configuration file: `REX_CONFIG`, or `rex/init.lua` in the configuration
 /// directory, as the Rex server reads it.
@@ -42,8 +45,32 @@ fn read(path: &Path) -> Result<String> {
     }
 }
 
+/// Writes `text` to `path` through a temporary file beside it, so a failure can't leave
+/// Rex's configuration half written. A link, such as one into a dotfiles repository,
+/// stays a link, and the file it leads to is the one written.
 fn write(path: &Path, text: &str) -> Result<()> {
-    std::fs::write(path, text).with_context(|| format!("Could not write {}", path.display()))
+    let failed = || format!("Could not write {}", path.display());
+    let linked = std::fs::canonicalize(path).ok();
+    let path = linked.as_deref().unwrap_or(path);
+    let directory = path.parent().unwrap_or(Path::new("."));
+    let mut staged = tempfile::NamedTempFile::new_in(directory).with_context(failed)?;
+    staged.write_all(text.as_bytes()).with_context(failed)?;
+    // The file keeps its permissions, and a new one gets the usual ones rather than
+    // the temporary file's private ones.
+    let permissions = std::fs::metadata(path)
+        .map(|metadata| metadata.permissions())
+        .unwrap_or_else(|_| std::os::unix::fs::PermissionsExt::from_mode(0o644));
+    staged
+        .as_file()
+        .set_permissions(permissions)
+        .with_context(failed)?;
+    staged.persist(path).with_context(failed)?;
+    Ok(())
+}
+
+/// Whether the file at `path`, which has `text`, is missing or corex's, by `mark`.
+fn ours(text: &str, mark: &str) -> bool {
+    text.is_empty() || text.starts_with(mark)
 }
 
 /// Lua's quoting by hand, since Lua 5.1 has no escapes such as `\u{200b}`.
@@ -95,12 +122,28 @@ fn invoked_path() -> Result<PathBuf> {
 pub fn install() -> Result<()> {
     let bin = invoked_path()?;
     let init = init_path()?;
+    // Everything is checked before anything is written.
+    if init
+        .file_name()
+        .is_some_and(|name| name == SETTINGS || name == ACTION)
+    {
+        bail!(
+            "REX_CONFIG names {}, which corex install writes itself. Point REX_CONFIG at Rex's own configuration file.",
+            init.display()
+        );
+    }
+    let action = beside(&init, ACTION);
+    if !ours(&read(&action)?, ACTION_MARK) {
+        bail!(
+            "{} isn't corex's, so corex install leaves it and stops. Move it, then run corex install again.",
+            action.display()
+        );
+    }
     let directory = init.parent().unwrap_or(Path::new("."));
     std::fs::create_dir_all(directory)
         .with_context(|| format!("Could not create {}", directory.display()))?;
 
-    let action = beside(&init, ACTION);
-    let header = "-- corex writes this file. Do not edit it. Your settings are in corex.lua.\n";
+    let header = format!("{ACTION_MARK} Do not edit it. Your settings are in corex.lua.\n");
     let code = format!(
         "{header}local BIN = {}\n{ACTION_LUA}",
         quote(&bin.to_string_lossy())
@@ -132,22 +175,30 @@ pub fn install() -> Result<()> {
 }
 
 pub fn uninstall() -> Result<()> {
-    remove_from_rex(&init_path()?)?;
+    for left in remove_from_rex(&init_path()?)? {
+        println!("left {}, which isn't corex's", left.display());
+    }
     println!("removed the corex action, its key, and its settings from Rex");
     reload();
     Ok(())
 }
 
 /// Removes the line that requires corex first, so a failure never leaves Rex
-/// requiring a file that is gone.
-fn remove_from_rex(init: &Path) -> Result<()> {
+/// requiring a file that is gone, and then corex's files. A file of the same name that
+/// isn't corex's stays, and comes back in the list.
+fn remove_from_rex(init: &Path) -> Result<Vec<PathBuf>> {
     let text = read(init)?;
     if text.lines().any(is_require) {
         let kept: Vec<&str> = text.split('\n').filter(|line| !is_require(line)).collect();
         write(init, &kept.join("\n"))?;
     }
-    for name in [SETTINGS, ACTION] {
+    let mut left = Vec::new();
+    for (name, mark) in [(SETTINGS, SETTINGS_MARK), (ACTION, ACTION_MARK)] {
         let path = beside(init, name);
+        if !ours(&read(&path)?, mark) {
+            left.push(path);
+            continue;
+        }
         match std::fs::remove_file(&path) {
             Err(error) if error.kind() != ErrorKind::NotFound => {
                 return Err(error).with_context(|| format!("Could not remove {}", path.display()));
@@ -155,7 +206,7 @@ fn remove_from_rex(init: &Path) -> Result<()> {
             _ => {}
         }
     }
-    Ok(())
+    Ok(left)
 }
 
 /// Whether `path` is a build of corex, in a profile directory of Cargo's, such as
@@ -285,7 +336,9 @@ pub fn implode(yes: bool) -> Result<()> {
     }
 
     if in_rex {
-        remove_from_rex(&init)?;
+        for left in remove_from_rex(&init)? {
+            println!("left {}, which isn't corex's", left.display());
+        }
         reload();
     }
     for (_, directory) in &directories {
