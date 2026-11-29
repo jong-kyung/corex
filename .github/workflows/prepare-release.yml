@@ -1,0 +1,93 @@
+# Stage one: turn a version into a pull request that bumps it. Merging that pull
+# request is what starts a release, through release.yml, which runs when a version
+# change lands on main.
+name: Prepare Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version to release, without a leading v, such as 0.2.0 or 0.2.0-beta.1
+        required: true
+        type: string
+
+permissions: {}
+
+# Keyed on the version, since GitHub keeps one pending run per group, and a constant
+# group would let a third dispatch drop a second one still queued.
+concurrency:
+  group: ${{ github.workflow }}-${{ inputs.version }}
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    name: Open release pull request
+    if: github.repository == 'jong-kyung/corex'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    env:
+      VERSION: ${{ inputs.version }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      # From main whatever ref the dispatch came from, since this pull request runs no
+      # CI and a feature branch would carry unchecked commits into the release.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+
+      # Semantic versioning's own pattern, which also refuses a leading v that would
+      # make a vv tag.
+      - name: Check the version
+        run: |
+          set -euo pipefail
+          pattern='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-((0|[1-9][0-9]*|[0-9]*[a-zA-Z-][0-9a-zA-Z-]*)(\.(0|[1-9][0-9]*|[0-9]*[a-zA-Z-][0-9a-zA-Z-]*))*))?(\+[0-9a-zA-Z-]+(\.[0-9a-zA-Z-]+)*)?$'
+          if ! printf '%s' "$VERSION" | grep -Eq "$pattern"; then
+            echo "::error::The version must be semantic, with no leading v, not '$VERSION'"
+            exit 1
+          fi
+
+      # The workspace's version, which both crates take, and their entries in the lock
+      # file. perl fails the run when a pattern matches nothing, rather than opening a
+      # pull request with a stale version.
+      - name: Bump the version
+        run: |
+          set -euo pipefail
+          perl -0pi -e 's/(\[workspace\.package\]\nversion = ")[^"]*/$1$ENV{VERSION}/ or die "no workspace version"' Cargo.toml
+          for crate in corex corex-core; do
+            CRATE="$crate" perl -0pi -e 's/(\[\[package\]\]\nname = "\Q$ENV{CRATE}\E"\nversion = ")[^"]*/$1$ENV{VERSION}/ or die "no $ENV{CRATE} in Cargo.lock"' Cargo.lock
+          done
+          git diff --stat
+
+      # GITHUB_TOKEN opens it, so it runs no CI. The diff is version strings only, and
+      # the release runs CI on the merge commit before anything is published.
+      - name: Open the pull request
+        run: |
+          set -euo pipefail
+          branch="release/v$VERSION"
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git switch -c "$branch"
+          git add Cargo.toml Cargo.lock
+          git commit -m "release: v$VERSION"
+          # With a lease, so a rerun after a failed pull request replaces the branch it
+          # pushed. Fetching first gives the lease something to compare with.
+          git fetch origin "$branch:refs/remotes/origin/$branch" 2>/dev/null || true
+          git push --force-with-lease origin "$branch"
+
+          body="$(mktemp)"
+          cat > "$body" <<EOF
+          This bumps corex to $VERSION.
+
+          Merging it starts the release workflow, which runs CI and builds corex for macOS and Linux on this commit, and then waits for approval in the release environment before it tags the release, publishes it on GitHub, and updates the Homebrew formula.
+
+          GITHUB_TOKEN opened this pull request, so CI doesn't run on it. The release runs CI before anything is published.
+          EOF
+
+          existing="$(gh pr list --head "$branch" --base main --state open --json number --jq '.[0].number' || true)"
+          if [ -n "$existing" ]; then
+            gh pr edit "$existing" --title "release: v$VERSION" --body-file "$body"
+          else
+            gh pr create --base main --head "$branch" --title "release: v$VERSION" --body-file "$body"
+          fi
