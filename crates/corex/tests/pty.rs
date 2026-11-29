@@ -1282,3 +1282,26 @@ printf '%s' '{answer}' > "$out""#
     session.send(b"q");
     assert!(session.wait_exit().success());
 }
+
+#[test]
+fn implode_goes_ahead_only_on_boom() {
+    let repo = review();
+    let state_home = TempDir::new().unwrap();
+    let drafts = state_home.path().join("corex/drafts.json");
+    std::fs::create_dir_all(drafts.parent().unwrap()).unwrap();
+    std::fs::write(&drafts, "{}").unwrap();
+
+    let mut session = Session::start_with(&repo, &["implode"], Some(""), &state_home, &[]);
+    session.wait_for_output("Type boom to remove them");
+    session.send(b"yes\r");
+    session.wait_for_output("Cancelled. Nothing was removed.");
+    assert!(session.wait_exit().success());
+    assert!(drafts.exists());
+
+    let mut session = Session::start_with(&repo, &["implode"], Some(""), &state_home, &[]);
+    session.wait_for_output("pull request drafts not yet sent");
+    session.send(b"boom\r");
+    session.wait_for_output("corex is gone.");
+    assert!(session.wait_exit().success());
+    assert!(!state_home.path().join("corex").exists());
+}

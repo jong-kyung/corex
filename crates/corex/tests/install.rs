@@ -130,3 +130,112 @@ fn arguments_needn_t_be_utf8() {
     // corex fails on the missing file or repository, but doesn't panic.
     assert_eq!(output.status.code(), Some(1), "{output:?}");
 }
+
+/// A home for `corex implode` with corex's settings, state, and cache, an install in
+/// Rex, and every variable that names them pointing inside it.
+struct Home {
+    dir: TempDir,
+}
+
+impl Home {
+    fn new() -> Self {
+        let dir = TempDir::new().unwrap();
+        for file in [
+            "config/corex/config.toml",
+            "state/corex/drafts.json",
+            "cache/corex/walkthroughs/w.json",
+            "rex/corex.lua",
+            "rex/corex_open.lua",
+        ] {
+            let path = dir.path().join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, "").unwrap();
+        }
+        std::fs::write(
+            dir.path().join("rex/init.lua"),
+            "keep()\nrequire(\"corex\")\n",
+        )
+        .unwrap();
+        std::fs::create_dir(dir.path().join("bin")).unwrap();
+        Self { dir }
+    }
+
+    fn path(&self, path: &str) -> std::path::PathBuf {
+        self.dir.path().join(path)
+    }
+
+    /// Runs `program` with `args`, and nothing on stdin.
+    fn run(&self, program: &Path, args: &[&str]) -> Output {
+        Command::new(program)
+            .args(args)
+            .env("HOME", self.path("home"))
+            .env("XDG_CONFIG_HOME", self.path("config"))
+            .env("XDG_STATE_HOME", self.path("state"))
+            .env("XDG_CACHE_HOME", self.path("cache"))
+            .env("REX_CONFIG", self.path("rex/init.lua"))
+            .env("COREX_REX_PATH", fake_rex(&self.path("bin")))
+            .env("CARGO_HOME", self.path("cargo"))
+            .stdin(std::process::Stdio::null())
+            .output()
+            .unwrap()
+    }
+
+    /// A copy of corex at `path`, as an install that no package manager made.
+    fn copy_corex(&self, path: &str) -> std::path::PathBuf {
+        let copy = self.path(path);
+        std::fs::create_dir_all(copy.parent().unwrap()).unwrap();
+        std::fs::copy(env!("CARGO_BIN_EXE_corex"), &copy).unwrap();
+        copy
+    }
+}
+
+#[test]
+fn implode_removes_corex_and_everything_it_keeps() {
+    let home = Home::new();
+    let corex = home.copy_corex("local/corex");
+    let link = home.path("bin/corex");
+    std::os::unix::fs::symlink(&corex, &link).unwrap();
+
+    let output = home.run(&link, &["implode", "--yes"]);
+    assert!(output.status.success(), "{output:?}");
+    for gone in [
+        "config/corex",
+        "state/corex",
+        "cache/corex",
+        "rex/corex.lua",
+        "rex/corex_open.lua",
+    ] {
+        assert!(!home.path(gone).exists(), "{gone} is gone");
+    }
+    assert_eq!(read(&home.path("rex/init.lua")), "keep()\n");
+    assert!(
+        !corex.exists() && !link.is_symlink(),
+        "corex and its link are gone"
+    );
+    assert!(read(&home.path("bin/calls")).contains("config reload"));
+}
+
+#[test]
+fn implode_asks_first_and_leaves_what_a_package_manager_installed() {
+    let home = Home::new();
+    // Without a terminal to ask on, nothing goes.
+    let output = home.run(Path::new(env!("CARGO_BIN_EXE_corex")), &["implode"]);
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("corex implode --yes"));
+    assert!(home.path("state/corex/drafts.json").exists());
+
+    let corex = home.copy_corex("cargo/bin/corex");
+    let output = home.run(&corex, &["implode", "-y"]);
+    assert!(output.status.success(), "{output:?}");
+    assert!(corex.exists(), "cargo keeps its corex");
+    assert!(String::from_utf8_lossy(&output.stdout).contains("cargo uninstall corex"));
+    assert!(!home.path("state/corex").exists());
+
+    // A build stays too.
+    let output = home.run(
+        Path::new(env!("CARGO_BIN_EXE_corex")),
+        &["implode", "--yes"],
+    );
+    assert!(output.status.success(), "{output:?}");
+    assert!(Path::new(env!("CARGO_BIN_EXE_corex")).exists());
+}

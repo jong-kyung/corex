@@ -25,6 +25,8 @@ fn main() -> ExitCode {
     let ran = match args.iter().map(|arg| arg.to_str()).collect::<Vec<_>>()[..] {
         [Some("install")] => install::install(),
         [Some("uninstall")] => install::uninstall(),
+        [Some("implode")] => install::implode(false),
+        [Some("implode"), Some("--yes" | "-y")] => install::implode(true),
         _ => run(Cli::parse()),
     };
     match ran {

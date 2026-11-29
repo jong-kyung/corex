@@ -4,7 +4,7 @@
 //! written once, and which requires `corex_open.lua`, the action, written anew each
 //! time with the path of this corex.
 
-use std::io::ErrorKind;
+use std::io::{ErrorKind, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -131,17 +131,23 @@ pub fn install() -> Result<()> {
     Ok(())
 }
 
+pub fn uninstall() -> Result<()> {
+    remove_from_rex(&init_path()?)?;
+    println!("removed the corex action, its key, and its settings from Rex");
+    reload();
+    Ok(())
+}
+
 /// Removes the line that requires corex first, so a failure never leaves Rex
 /// requiring a file that is gone.
-pub fn uninstall() -> Result<()> {
-    let init = init_path()?;
-    let text = read(&init)?;
+fn remove_from_rex(init: &Path) -> Result<()> {
+    let text = read(init)?;
     if text.lines().any(is_require) {
         let kept: Vec<&str> = text.split('\n').filter(|line| !is_require(line)).collect();
-        write(&init, &kept.join("\n"))?;
+        write(init, &kept.join("\n"))?;
     }
     for name in [SETTINGS, ACTION] {
-        let path = beside(&init, name);
+        let path = beside(init, name);
         match std::fs::remove_file(&path) {
             Err(error) if error.kind() != ErrorKind::NotFound => {
                 return Err(error).with_context(|| format!("Could not remove {}", path.display()));
@@ -149,8 +155,125 @@ pub fn uninstall() -> Result<()> {
             _ => {}
         }
     }
-    println!("removed the corex action, its key, and its settings from Rex");
-    reload();
+    Ok(())
+}
+
+/// What installed the corex at `path`, as the command that removes it, when a package
+/// manager did. `None` for a corex put in place by hand.
+fn package_manager(path: &Path) -> Option<&'static str> {
+    let cargo_bin = std::env::var_os("CARGO_HOME")
+        .filter(|home| !home.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| std::env::home_dir().map(|home| home.join(".cargo")))
+        .map(|home| home.join("bin"));
+    if path.components().any(|part| part.as_os_str() == "Cellar") {
+        Some("brew uninstall corex")
+    } else if cargo_bin.is_some_and(|bin| path.parent() == Some(bin.as_path())) {
+        Some("cargo uninstall corex")
+    } else {
+        None
+    }
+}
+
+/// Whether `path` is a build of corex in a Cargo target directory, such as
+/// `target/debug/corex`.
+fn is_build(path: &Path) -> bool {
+    let profile = path.parent().and_then(Path::file_name);
+    matches!(profile, Some(name) if name == "debug" || name == "release")
+        && path
+            .ancestors()
+            .any(|ancestor| ancestor.file_name() == Some("target".as_ref()))
+}
+
+/// Removes corex from Rex and everything corex keeps, and corex itself when nothing
+/// else installed it, after the reviewer types `boom`, or at once with `yes`.
+pub fn implode(yes: bool) -> Result<()> {
+    let init = init_path()?;
+    let in_rex = read(&init)?.lines().any(is_require)
+        || [SETTINGS, ACTION]
+            .iter()
+            .any(|name| beside(&init, name).exists());
+    let directory = |file: Option<PathBuf>| {
+        file.and_then(|file| file.parent().map(Path::to_path_buf))
+            .filter(|directory| directory.exists())
+    };
+    let directories: Vec<(&str, PathBuf)> = [
+        ("settings", directory(crate::config::location())),
+        (
+            "viewed marks and pull request drafts not yet sent",
+            directory(crate::tui::viewed::Viewed::default_store()),
+        ),
+        (
+            "walkthroughs",
+            directory(crate::generation::default_cache()),
+        ),
+    ]
+    .into_iter()
+    .filter_map(|(what, directory)| Some((what, directory?)))
+    .collect();
+    let invoked = invoked_path()?;
+    let running = std::fs::canonicalize(&invoked).unwrap_or_else(|_| invoked.clone());
+    let manager = package_manager(&running).or_else(|| package_manager(&invoked));
+    let build = is_build(&running);
+    let remove_binary = manager.is_none() && !build;
+
+    println!("corex implode removes:");
+    if in_rex {
+        println!("  the corex action in Rex, beside {}", init.display());
+    }
+    for (what, directory) in &directories {
+        println!("  {what}: {}", directory.display());
+    }
+    if remove_binary {
+        println!("  corex: {}", running.display());
+        if invoked != running {
+            println!("  its link: {}", invoked.display());
+        }
+    }
+    if let Some(command) = manager {
+        println!("corex itself stays, since a package manager installed it: {command}");
+    } else if build {
+        println!(
+            "corex itself stays, since it is a build: {}",
+            running.display()
+        );
+    }
+    if !yes {
+        if !std::io::stdin().is_terminal() {
+            anyhow::bail!(
+                "Nothing was removed. Run `corex implode --yes` to remove it all without asking."
+            );
+        }
+        print!("Type boom to remove them, or anything else to cancel: ");
+        std::io::stdout().flush()?;
+        let mut answer = String::new();
+        std::io::stdin().read_line(&mut answer)?;
+        if answer.trim() != "boom" {
+            println!("Cancelled. Nothing was removed.");
+            return Ok(());
+        }
+    }
+
+    if in_rex {
+        remove_from_rex(&init)?;
+        reload();
+    }
+    for (_, directory) in &directories {
+        std::fs::remove_dir_all(directory)
+            .with_context(|| format!("Could not remove {}", directory.display()))?;
+    }
+    if remove_binary {
+        if invoked != running && invoked.is_symlink() {
+            std::fs::remove_file(&invoked)
+                .with_context(|| format!("Could not remove {}", invoked.display()))?;
+        }
+        std::fs::remove_file(&running)
+            .with_context(|| format!("Could not remove {}", running.display()))?;
+    }
+    println!("corex is gone.");
+    if let Some(command) = manager {
+        println!("Run `{command}` to remove corex itself.");
+    }
     Ok(())
 }
 
@@ -179,6 +302,24 @@ mod tests {
     fn quotes_for_lua() {
         assert_eq!(quote(r#"/a "b"\c"#), r#""/a \"b\"\\c""#);
         assert_eq!(quote("a\nb"), r#""a\nb""#);
+    }
+
+    #[test]
+    fn tells_what_installed_corex() {
+        use std::path::Path;
+        assert_eq!(
+            super::package_manager(Path::new("/opt/homebrew/Cellar/corex/0.1.0/bin/corex")),
+            Some("brew uninstall corex")
+        );
+        assert_eq!(
+            super::package_manager(Path::new("/usr/local/bin/corex")),
+            None
+        );
+        assert!(super::is_build(Path::new("/src/corex/target/debug/corex")));
+        assert!(super::is_build(Path::new(
+            "/src/target/aarch64-apple-darwin/release/corex"
+        )));
+        assert!(!super::is_build(Path::new("/home/me/target/bin/corex")));
     }
 
     #[test]
