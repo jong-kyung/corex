@@ -79,6 +79,9 @@ impl Session {
         command.env("XDG_STATE_HOME", state_home.path());
         // Tests run in Rex as often as not, and a test asks Rex's palette only on purpose.
         command.env_remove("REX_BLOCK");
+        // Rex's configuration is under the config home too, so no test can change the
+        // real one that REX_CONFIG names.
+        command.env_remove("REX_CONFIG");
         // Walkthroughs are cached under the config home unless a test shares a cache.
         command.env("XDG_CACHE_HOME", config_home.path().join("cache"));
         for (name, value) in env {
