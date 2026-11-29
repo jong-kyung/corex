@@ -158,14 +158,11 @@ fn remove_from_rex(init: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Whether `path` is a build of corex in a Cargo target directory, such as
-/// `target/debug/corex`.
+/// Whether `path` is a build of corex, in a profile directory of Cargo's, such as
+/// `target/debug`, which Cargo marks with a lock file whatever the directory is called.
 fn is_build(path: &Path) -> bool {
-    let profile = path.parent().and_then(Path::file_name);
-    matches!(profile, Some(name) if name == "debug" || name == "release")
-        && path
-            .ancestors()
-            .any(|ancestor| ancestor.file_name() == Some("target".as_ref()))
+    path.parent()
+        .is_some_and(|profile| profile.join(".cargo-lock").exists())
 }
 
 /// The command that removes corex when Homebrew installed it, which keeps its files in
@@ -184,7 +181,7 @@ pub fn implode(yes: bool) -> Result<()> {
         file.and_then(|file| file.parent().map(Path::to_path_buf))
             .filter(|directory| directory.exists())
     };
-    let directories: Vec<(&str, PathBuf)> = [
+    let directories: Vec<(String, PathBuf)> = [
         ("settings", directory(crate::config::location())),
         (
             "viewed marks and pull request drafts not yet sent",
@@ -197,7 +194,17 @@ pub fn implode(yes: bool) -> Result<()> {
     ]
     .into_iter()
     .filter_map(|(what, directory)| Some((what, directory?)))
-    .collect();
+    // The XDG directories may be one, which makes these one `corex` directory.
+    .fold(Vec::new(), |mut directories, (what, directory)| {
+        match directories
+            .iter_mut()
+            .find(|(_, seen): &&mut (String, PathBuf)| *seen == directory)
+        {
+            Some((whats, _)) => *whats = format!("{whats}, and {what}"),
+            None => directories.push((what.to_owned(), directory)),
+        }
+        directories
+    });
     let invoked = invoked_path()?;
     let running = std::fs::canonicalize(&invoked).unwrap_or_else(|_| invoked.clone());
     let build = is_build(&running);
@@ -293,12 +300,12 @@ mod tests {
 
     #[test]
     fn tells_a_build_of_corex() {
-        use std::path::Path;
-        assert!(super::is_build(Path::new("/src/corex/target/debug/corex")));
-        assert!(super::is_build(Path::new(
-            "/src/target/aarch64-apple-darwin/release/corex"
-        )));
-        assert!(!super::is_build(Path::new("/home/me/target/bin/corex")));
+        let out = tempfile::tempdir().unwrap();
+        let profile = out.path().join("corex-build/debug");
+        std::fs::create_dir_all(&profile).unwrap();
+        assert!(!super::is_build(&profile.join("corex")));
+        std::fs::write(profile.join(".cargo-lock"), "").unwrap();
+        assert!(super::is_build(&profile.join("corex")));
     }
 
     #[test]

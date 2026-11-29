@@ -166,6 +166,11 @@ impl Home {
 
     /// Runs `program` with `args`, and nothing on stdin.
     fn run(&self, program: &Path, args: &[&str]) -> Output {
+        self.run_with(program, args, &[])
+    }
+
+    /// Runs `program` with `args` and the variables in `env` over the home's.
+    fn run_with(&self, program: &Path, args: &[&str], env: &[(&str, &str)]) -> Output {
         let mut command = Command::new(program);
         command
             .args(args)
@@ -175,6 +180,7 @@ impl Home {
             .env("XDG_CACHE_HOME", self.path("cache"))
             .env("REX_CONFIG", self.path("rex/init.lua"))
             .env("COREX_REX_PATH", fake_rex(&self.path("bin")))
+            .envs(env.iter().map(|(name, path)| (name, self.path(path))))
             .stdin(std::process::Stdio::null());
         // On Linux a copy just written can't run while another test's fork still holds
         // it open for writing, so it is tried again for a moment.
@@ -257,4 +263,33 @@ fn implode_leaves_homebrews_corex_to_homebrew() {
         stdout.contains("brew uninstall jong-kyung/tap/corex"),
         "{stdout}"
     );
+}
+
+#[test]
+fn implode_takes_xdg_directories_that_are_one() {
+    let home = Home::new();
+    for file in ["shared/corex/config.toml", "shared/corex/drafts.json"] {
+        std::fs::create_dir_all(home.path(file).parent().unwrap()).unwrap();
+        std::fs::write(home.path(file), "").unwrap();
+    }
+    let corex = home.copy_corex("local/corex");
+    let env = [
+        ("XDG_CONFIG_HOME", "shared"),
+        ("XDG_STATE_HOME", "shared"),
+        ("XDG_CACHE_HOME", "shared"),
+    ];
+    let output = home.run_with(&corex, &["implode", "--yes"], &env);
+    assert!(output.status.success(), "{output:?}");
+    assert!(!home.path("shared/corex").exists() && !corex.exists());
+}
+
+#[test]
+fn implode_leaves_a_build_wherever_cargo_put_it() {
+    let home = Home::new();
+    let corex = home.copy_corex("corex-build/debug/corex");
+    std::fs::write(home.path("corex-build/debug/.cargo-lock"), "").unwrap();
+    let output = home.run(&corex, &["implode", "--yes"]);
+    assert!(output.status.success(), "{output:?}");
+    assert!(corex.exists(), "a build stays");
+    assert!(!home.path("state/corex").exists());
 }
