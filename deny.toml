@@ -1,0 +1,32 @@
+# cargo-deny's configuration: advisories, licenses, bans, and sources all warn but for
+# vulnerabilities and licenses outside the list.
+# https://embarkstudios.github.io/cargo-deny/
+
+[advisories]
+# Crates yanked from crates.io warn, and vulnerabilities fail.
+yanked = "warn"
+# Advisories to ignore, each with why.
+ignore = []
+
+[licenses]
+# What corex's dependencies need, which a new dependency's license joins on review.
+allow = [
+  "Apache-2.0",
+  "BSD-3-Clause",
+  "CDLA-Permissive-2.0",
+  "ISC",
+  "MIT",
+  "Unicode-3.0",
+  "Zlib",
+]
+confidence-threshold = 0.8
+
+[bans]
+multiple-versions = "warn"
+wildcards = "allow"
+highlight = "all"
+
+[sources]
+unknown-registry = "warn"
+unknown-git = "warn"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
