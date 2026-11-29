@@ -13,7 +13,7 @@ use corex_core::source::Source;
 use corex_core::walkthrough::{self, Walkthrough};
 
 use crate::agent::{self, Progress, Settings};
-use crate::tui::viewed;
+use crate::tui::{store, viewed};
 
 /// Bumped when a cached answer would no longer mean the same thing.
 const CACHE_VERSION: &str = "1";
@@ -82,7 +82,7 @@ impl Generator {
                     walkthrough::normalize_with_aliases(&input, &files, &request.aliases)?;
                 if let Some(path) = &cache {
                     // A walkthrough that can't be cached still shows.
-                    let _ = viewed::replace_file(path, &answer);
+                    let _ = store::replace_file(path, &answer);
                 }
                 Ok(walkthrough)
             });
@@ -204,7 +204,7 @@ mod tests {
         let directory = tempfile::TempDir::new().unwrap();
         let path = directory.path().join("walkthroughs/key.json");
         std::fs::create_dir_all(path.with_extension("json.tmp")).unwrap();
-        viewed::replace_file(&path, "{}").unwrap();
+        store::replace_file(&path, "{}").unwrap();
         assert_eq!(std::fs::read_to_string(path).unwrap(), "{}");
     }
 

@@ -6,6 +6,7 @@ pub mod highlight;
 pub mod keys;
 mod narrative;
 mod rows;
+pub mod store;
 mod text;
 mod tree;
 mod view;
