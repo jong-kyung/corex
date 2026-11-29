@@ -1107,16 +1107,17 @@ impl App {
                         _ => None,
                     })
                     .collect();
+                // Every card goes the way decided once, also those already that way here,
+                // since saving one card takes in what another corex saved for the others.
                 let all_viewed = cards.iter().all(|(_, _, viewed)| *viewed);
                 let before = self.viewed.clone();
-                for (file, hunks, viewed) in cards {
-                    if viewed == all_viewed {
-                        self.viewed.toggle_hunks(
-                            &self.state.files[file],
-                            &self.fingerprints[file],
-                            &hunks,
-                        );
-                    }
+                for (file, hunks, _) in cards {
+                    self.viewed.set_hunks(
+                        &self.state.files[file],
+                        &self.fingerprints[file],
+                        &hunks,
+                        !all_viewed,
+                    );
                 }
                 self.refresh_marks(&before);
             }

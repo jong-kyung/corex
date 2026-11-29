@@ -485,6 +485,10 @@ fn context_lines_keep_each_sides_syntax_colors() {
 /// Three stops in two chapters over [`review`]. The second hunk of `src/main.rs` and the
 /// binary are left out, so they land in support.
 fn walkthrough_app() -> App {
+    walkthrough_app_with(Viewed::in_memory())
+}
+
+fn walkthrough_app_with(viewed: Viewed) -> App {
     let state = review();
     let input = serde_json::json!({
         "title": "Greet and tidy",
@@ -515,7 +519,7 @@ fn walkthrough_app() -> App {
         Keymap::default(),
         Mode::Dark,
         Some(walkthrough),
-        Viewed::in_memory(),
+        viewed,
     )
 }
 
@@ -1824,4 +1828,64 @@ fn a_selection_goes_when_the_rows_are_replaced() {
     press(&mut app, KeyCode::Char('V'));
     press(&mut app, KeyCode::Char('w'));
     assert!(app.selection.is_none());
+}
+
+#[test]
+fn the_bottom_line_says_when_drafts_cant_be_saved() {
+    let directory = tempfile::TempDir::new().unwrap();
+    let store = directory.path().join("drafts.json");
+    std::fs::write(&store, "{ not json").unwrap();
+    let mut app = pull_request_app(Vec::new());
+    app.set_drafts(super::comments::Drafts::load(
+        Some(store),
+        "https://github.com/o/r/pull/7",
+    ));
+    let screen = render(&mut app, 200, 30);
+    assert!(screen.contains("corex can't read"), "{screen}");
+}
+
+#[test]
+fn marking_a_stop_marks_every_card_whatever_another_corex_marked() {
+    use super::viewed::{Viewed, fingerprint};
+    let directory = tempfile::TempDir::new().unwrap();
+    let store = directory.path().join("viewed.json");
+    let mut app = walkthrough_app();
+    app.viewed = Viewed::load(Some(store.clone()), &app.state.root);
+    render(&mut app, 110, 40);
+    // Another corex marks the stop's second card, the unstaged one of src/lib.rs.
+    let lib = app.state.files[1].clone();
+    Viewed::load(Some(store.clone()), &app.state.root).toggle_hunks(
+        &lib,
+        &fingerprint(&lib),
+        &["src/lib.rs:unstaged:h1".to_owned()],
+    );
+    press(&mut app, KeyCode::Char('n'));
+    press(&mut app, KeyCode::Char('v'));
+    assert!(app.marks.files[1], "both cards are viewed");
+    let saved = Viewed::load(Some(store), &app.state.root);
+    assert!(saved.file(&lib, &fingerprint(&lib)));
+}
+
+#[test]
+fn marking_a_stop_marks_a_card_another_corex_unmarked() {
+    use super::viewed::{Viewed, fingerprint};
+    let directory = tempfile::TempDir::new().unwrap();
+    let store = directory.path().join("viewed.json");
+    let state = review();
+    let lib = state.files[1].clone();
+    let staged = ["src/lib.rs:staged:h1".to_owned()];
+    // This corex starts with the stop's first card viewed and the second not.
+    Viewed::load(Some(store.clone()), &state.root).toggle_hunks(&lib, &fingerprint(&lib), &staged);
+    let mut app = walkthrough_app_with(Viewed::load(Some(store.clone()), &state.root));
+    // Another corex unmarks the first card.
+    Viewed::load(Some(store.clone()), &app.state.root).toggle_hunks(
+        &lib,
+        &fingerprint(&lib),
+        &staged,
+    );
+    render(&mut app, 110, 40);
+    press(&mut app, KeyCode::Char('n'));
+    press(&mut app, KeyCode::Char('v'));
+    assert!(app.marks.files[1], "both cards are viewed");
+    assert!(Viewed::load(Some(store), &app.state.root).file(&lib, &fingerprint(&lib)));
 }
