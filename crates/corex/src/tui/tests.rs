@@ -1825,3 +1825,17 @@ fn a_selection_goes_when_the_rows_are_replaced() {
     press(&mut app, KeyCode::Char('w'));
     assert!(app.selection.is_none());
 }
+
+#[test]
+fn the_bottom_line_says_when_drafts_cant_be_saved() {
+    let directory = tempfile::TempDir::new().unwrap();
+    let store = directory.path().join("drafts.json");
+    std::fs::write(&store, "{ not json").unwrap();
+    let mut app = pull_request_app(Vec::new());
+    app.set_drafts(super::comments::Drafts::load(
+        Some(store),
+        "https://github.com/o/r/pull/7",
+    ));
+    let screen = render(&mut app, 200, 30);
+    assert!(screen.contains("corex can't read"), "{screen}");
+}

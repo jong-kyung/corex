@@ -7,6 +7,8 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use corex_core::hunks::section_hunks;
+
+use super::store;
 use corex_core::repo::ChangedFile;
 
 /// A fingerprint of everything the review shows for a file. FNV-1a is used because the
@@ -24,17 +26,6 @@ pub fn fingerprint(file: &ChangedFile) -> String {
         parts.push(section.patch.clone());
     }
     hash(&parts)
-}
-
-/// Writes `text` to `path` whole, through a temporary file that is this process's own,
-/// so another corex writing the same file can't interleave with it.
-pub fn replace_file(path: &Path, text: &str) -> std::io::Result<()> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    let temporary = path.with_extension(format!("json.{}.tmp", std::process::id()));
-    std::fs::write(&temporary, text)?;
-    std::fs::rename(temporary, path)
 }
 
 /// The FNV-1a hash of `parts`, each ended by a zero byte, in hex. It is the same in
@@ -86,6 +77,8 @@ pub struct Viewed {
     root: String,
     /// Mark keys mapped to the fingerprint of the file they were made on.
     marks: HashMap<String, String>,
+    /// Why the marks couldn't be read or saved, the last time it failed.
+    pub problem: Option<String>,
 }
 
 impl Viewed {
@@ -95,22 +88,31 @@ impl Viewed {
             store: None,
             root: String::new(),
             marks: HashMap::new(),
+            problem: None,
         }
     }
 
-    /// Loads the marks of the repository at `root` from `store`. A missing or unreadable
-    /// file starts with no marks.
+    /// Loads the marks of the repository at `root` from `store`. A missing file starts
+    /// with no marks, and so does one that can't be read, which is then left alone.
     pub fn load(store: Option<PathBuf>, root: &Path) -> Self {
         let root = root.to_string_lossy().into_owned();
-        let marks = store
-            .as_deref()
-            .and_then(|path| std::fs::read_to_string(path).ok())
-            .and_then(|text| {
-                serde_json::from_str::<BTreeMap<String, HashMap<String, String>>>(&text).ok()
-            })
-            .and_then(|mut repositories| repositories.remove(&root))
-            .unwrap_or_default();
-        Self { store, root, marks }
+        let read = store.as_deref().map(store::read::<AllMarks>).transpose();
+        let (marks, problem) = match read {
+            Ok(all) => (
+                all.and_then(|mut all| all.remove(&root))
+                    .unwrap_or_default()
+                    .into_iter()
+                    .collect(),
+                None,
+            ),
+            Err(problem) => (HashMap::new(), Some(problem)),
+        };
+        Self {
+            store,
+            root,
+            marks,
+            problem,
+        }
     }
 
     /// Where viewed marks are saved: `$XDG_STATE_HOME/corex`, or `~/.local/state/corex`.
@@ -157,6 +159,7 @@ impl Viewed {
 
     /// Replaces the file's own marks with `marks`.
     pub fn put_file_marks(&mut self, file: &ChangedFile, marks: &FileMarks) {
+        let before = self.marks.clone();
         self.marks.remove(&file_key(file));
         for id in hunk_ids(file) {
             self.marks.remove(&hunk_key(&id));
@@ -166,7 +169,7 @@ impl Viewed {
                 .iter()
                 .map(|(key, value)| (key.clone(), value.clone())),
         );
-        self.save();
+        self.save(&before);
     }
 
     /// Marks or unmarks the whole file, as GitHub has it.
@@ -177,6 +180,7 @@ impl Viewed {
     }
 
     pub fn toggle_file(&mut self, file: &ChangedFile, fingerprint: &str) {
+        let before = self.marks.clone();
         let viewed = self.file(file, fingerprint);
         for id in hunk_ids(file) {
             self.marks.remove(&hunk_key(&id));
@@ -185,13 +189,14 @@ impl Viewed {
             true => self.marks.remove(&file_key(file)),
             false => self.marks.insert(file_key(file), fingerprint.to_owned()),
         };
-        self.save();
+        self.save(&before);
     }
 
     /// Marks or unmarks some hunks of a file. A file mark splits into hunk marks first,
     /// so unmarking one card keeps the others, and marks merge back into a file mark
     /// once every hunk is marked.
     pub fn toggle_hunks(&mut self, file: &ChangedFile, fingerprint: &str, ids: &[String]) {
+        let before = self.marks.clone();
         let viewed = self.hunks(file, fingerprint, ids);
         let all = hunk_ids(file);
         if self
@@ -215,32 +220,39 @@ impl Viewed {
             }
             self.marks.insert(file_key(file), fingerprint.to_owned());
         }
-        self.save();
+        self.save(&before);
     }
 
-    /// Writes the marks of this repository next to the others, through a temporary file
-    /// so a crash can't leave the store half written.
-    // shortcut: two corex windows on the same machine can overwrite each other's marks; add a lock if that bites.
-    fn save(&self) {
+    /// Saves the marks that changed since `before` to the repository's marks as the
+    /// file has them now, so the marks another corex saved stay. Viewed marks are a
+    /// convenience, so a failed save only loses them for later runs.
+    fn save(&mut self, before: &HashMap<String, String>) {
         let Some(path) = &self.store else { return };
-        let mut repositories: BTreeMap<String, BTreeMap<String, String>> =
-            std::fs::read_to_string(path)
-                .ok()
-                .and_then(|text| serde_json::from_str(&text).ok())
-                .unwrap_or_default();
-        let marks: BTreeMap<String, String> = self
-            .marks
-            .iter()
-            .map(|(key, value)| (key.clone(), value.clone()))
+        let changed: Vec<(&String, Option<&String>)> = before
+            .keys()
+            .chain(self.marks.keys())
+            .filter(|key| before.get(*key) != self.marks.get(*key))
+            .map(|key| (key, self.marks.get(key)))
             .collect();
-        repositories.insert(self.root.clone(), marks);
-        let Ok(text) = serde_json::to_string_pretty(&repositories) else {
-            return;
-        };
-        // Viewed marks are a convenience, so a failed save only loses them for later runs.
-        let _ = replace_file(path, &text);
+        let root = &self.root;
+        let saved = store::update(path, |all: &mut AllMarks| {
+            let marks = all.entry(root.clone()).or_default();
+            for (key, value) in changed {
+                match value {
+                    Some(value) => marks.insert(key.clone(), value.clone()),
+                    None => marks.remove(key),
+                };
+            }
+            if marks.is_empty() {
+                all.remove(root);
+            }
+        });
+        self.problem = saved.err();
     }
 }
+
+/// Every repository's marks, by its root, as the file keeps them.
+type AllMarks = BTreeMap<String, BTreeMap<String, String>>;
 
 /// The viewed state of a review, worked out from the marks for drawing.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -382,5 +394,41 @@ mod tests {
         let fingerprint = fingerprint(&file);
         Viewed::load(Some(store.clone()), Path::new("/repo")).toggle_file(&file, &fingerprint);
         assert!(Viewed::load(Some(store), Path::new("/repo")).file(&file, &fingerprint));
+    }
+
+    #[test]
+    fn two_corex_on_one_repository_keep_each_others_marks() {
+        let directory = tempfile::TempDir::new().unwrap();
+        let store = directory.path().join("viewed.json");
+        let (a, mut b) = (file(TWO_HUNKS), file(TWO_HUNKS));
+        b.path = "b.rs".into();
+        let root = Path::new("/repo");
+        // Both open before either writes.
+        let mut one = Viewed::load(Some(store.clone()), root);
+        let mut two = Viewed::load(Some(store.clone()), root);
+        one.toggle_file(&a, &fingerprint(&a));
+        two.toggle_file(&b, &fingerprint(&b));
+        let again = Viewed::load(Some(store.clone()), root);
+        assert!(again.file(&a, &fingerprint(&a)) && again.file(&b, &fingerprint(&b)));
+
+        one.toggle_file(&a, &fingerprint(&a));
+        let again = Viewed::load(Some(store), root);
+        assert!(!again.file(&a, &fingerprint(&a)) && again.file(&b, &fingerprint(&b)));
+    }
+
+    #[test]
+    fn an_unreadable_marks_file_is_left_alone() {
+        let directory = tempfile::TempDir::new().unwrap();
+        let store = directory.path().join("viewed.json");
+        std::fs::write(&store, "[1, 2").unwrap();
+        let file = file(TWO_HUNKS);
+        let mut viewed = Viewed::load(Some(store.clone()), Path::new("/repo"));
+        assert!(viewed.problem.is_some());
+        viewed.toggle_file(&file, &fingerprint(&file));
+        assert!(
+            viewed.file(&file, &fingerprint(&file)),
+            "the mark stays until corex quits"
+        );
+        assert_eq!(std::fs::read_to_string(&store).unwrap(), "[1, 2");
     }
 }

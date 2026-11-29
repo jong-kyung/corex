@@ -952,6 +952,14 @@ fn draw_hints(frame: &mut Frame, app: &App, area: Rect) {
         let room = width.saturating_sub(line.width());
         line.push_span(Span::raw(clip(&format!(" {error} "), room)).red());
     }
+    // Drafts and viewed marks that can't be saved stay only until corex quits.
+    for problem in [&app.drafts.problem, &app.viewed.problem]
+        .into_iter()
+        .flatten()
+    {
+        let room = width.saturating_sub(line.width());
+        line.push_span(Span::raw(clip(&format!(" {problem} "), room)).red());
+    }
     match &app.status {
         Some(Status::Generating {
             agent,

@@ -10,7 +10,7 @@ use corex_core::repo::pull_request::{NewComment, ReviewComment};
 use serde::{Deserialize, Serialize};
 
 use super::rows::{Code, CodeLine, Hunk, Row, Rows};
-use super::viewed::replace_file;
+use super::store;
 
 /// Lines of a comment's body a card shows before the rest waits for the popup.
 const CARD_LINES: usize = 3;
@@ -61,6 +61,8 @@ pub struct Drafts {
     store: Option<PathBuf>,
     url: String,
     pub drafts: Vec<Draft>,
+    /// Why the drafts couldn't be read or saved, the last time it failed.
+    pub problem: Option<String>,
 }
 
 impl Drafts {
@@ -70,19 +72,24 @@ impl Drafts {
             store: None,
             url: String::new(),
             drafts: Vec::new(),
+            problem: None,
         }
     }
 
     pub fn load(store: Option<PathBuf>, url: &str) -> Self {
-        let drafts = store
-            .as_deref()
-            .and_then(read_store)
-            .and_then(|mut all| all.remove(url))
-            .unwrap_or_default();
+        let read = store.as_deref().map(store::read::<AllDrafts>).transpose();
+        let (drafts, problem) = match read {
+            Ok(all) => (
+                all.and_then(|mut all| all.remove(url)).unwrap_or_default(),
+                None,
+            ),
+            Err(problem) => (Vec::new(), Some(problem)),
+        };
         Self {
             store,
             url: url.to_owned(),
             drafts,
+            problem,
         }
     }
 
@@ -100,42 +107,57 @@ impl Drafts {
         self.drafts.iter().find(|draft| draft.id == id)
     }
 
+    /// Adds `draft` with an id that no draft of the pull request has, in this corex or
+    /// in the file another corex may have added to.
     pub fn add(&mut self, mut draft: Draft) {
-        draft.id = self.drafts.iter().map(|draft| draft.id).max().unwrap_or(0) + 1;
+        let mine = self.drafts.iter().map(|draft| draft.id).max().unwrap_or(0);
+        draft.id = mine + 1;
+        self.change(|saved| {
+            let theirs = saved.iter().map(|draft| draft.id).max().unwrap_or(0);
+            draft.id = mine.max(theirs) + 1;
+            saved.push(draft.clone());
+        });
         self.drafts.push(draft);
-        self.save();
     }
 
     pub fn edit(&mut self, id: u64, body: String) {
-        if let Some(draft) = self.drafts.iter_mut().find(|draft| draft.id == id) {
-            draft.body = body;
-            self.save();
-        }
+        let Some(draft) = self.drafts.iter_mut().find(|draft| draft.id == id) else {
+            return;
+        };
+        draft.body = body;
+        let draft = draft.clone();
+        self.change(
+            |saved| match saved.iter_mut().find(|saved| saved.id == id) {
+                Some(saved) => *saved = draft,
+                None => saved.push(draft),
+            },
+        );
     }
 
     pub fn remove(&mut self, id: u64) {
         self.drafts.retain(|draft| draft.id != id);
-        self.save();
+        self.change(|saved| saved.retain(|draft| draft.id != id));
     }
 
-    // shortcut: two corex windows on one pull request can overwrite each other's drafts; add a lock if that bites.
-    fn save(&self) {
+    /// Applies `change` to the pull request's drafts as the file has them now, so the
+    /// drafts another corex saved for it stay. Drafts that can't be saved stay on
+    /// screen until corex quits.
+    fn change(&mut self, change: impl FnOnce(&mut Vec<Draft>)) {
         let Some(path) = &self.store else { return };
-        let mut all = read_store(path).unwrap_or_default();
-        match self.drafts.is_empty() {
-            true => all.remove(&self.url),
-            false => all.insert(self.url.clone(), self.drafts.clone()),
-        };
-        if let Ok(text) = serde_json::to_string_pretty(&all) {
-            // Drafts left unsaved stay on screen until corex quits.
-            let _ = replace_file(path, &text);
-        }
+        let url = &self.url;
+        let saved = store::update(path, |all: &mut AllDrafts| {
+            let drafts = all.entry(url.clone()).or_default();
+            change(drafts);
+            if drafts.is_empty() {
+                all.remove(url);
+            }
+        });
+        self.problem = saved.err();
     }
 }
 
-fn read_store(path: &Path) -> Option<BTreeMap<String, Vec<Draft>>> {
-    serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()
-}
+/// Every pull request's drafts, by URL, as the file keeps them.
+type AllDrafts = BTreeMap<String, Vec<Draft>>;
 
 /// What a comment row belongs to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -487,5 +509,64 @@ mod tests {
         let last = Drafts::load(Some(store), "https://github.com/o/r/pull/1");
         assert_eq!(last.drafts.len(), 1);
         assert_eq!(last.drafts[0].body, "Changed");
+    }
+
+    fn bare(body: &str) -> Draft {
+        Draft {
+            id: 0,
+            path: "a.rs".into(),
+            line: 3,
+            old_side: false,
+            start_line: None,
+            start_old_side: false,
+            text: None,
+            body: body.into(),
+        }
+    }
+
+    #[test]
+    fn two_corex_on_one_pull_request_keep_each_others_drafts() {
+        let directory = tempfile::TempDir::new().unwrap();
+        let store = directory.path().join("drafts.json");
+        let url = "https://github.com/o/r/pull/1";
+        // Both open before either writes.
+        let mut one = Drafts::load(Some(store.clone()), url);
+        let mut two = Drafts::load(Some(store.clone()), url);
+        one.add(bare("One"));
+        two.add(bare("Two"));
+        let saved = |store: &PathBuf| {
+            let mut drafts: Vec<(u64, String)> = Drafts::load(Some(store.clone()), url)
+                .drafts
+                .into_iter()
+                .map(|draft| (draft.id, draft.body))
+                .collect();
+            drafts.sort();
+            drafts
+        };
+        assert_eq!(saved(&store), [(1, "One".into()), (2, "Two".into())]);
+        assert_eq!(two.drafts[0].id, 2, "the second takes the next id");
+
+        one.edit(1, "One, edited".into());
+        two.remove(2);
+        assert_eq!(saved(&store), [(1, "One, edited".into())]);
+    }
+
+    #[test]
+    fn an_unreadable_drafts_file_is_left_alone() {
+        let directory = tempfile::TempDir::new().unwrap();
+        let store = directory.path().join("drafts.json");
+        std::fs::write(&store, "{ not json").unwrap();
+        let mut drafts = Drafts::load(Some(store.clone()), "https://github.com/o/r/pull/1");
+        assert!(drafts.problem.is_some());
+        drafts.add(bare("Kept here"));
+        assert_eq!(drafts.drafts.len(), 1, "the draft stays on screen");
+        assert!(
+            drafts
+                .problem
+                .as_deref()
+                .unwrap()
+                .contains("leaves the file alone")
+        );
+        assert_eq!(std::fs::read_to_string(&store).unwrap(), "{ not json");
     }
 }
