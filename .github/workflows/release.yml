@@ -190,7 +190,7 @@ jobs:
           tap="$RUNNER_TEMP/homebrew-tap"
           git clone "https://x-access-token:$TAP_TOKEN@github.com/jong-kyung/homebrew-tap.git" "$tap"
           mkdir -p "$tap/Formula"
-          scripts/homebrew-formula.sh "$VERSION" dist > "$tap/Formula/corex.rb"
+          .github/scripts/homebrew-formula.sh "$VERSION" dist > "$tap/Formula/corex.rb"
           cd "$tap"
           line="\`brew install jong-kyung/tap/corex\`"
           grep -qF "$line" README.md || printf '\n%s\n' "$line" >> README.md
