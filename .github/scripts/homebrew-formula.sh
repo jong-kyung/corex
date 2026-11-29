@@ -2,7 +2,7 @@
 # Prints the Homebrew formula of corex VERSION, whose release archives and their
 # .sha256 files are in DIRECTORY:
 #
-#   scripts/homebrew-formula.sh 0.1.0 dist > Formula/corex.rb
+#   .github/scripts/homebrew-formula.sh 0.1.0 dist > Formula/corex.rb
 set -eu
 
 version="$1"
