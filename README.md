@@ -6,6 +6,23 @@ It reads and writes Codiff's version 4 walkthrough format, so a walkthrough auth
 
 The project is in early development.
 
+## Opening corex in Rex
+
+`corex install` adds an action to Rex that opens corex over the current window with shift+cmd+r and closes it again with the same key. It asks what to review in the command palette, where nothing means the local changes and the words are read as a shell reads them, so `"/tmp/my repo"` stays one path, and starts in the directory of the focused terminal. When the palette can't ask, it opens the local changes. A corex that fails within a minute, such as outside a repository, keeps its terminal open so the error can be read.
+
+The install writes `corex.lua` and `corex_open.lua` beside Rex's `init.lua`, adds `require("corex")` to `init.lua`, and reloads Rex's configuration. `corex.lua` holds the settings, which a second install keeps:
+
+```lua
+local settings = {
+  -- key = "shift+cmd+r",    -- the key that opens and closes corex, or false for none
+  -- placement = "overlay",  -- overlay, tab, split, or zoomed
+  -- direction = "right",    -- of a split: right or down
+  -- args = { "-w" },        -- arguments corex always starts with
+}
+```
+
+Run `rex config reload` after changing them. `corex_open.lua` holds the action and the path of corex, so run `corex install` again after moving corex. `rex do corex_toggle target="pr 12" placement=tab` opens a review without asking, and `corex uninstall` removes all of it.
+
 ## Settings
 
 corex reads settings from `config.toml` in `$XDG_CONFIG_HOME/corex`, or in `~/.config/corex` when `XDG_CONFIG_HOME` is unset. Every setting is optional, and these are the defaults:

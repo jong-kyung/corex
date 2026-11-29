@@ -125,7 +125,7 @@ fn ask(action: &str, args: &str) -> Answer {
 }
 
 /// `rex`, from `COREX_REX_PATH`, the directory Rex names, or `PATH`.
-fn program() -> PathBuf {
+pub fn program() -> PathBuf {
     if let Some(path) = std::env::var_os("COREX_REX_PATH").filter(|path| !path.is_empty()) {
         return PathBuf::from(path);
     }

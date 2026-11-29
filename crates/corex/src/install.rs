@@ -1,0 +1,191 @@
+//! `corex install` and `corex uninstall`: the Rex action that opens and closes corex.
+//!
+//! Rex's `init.lua` requires `corex.lua`, which holds the reviewer's settings and is
+//! written once, and which requires `corex_open.lua`, the action, written anew each
+//! time with the path of this corex.
+
+use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use anyhow::{Context, Result};
+
+const REQUIRE: &str = r#"require("corex")"#;
+const SETTINGS: &str = "corex.lua";
+const ACTION: &str = "corex_open.lua";
+const SETTINGS_LUA: &str = include_str!("rex/corex.lua");
+const ACTION_LUA: &str = include_str!("rex/corex_open.lua");
+
+/// Rex's configuration file: `REX_CONFIG`, or `rex/init.lua` in the configuration
+/// directory, as the Rex server reads it.
+fn init_path() -> Result<PathBuf> {
+    if let Some(path) = std::env::var_os("REX_CONFIG").filter(|path| !path.is_empty()) {
+        return Ok(PathBuf::from(path));
+    }
+    let base = std::env::var_os("XDG_CONFIG_HOME")
+        .filter(|path| !path.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| std::env::home_dir().map(|home| home.join(".config")))
+        .context("Could not find the home directory.")?;
+    Ok(base.join("rex").join("init.lua"))
+}
+
+fn beside(init: &Path, name: &str) -> PathBuf {
+    init.parent().unwrap_or(Path::new(".")).join(name)
+}
+
+/// The text of `path`, or nothing when it doesn't exist.
+fn read(path: &Path) -> Result<String> {
+    match std::fs::read_to_string(path) {
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(String::new()),
+        read => read.with_context(|| format!("Could not read {}", path.display())),
+    }
+}
+
+fn write(path: &Path, text: &str) -> Result<()> {
+    std::fs::write(path, text).with_context(|| format!("Could not write {}", path.display()))
+}
+
+/// Lua's quoting by hand, since Lua 5.1 has no escapes such as `\u{200b}`.
+fn quote(text: &str) -> String {
+    let mut quoted = String::from("\"");
+    for character in text.chars() {
+        match character {
+            '\\' => quoted.push_str("\\\\"),
+            '"' => quoted.push_str("\\\""),
+            '\n' => quoted.push_str("\\n"),
+            '\r' => quoted.push_str("\\r"),
+            '\0' => quoted.push_str("\\0"),
+            character => quoted.push(character),
+        }
+    }
+    quoted.push('"');
+    quoted
+}
+
+fn is_require(line: &str) -> bool {
+    let line = line.trim();
+    line == REQUIRE || line.starts_with(&format!("{REQUIRE} --"))
+}
+
+/// The path corex was run by, with no link followed, since a package manager's link
+/// outlives the upgrades that move what it points at. macOS gives that path, but
+/// Linux gives the file a link points at, so the path is found again from `argv[0]`
+/// and `PATH`, and kept only when it leads to this very program.
+fn invoked_path() -> Result<PathBuf> {
+    let running = std::env::current_exe().context("Could not find the path of corex.")?;
+    let same =
+        |path: &Path| std::fs::canonicalize(path).ok() == std::fs::canonicalize(&running).ok();
+    let Some(first) = std::env::args_os().next().map(PathBuf::from) else {
+        return Ok(running);
+    };
+    let found = if first.components().count() > 1 {
+        std::path::absolute(&first).ok()
+    } else {
+        std::env::var_os("PATH").and_then(|paths| {
+            std::env::split_paths(&paths)
+                .map(|directory| directory.join(&first))
+                .find(|path| path.is_file())
+                .and_then(|path| std::path::absolute(path).ok())
+        })
+    };
+    Ok(found.filter(|path| same(path)).unwrap_or(running))
+}
+
+pub fn install() -> Result<()> {
+    let bin = invoked_path()?;
+    let init = init_path()?;
+    let directory = init.parent().unwrap_or(Path::new("."));
+    std::fs::create_dir_all(directory)
+        .with_context(|| format!("Could not create {}", directory.display()))?;
+
+    let action = beside(&init, ACTION);
+    let header = "-- corex writes this file. Do not edit it. Your settings are in corex.lua.\n";
+    let code = format!(
+        "{header}local BIN = {}\n{ACTION_LUA}",
+        quote(&bin.to_string_lossy())
+    );
+    write(&action, &code)?;
+    println!("wrote {}", action.display());
+
+    let settings = beside(&init, SETTINGS);
+    if read(&settings)?.is_empty() {
+        write(&settings, SETTINGS_LUA)?;
+        println!("wrote {} with your settings", settings.display());
+    } else {
+        println!("kept your settings in {}", settings.display());
+    }
+
+    let mut text = read(&init)?;
+    if !text.lines().any(is_require) {
+        if !text.is_empty() && !text.ends_with('\n') {
+            text.push('\n');
+        }
+        text.push_str(REQUIRE);
+        text.push('\n');
+        write(&init, &text)?;
+        println!("added {REQUIRE} to {}", init.display());
+    }
+    reload();
+    println!("Press shift+cmd+r, or run \"Toggle corex\" from the command palette, to open corex.");
+    Ok(())
+}
+
+/// Removes the line that requires corex first, so a failure never leaves Rex
+/// requiring a file that is gone.
+pub fn uninstall() -> Result<()> {
+    let init = init_path()?;
+    let text = read(&init)?;
+    if text.lines().any(is_require) {
+        let kept: Vec<&str> = text.split('\n').filter(|line| !is_require(line)).collect();
+        write(&init, &kept.join("\n"))?;
+    }
+    for name in [SETTINGS, ACTION] {
+        let path = beside(&init, name);
+        match std::fs::remove_file(&path) {
+            Err(error) if error.kind() != ErrorKind::NotFound => {
+                return Err(error).with_context(|| format!("Could not remove {}", path.display()));
+            }
+            _ => {}
+        }
+    }
+    println!("removed the corex action, its key, and its settings from Rex");
+    reload();
+    Ok(())
+}
+
+/// Asks Rex to read its configuration again, or says how to.
+fn reload() {
+    let reloaded = Command::new(crate::palette::program())
+        .args(["config", "reload"])
+        .output();
+    match reloaded {
+        Ok(output) if output.status.success() => println!("reloaded Rex's configuration"),
+        Ok(output) => eprintln!(
+            "Reload Rex's configuration yourself: rex config reload ({})",
+            String::from_utf8_lossy(&output.stderr).trim()
+        ),
+        Err(error) => {
+            eprintln!("Reload Rex's configuration yourself: rex config reload ({error})")
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{is_require, quote};
+
+    #[test]
+    fn quotes_for_lua() {
+        assert_eq!(quote(r#"/a "b"\c"#), r#""/a \"b\"\\c""#);
+        assert_eq!(quote("a\nb"), r#""a\nb""#);
+    }
+
+    #[test]
+    fn finds_the_require_line() {
+        assert!(is_require(r#"  require("corex")  "#));
+        assert!(is_require(r#"require("corex") -- review"#));
+        assert!(!is_require(r#"require("corex_open")"#));
+        assert!(!is_require(r#"-- require("corex")"#));
+    }
+}

@@ -3,6 +3,7 @@ mod ask;
 mod cli;
 mod config;
 mod generation;
+mod install;
 mod palette;
 mod tui;
 mod viewed_sync;
@@ -18,7 +19,15 @@ use corex_core::source::{Source, parse_target};
 use crate::cli::Cli;
 
 fn main() -> ExitCode {
-    match run(Cli::parse()) {
+    // A branch named `install` is still reviewed as `corex refs/heads/install`.
+    // Arguments needn't be UTF-8, such as the path of a walkthrough file.
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    let ran = match args.iter().map(|arg| arg.to_str()).collect::<Vec<_>>()[..] {
+        [Some("install")] => install::install(),
+        [Some("uninstall")] => install::uninstall(),
+        _ => run(Cli::parse()),
+    };
+    match ran {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("corex: {error:#}");
