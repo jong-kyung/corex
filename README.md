@@ -1,10 +1,105 @@
 # corex
 
-corex is a terminal diff viewer for [Rex](https://www.superlogical.com/rex) that brings the narrative LLM walkthroughs of [Codiff](https://github.com/nkzw-tech/codiff) to a Rex tab.
+corex is a terminal diff viewer for [Rex](https://www.superlogical.com/rex). It shows Git changes as a file tree beside a split or unified diff, and it can ask an LLM agent to write a narrative walkthrough that explains the changes in order, as [Codiff](https://github.com/nkzw-tech/codiff) does.
 
-It reads and writes Codiff's version 4 walkthrough format, so a walkthrough authored for Codiff opens in corex and the other way around.
+corex reads and writes Codiff's version 4 walkthrough format, so a walkthrough written for Codiff opens in corex and the other way around.
 
 The project is in early development.
+
+## Usage
+
+### Choosing what to review
+
+Run corex inside a Git repository. Without arguments it shows the local changes, and an argument picks something else to review.
+
+| Command | What it shows |
+| --- | --- |
+| `corex` | The local changes, staged, unstaged, and untracked |
+| `corex 3f2a1c9` | One commit, against its first parent |
+| `corex main` | The current branch against where it left `main`, with the local changes |
+| `corex main..feature` | The changes from `main` to `feature` |
+| `corex main...feature` | The changes on `feature` since it left `main` |
+| `corex pr 75` | Pull request 75 on GitHub, also written `corex '#75'` or as its URL |
+| `corex ../other-repo` | The local changes of another repository, and any target above can come after the path |
+
+The top bar names what is on screen, and `q` quits.
+
+### Moving around
+
+A cursor marks one row of the diff, and the view follows it with a few rows to spare. The tree on the left follows the cursor too.
+
+| Key | What it does |
+| --- | --- |
+| `j`, `k` | Move the cursor down or up one row |
+| `ctrl+d`, `ctrl+u` | Move half a page down or up |
+| `pagedown`, `pageup` | Move a page down or up |
+| `g`, `G` | Jump to the top or the bottom |
+| `n`, `p` | Go to the next or previous file, or walkthrough stop |
+| `]`, `[` | Go to the next or previous hunk |
+| `}`, `{` | Go to the next or previous walkthrough chapter |
+| `h`, `l` | Scroll long lines left or right |
+| `o` | Move the cursor to the other side of a split diff |
+| `s` | Switch between the split and unified diff |
+| `w` | Switch between the walkthrough and the file tree |
+| `tab` | Move the focus between the tree and the diff |
+| `enter` | Show the file selected in the tree |
+| `?` | Show every key |
+| `q` | Quit |
+
+The mouse wheel scrolls the view and keeps the cursor on screen, and a click moves the cursor. Every key can be changed in the settings, as [Keys](#keys) describes.
+
+### Walkthroughs
+
+`corex -w` asks an agent to write a walkthrough of what you review. Without a target it covers the local changes, or the last commit when there are none, and it works the same with any other target. The diff shows while the agent works, and the walkthrough replaces it when it is ready. `w` switches back to the file tree.
+
+The agent is Claude Code by default, run as `claude`, or `pi` when the settings choose it, and the one in use must be installed. corex sends it the diff with its tools turned off, so the agent answers from the diff alone. These options change the agent for one run:
+
+| Option | What it does |
+| --- | --- |
+| `--agent claude`, `--agent pi` | Choose the agent |
+| `--model <name>` | Choose the agent's model |
+| `--effort <level>` | Set Claude's effort or pi's thinking level |
+
+corex keeps every walkthrough it receives, so the same review with the same settings opens at once the next time. Press `R` to have the agent write it again, starting from the walkthrough on screen. While the agent works, corex tells Rex how it is going, so a tab in the background shows when the walkthrough is ready or has failed.
+
+`corex --walkthrough-file <path>` opens a walkthrough that already exists, such as one written for Codiff.
+
+### Asking the agent
+
+Press `a` to ask the agent about the line under the cursor, or click a line of code. Type the question and press Enter. In Rex, corex asks for the question in Rex's command palette. The agent answers from the file's changes and the list of changed files, and the answer opens in a popup. Esc closes it, and `A` shows the last answer again.
+
+### Marking files viewed
+
+Press `v` to mark what the cursor is on as viewed. In the file tree that is the file, and in a walkthrough it is a card, or every card of a stop when the cursor is on the stop's title or text. Clicking the header of a file or card marks it too. A viewed file or card collapses to one line, and `v` on it again brings it back.
+
+corex remembers the marks for each repository. A mark lapses when the file's changes change, so a file you have read stays read only while it is the same.
+
+### Refreshing
+
+While you review local changes, alone or on a branch, corex checks the repository every few seconds and says so at the bottom when something has changed. Press `r` to read the changes again. A walkthrough follows the new diff: an agent updates the walkthrough it wrote, and a walkthrough file is read again, so whoever wrote it can update it too.
+
+### Pull requests
+
+`corex pr 75` reads a pull request with the GitHub CLI, `gh`, which must be installed and logged in. A number refers to the GitHub repository of the remote `origin`, or of another remote when `origin` isn't on GitHub. A URL must name a repository that one of the remotes points at. GitLab merge requests aren't supported.
+
+A pull request shows the review comments under the lines they are on, leaving out resolved threads and threads on lines that are gone. Press Enter on a comment to read its whole thread. corex starts from the files you have marked viewed on GitHub, and marking or unmarking a whole file in corex saves it to GitHub too.
+
+You can write comments as drafts, which corex keeps until you send them:
+
+| Key | What it does |
+| --- | --- |
+| `c` | Write a draft on the cursor's line |
+| `V` | Select lines of one hunk, and then `c` writes a draft on all of them, while Esc lets the selection go |
+| `e` | Edit the draft under the cursor |
+| `E` | Edit the draft in `$VISUAL` or `$EDITOR` |
+| `d` | Delete the draft under the cursor |
+| `a` | Ask the agent about the draft |
+| `P` | Send the draft under the cursor as a comment now |
+| `S` | Submit a review with every draft |
+
+In Rex, corex asks for a comment's text in Rex's command palette, which takes it through the system's input method. Otherwise it asks in a box at the bottom of the screen.
+
+`S` asks whether the review comments, approves, or requests changes, and then for a summary, which may be empty. Every draft that still fits its line goes with the review. A draft whose line is gone from the pull request shows under its file as outdated, and it stays behind until you edit or delete it. Once GitHub has the comments, corex clears their drafts and reads the pull request again to show them.
 
 ## Opening corex in Rex
 
@@ -40,27 +135,7 @@ claude_model = "sonnet"
 # walkthrough_prompt = "Write in Korean."
 ```
 
-## Pull requests
-
-`corex pr 75`, `corex '#75'`, or a pull request's URL opens a GitHub pull request of the repository, read with `gh`, which must be installed and logged in. A number goes to the GitHub repository of `origin`, or of another remote when `origin` isn't on GitHub, and a URL must name a repository that one of the remotes points at. The hunk ids are Codiff's, such as `src/app.rs:pull-request:75:h1`, so a walkthrough written in either tool opens in the other. `-w` writes a walkthrough with the pull request's title and description as context. `COREX_GH_PATH` points corex at another `gh`, and GitLab merge requests aren't supported.
-
-## Review comments
-
-A pull request shows its review comments under the lines they are on, threads that nobody resolved and that GitHub still places on a line, as Codiff does. Press Enter on a comment for the whole thread.
-
-Press `c` to write a comment on the cursor's line. In Rex, corex asks for the text in Rex's command palette, which takes it through the system's input method, and elsewhere, or when Rex can't ask, in a box at the bottom of the screen. Drafts show under their lines and are saved per pull request in `$XDG_STATE_HOME/corex/drafts.json`, or `~/.local/state/corex/drafts.json`. On a draft, `e` edits it, `E` edits it in `$VISUAL` or `$EDITOR`, `d` deletes it, and `a` asks the agent about it. A draft whose line is gone from the pull request shows under its file as outdated.
-
-Press `V` to select lines of one hunk and `c` to comment on all of them, and Esc to let the selection go. On a draft, `P` sends it as a comment right away. `S` submits a review: choose Comment, Approve, or Request changes, in Rex's palette or with `c`, `a`, or `r`, write a summary or leave it empty, and every draft that still fits its line goes with it. Drafts that went out are cleared, and the pull request is read again to show them.
-
-## Walkthroughs
-
-`corex -w` asks an agent to write a walkthrough of the review. It reviews local changes, or the HEAD commit when there are none, and works the same with any other target. The diff shows while the agent works, and the walkthrough opens when it is ready. `--agent`, `--model`, and `--effort` override the settings for one run.
-
-corex keeps each walkthrough in `$XDG_CACHE_HOME/corex/walkthroughs`, or `~/.cache/corex/walkthroughs`, so the same review with the same settings opens at once next time. Press `R` to have the agent write it again, starting from the walkthrough on screen, and the new one replaces the cached one. While the agent works, corex reports its progress to Rex with the [program status protocol](https://www.superlogical.com/rex/docs/build/program-status), so an unfocused tab shows when the walkthrough is ready or has failed.
-
-corex runs `claude` or `pi` from `PATH` with their tools turned off, so the agent answers from the diff that corex sends it. `COREX_CLAUDE_PATH` and `COREX_PI_PATH` point corex at another program. `--walkthrough-file` opens a walkthrough that already exists.
-
-## Keys
+### Keys
 
 Key bindings go in the `[keys]` table of the same file. The format follows [herdr](https://github.com/herdrdev/herdr): each action takes one key or a list of keys, and listing an action replaces all of its default keys. An empty string or list unbinds the action.
 
@@ -75,18 +150,12 @@ help = ""
 
 A key is a character or a key name such as `enter`, `tab`, `down`, `pagedown`, or `f5`, with optional `ctrl`, `alt`, `shift`, or `cmd` modifiers joined by `+`. A capital letter means Shift. Press `?` in corex to see every action and its keys, all of which can be rebound. A few keys stay fixed: Ctrl-C always quits, the question box takes Enter to ask, Esc to cancel, and Backspace to erase, and any key other than `move_down` and `move_up` closes a popup.
 
-## Moving around
+### Files and environment variables
 
-`j` and `k` move a cursor one row, and the view follows it with three rows to spare. Page keys move the cursor and the view together, the mouse wheel scrolls the view and keeps the cursor on screen, and a click moves the cursor. `n`, `p`, `]`, `[`, `}`, and `{` put the cursor on the next or previous file, stop, hunk, or chapter at the top of the screen. The sidebar follows the cursor. In a split diff the cursor is on the new side, and `o` moves it to the old side and back.
+corex keeps these files:
 
-## Asking the agent
+- Walkthroughs in `$XDG_CACHE_HOME/corex/walkthroughs`, or `~/.cache/corex/walkthroughs`
+- Viewed marks in `$XDG_STATE_HOME/corex/viewed.json`, or `~/.local/state/corex/viewed.json`
+- Pull request drafts in `$XDG_STATE_HOME/corex/drafts.json`, or `~/.local/state/corex/drafts.json`
 
-Press `a` to ask the agent about the line under the cursor, or click a line of code to ask about it. Type the question, in Rex's command palette when corex runs in Rex, and press Enter. The agent answers from the file's patch and the list of changed files, as Codiff's Ask does, and the answer opens in a popup that Esc closes and `A` opens again. corex keeps no comments for local reviews, so only the last question and its answer stay.
-
-## Refreshing
-
-When you review local changes, alone or on a branch, corex checks the working tree every few seconds and says when it has changed. Press `r` to read the changes again. A walkthrough follows the new diff: an agent updates the one it wrote, starting from it, and a walkthrough file is read again on every refresh, even when the diff is the same, so its author can update it, with a message when it no longer fits.
-
-## Viewed files
-
-Press `v` to mark what the cursor is on as viewed: a file in the tree, a card in a walkthrough, or every card of a stop from its title or prose. Clicking a file or card header toggles that one too. Viewed files and cards collapse. In a pull request, corex starts from the files you have marked viewed on GitHub, and marking or unmarking a whole file there saves it to GitHub too. A mark GitHub refuses is undone with a message, and a pull request with commits newer than the review must be refreshed before files are marked. Marks are saved per repository in `$XDG_STATE_HOME/corex/viewed.json`, or `~/.local/state/corex/viewed.json`, and a mark lapses once the file's diff changes.
+These variables point corex at other programs: `COREX_CLAUDE_PATH` for `claude`, `COREX_PI_PATH` for `pi`, and `COREX_GH_PATH` for `gh`.
