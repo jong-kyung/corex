@@ -279,6 +279,18 @@ impl Viewed {
     /// Marks or unmarks some hunks of a file.
     pub fn toggle_hunks(&mut self, file: &ChangedFile, fingerprint: &str, ids: &[String]) {
         let viewed = !self.hunks(file, fingerprint, ids);
+        self.set_hunks(file, fingerprint, ids, viewed);
+    }
+
+    /// Marks some hunks of a file as `viewed` or not, whatever their marks are now, which
+    /// another corex's saved marks may have changed since the caller looked.
+    pub fn set_hunks(
+        &mut self,
+        file: &ChangedFile,
+        fingerprint: &str,
+        ids: &[String],
+        viewed: bool,
+    ) {
         self.mark(Mark::Hunks {
             file: file_key(file),
             all: hunk_ids(file).iter().map(|id| hunk_key(id)).collect(),

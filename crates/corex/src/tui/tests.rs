@@ -1839,3 +1839,25 @@ fn the_bottom_line_says_when_drafts_cant_be_saved() {
     let screen = render(&mut app, 200, 30);
     assert!(screen.contains("corex can't read"), "{screen}");
 }
+
+#[test]
+fn marking_a_stop_marks_every_card_whatever_another_corex_marked() {
+    use super::viewed::{Viewed, fingerprint};
+    let directory = tempfile::TempDir::new().unwrap();
+    let store = directory.path().join("viewed.json");
+    let mut app = walkthrough_app();
+    app.viewed = Viewed::load(Some(store.clone()), &app.state.root);
+    render(&mut app, 110, 40);
+    // Another corex marks the stop's second card, the unstaged one of src/lib.rs.
+    let lib = app.state.files[1].clone();
+    Viewed::load(Some(store.clone()), &app.state.root).toggle_hunks(
+        &lib,
+        &fingerprint(&lib),
+        &["src/lib.rs:unstaged:h1".to_owned()],
+    );
+    press(&mut app, KeyCode::Char('n'));
+    press(&mut app, KeyCode::Char('v'));
+    assert!(app.marks.files[1], "both cards are viewed");
+    let saved = Viewed::load(Some(store), &app.state.root);
+    assert!(saved.file(&lib, &fingerprint(&lib)));
+}
