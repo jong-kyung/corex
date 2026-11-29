@@ -33,6 +33,8 @@ jobs:
       release: ${{ steps.version.outputs.release }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Is this a version to release?
         id: version
@@ -73,7 +75,8 @@ jobs:
     if: needs.check.outputs.release == 'true'
     permissions:
       contents: read
-    uses: ./.github/workflows/ci.yml
+    # zizmor's self-repository audit asks for `$/`, which actionlint doesn't know yet.
+    uses: ./.github/workflows/ci.yml # zizmor: ignore[self-repository]
 
   build:
     name: Build ${{ matrix.target }}
@@ -99,6 +102,8 @@ jobs:
       TARGET: ${{ matrix.target }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       # Installs the toolchain and components rust-toolchain.toml names.
       - run: rustup toolchain install
       - run: rustup target add "$TARGET"

@@ -36,6 +36,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: main
+          persist-credentials: false
 
       # Semantic versioning's own pattern, which also refuses a leading v that would
       # make a vv tag.
@@ -73,6 +74,8 @@ jobs:
           git commit -m "release: v$VERSION"
           # With a lease, so a rerun after a failed pull request replaces the branch it
           # pushed. Fetching first gives the lease something to compare with.
+          # Git signs in with GH_TOKEN for these two, as the checkout keeps no credentials.
+          gh auth setup-git
           git fetch origin "$branch:refs/remotes/origin/$branch" 2>/dev/null || true
           git push --force-with-lease origin "$branch"
 
