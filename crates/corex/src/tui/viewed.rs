@@ -301,28 +301,28 @@ impl Viewed {
     }
 
     /// Makes `mark` here, and then, with any that failed before, to the repository's
-    /// marks as the file has them now, which this corex then takes, so the marks another
-    /// corex saved stay. Viewed marks are a convenience, so marks that can't be saved
-    /// only wait for the next save, and are lost for later runs if none works.
+    /// marks as the file has them now, so the marks another corex saved stay. This corex
+    /// keeps its own marks rather than taking the file's, which another review of the
+    /// repository may have marked against other fingerprints, and whose changes would
+    /// then reach GitHub as if the reviewer had made them. Viewed marks are a
+    /// convenience, so marks that can't be saved only wait for the next save, and are
+    /// lost for later runs if none works.
     fn mark(&mut self, mark: Mark) {
         mark.apply(&mut self.marks);
         let Some(path) = &self.store else { return };
         self.pending.push(mark);
         let (root, pending) = (&self.root, &self.pending);
-        let mut latest = None;
         let saved = store::update(path, |all: &mut AllMarks| {
             let marks = all.entry(root.clone()).or_default();
             for mark in pending {
                 mark.apply(marks);
             }
-            latest = Some(marks.clone());
             if marks.is_empty() {
                 all.remove(root);
             }
         });
         match saved {
             Ok(()) => {
-                self.marks = latest.unwrap_or_default();
                 self.pending.clear();
                 self.problem = None;
             }
@@ -548,5 +548,24 @@ mod tests {
         assert!(viewed.problem.is_none());
         let again = Viewed::load(Some(store), Path::new("/repo"));
         assert!(again.file(&a, &fingerprint(&a)) && again.file(&b, &fingerprint(&b)));
+    }
+
+    #[test]
+    fn marks_another_corex_saves_dont_change_what_this_one_shows() {
+        let directory = tempfile::TempDir::new().unwrap();
+        let store = directory.path().join("viewed.json");
+        let root = Path::new("/repo");
+        // Two pull requests change the shared file differently, so its fingerprints differ.
+        let shared = file(TWO_HUNKS);
+        let mut other = file(TWO_HUNKS);
+        other.path = "other.rs".into();
+        let (mine, theirs) = ("fingerprint of mine", "fingerprint of theirs");
+        let mut one = Viewed::load(Some(store.clone()), root);
+        let mut two = Viewed::load(Some(store.clone()), root);
+        one.toggle_file(&shared, mine);
+        two.toggle_file(&shared, theirs);
+        // Saving an unrelated mark leaves the shared file as this corex marked it.
+        one.toggle_file(&other, &fingerprint(&other));
+        assert!(one.file(&shared, mine));
     }
 }
