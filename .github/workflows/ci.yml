@@ -9,6 +9,11 @@ on:
   workflow_dispatch:
   # The release runs it on the commit it builds.
   workflow_call:
+    inputs:
+      full:
+        description: Run every check, also those that run only when what they check changed
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -40,6 +45,42 @@ jobs:
         with:
           tool: cargo-shear
       - run: cargo shear
+
+  # The advisory database grows every day, so a change that touches neither the
+  # dependencies nor this check's configuration isn't failed by a new advisory. The
+  # weekly run and the release check every time.
+  cargo-deny:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Did the dependencies change?
+        id: lock
+        env:
+          EVENT: ${{ github.event_name }}
+          FULL: ${{ inputs.full }}
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          set -euo pipefail
+          changed=true
+          if [ "$FULL" != true ] && { [ "$EVENT" = pull_request ] || [ "$EVENT" = push ]; } \
+            && [ -n "$BASE" ] && [ "$BASE" != 0000000000000000000000000000000000000000 ] \
+            && git fetch --no-tags --depth=1 origin "$BASE" 2>/dev/null \
+            && git diff --quiet "$BASE" HEAD -- Cargo.lock deny.toml; then
+            changed=false
+          fi
+          echo "changed=$changed" >> "$GITHUB_OUTPUT"
+          echo "Checking the dependencies: $changed"
+      # Installs the toolchain rust-toolchain.toml names, which reads the dependencies.
+      - if: steps.lock.outputs.changed == 'true'
+        run: rustup toolchain install
+      - if: steps.lock.outputs.changed == 'true'
+        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        with:
+          tool: cargo-deny@0.22.2
+      - if: steps.lock.outputs.changed == 'true'
+        run: cargo deny check
 
   test:
     strategy:
