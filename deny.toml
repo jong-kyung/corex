@@ -1,5 +1,5 @@
-# cargo-deny's configuration, after oxc-project/security-action's: advisories, licenses,
-# bans, and sources all warn but for vulnerabilities and licenses outside the list.
+# cargo-deny's configuration: advisories, licenses, bans, and sources all warn but for
+# vulnerabilities and licenses outside the list.
 # https://embarkstudios.github.io/cargo-deny/
 
 [advisories]
