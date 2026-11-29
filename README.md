@@ -128,7 +128,7 @@ Run `rex config reload` after changing them. `corex_open.lua` holds the action a
 - The walkthroughs in `~/.cache/corex`
 - corex itself, with the link you ran it by
 
-It lists what it will remove and goes ahead once you type `boom`, and `corex implode --yes` goes ahead without asking. A build in a Cargo target directory stays.
+It lists what it will remove and goes ahead once you type `boom`, and `corex implode --yes` goes ahead without asking. A corex that Homebrew installed stays for `brew uninstall jong-kyung/tap/corex` to remove, and so does a build in a Cargo target directory.
 
 ## Settings
 

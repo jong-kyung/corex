@@ -166,7 +166,8 @@ impl Home {
 
     /// Runs `program` with `args`, and nothing on stdin.
     fn run(&self, program: &Path, args: &[&str]) -> Output {
-        Command::new(program)
+        let mut command = Command::new(program);
+        command
             .args(args)
             .env("HOME", self.path("home"))
             .env("XDG_CONFIG_HOME", self.path("config"))
@@ -174,9 +175,18 @@ impl Home {
             .env("XDG_CACHE_HOME", self.path("cache"))
             .env("REX_CONFIG", self.path("rex/init.lua"))
             .env("COREX_REX_PATH", fake_rex(&self.path("bin")))
-            .stdin(std::process::Stdio::null())
-            .output()
-            .unwrap()
+            .stdin(std::process::Stdio::null());
+        // On Linux a copy just written can't run while another test's fork still holds
+        // it open for writing, so it is tried again for a moment.
+        for _ in 0..100 {
+            match command.output() {
+                Err(error) if error.kind() == std::io::ErrorKind::ExecutableFileBusy => {
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+                output => return output.unwrap(),
+            }
+        }
+        panic!("{} stayed busy", program.display());
     }
 
     /// A copy of corex at `path`, as an install put in place by hand.
@@ -229,5 +239,22 @@ fn implode_asks_first_and_leaves_a_build() {
     assert!(
         Path::new(env!("CARGO_BIN_EXE_corex")).exists(),
         "a build stays"
+    );
+}
+
+#[test]
+fn implode_leaves_homebrews_corex_to_homebrew() {
+    let home = Home::new();
+    let corex = home.copy_corex("brew/Cellar/corex/0.1.0/bin/corex");
+    let link = home.path("bin/corex");
+    std::os::unix::fs::symlink(&corex, &link).unwrap();
+    let output = home.run(&link, &["implode", "--yes"]);
+    assert!(output.status.success(), "{output:?}");
+    assert!(corex.exists() && link.is_symlink(), "Homebrew's files stay");
+    assert!(!home.path("state/corex").exists());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("brew uninstall jong-kyung/tap/corex"),
+        "{stdout}"
     );
 }

@@ -168,8 +168,12 @@ fn is_build(path: &Path) -> bool {
             .any(|ancestor| ancestor.file_name() == Some("target".as_ref()))
 }
 
+/// The command that removes corex when Homebrew installed it, which keeps its files in
+/// a `Cellar`.
+const BREW_UNINSTALL: &str = "brew uninstall jong-kyung/tap/corex";
+
 /// Removes corex from Rex and everything corex keeps, and corex itself unless it is a
-/// build, after the reviewer types `boom`, or at once with `yes`.
+/// build or Homebrew's, after the reviewer types `boom`, or at once with `yes`.
 pub fn implode(yes: bool) -> Result<()> {
     let init = init_path()?;
     let in_rex = read(&init)?.lines().any(is_require)
@@ -197,6 +201,9 @@ pub fn implode(yes: bool) -> Result<()> {
     let invoked = invoked_path()?;
     let running = std::fs::canonicalize(&invoked).unwrap_or_else(|_| invoked.clone());
     let build = is_build(&running);
+    let brewed = running
+        .components()
+        .any(|part| part.as_os_str() == "Cellar");
 
     println!("corex implode removes:");
     if in_rex {
@@ -210,6 +217,8 @@ pub fn implode(yes: bool) -> Result<()> {
             "corex itself stays, since it is a build: {}",
             running.display()
         );
+    } else if brewed {
+        println!("corex itself stays for Homebrew to remove: {BREW_UNINSTALL}");
     } else {
         println!("  corex: {}", running.display());
         if invoked != running {
@@ -240,7 +249,7 @@ pub fn implode(yes: bool) -> Result<()> {
         std::fs::remove_dir_all(directory)
             .with_context(|| format!("Could not remove {}", directory.display()))?;
     }
-    if !build {
+    if !build && !brewed {
         if invoked != running && invoked.is_symlink() {
             std::fs::remove_file(&invoked)
                 .with_context(|| format!("Could not remove {}", invoked.display()))?;
@@ -249,6 +258,9 @@ pub fn implode(yes: bool) -> Result<()> {
             .with_context(|| format!("Could not remove {}", running.display()))?;
     }
     println!("corex is gone.");
+    if brewed {
+        println!("Run `{BREW_UNINSTALL}` to remove corex itself.");
+    }
     Ok(())
 }
 
