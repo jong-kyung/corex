@@ -174,13 +174,12 @@ impl Home {
             .env("XDG_CACHE_HOME", self.path("cache"))
             .env("REX_CONFIG", self.path("rex/init.lua"))
             .env("COREX_REX_PATH", fake_rex(&self.path("bin")))
-            .env("CARGO_HOME", self.path("cargo"))
             .stdin(std::process::Stdio::null())
             .output()
             .unwrap()
     }
 
-    /// A copy of corex at `path`, as an install that no package manager made.
+    /// A copy of corex at `path`, as an install put in place by hand.
     fn copy_corex(&self, path: &str) -> std::path::PathBuf {
         let copy = self.path(path);
         std::fs::create_dir_all(copy.parent().unwrap()).unwrap();
@@ -216,7 +215,7 @@ fn implode_removes_corex_and_everything_it_keeps() {
 }
 
 #[test]
-fn implode_asks_first_and_leaves_what_a_package_manager_installed() {
+fn implode_asks_first_and_leaves_a_build() {
     let home = Home::new();
     // Without a terminal to ask on, nothing goes.
     let output = home.run(Path::new(env!("CARGO_BIN_EXE_corex")), &["implode"]);
@@ -224,18 +223,11 @@ fn implode_asks_first_and_leaves_what_a_package_manager_installed() {
     assert!(String::from_utf8_lossy(&output.stderr).contains("corex implode --yes"));
     assert!(home.path("state/corex/drafts.json").exists());
 
-    let corex = home.copy_corex("cargo/bin/corex");
-    let output = home.run(&corex, &["implode", "-y"]);
+    let output = home.run(Path::new(env!("CARGO_BIN_EXE_corex")), &["implode", "-y"]);
     assert!(output.status.success(), "{output:?}");
-    assert!(corex.exists(), "cargo keeps its corex");
-    assert!(String::from_utf8_lossy(&output.stdout).contains("cargo uninstall corex"));
     assert!(!home.path("state/corex").exists());
-
-    // A build stays too.
-    let output = home.run(
-        Path::new(env!("CARGO_BIN_EXE_corex")),
-        &["implode", "--yes"],
+    assert!(
+        Path::new(env!("CARGO_BIN_EXE_corex")).exists(),
+        "a build stays"
     );
-    assert!(output.status.success(), "{output:?}");
-    assert!(Path::new(env!("CARGO_BIN_EXE_corex")).exists());
 }

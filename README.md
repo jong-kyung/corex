@@ -126,9 +126,9 @@ Run `rex config reload` after changing them. `corex_open.lua` holds the action a
 - The settings in `~/.config/corex`
 - The viewed marks and the pull request drafts not yet sent, in `~/.local/state/corex`
 - The walkthroughs in `~/.cache/corex`
-- corex itself, when you put it in place yourself
+- corex itself, with the link you ran it by
 
-It lists what it will remove and goes ahead once you type `boom`, and `corex implode --yes` goes ahead without asking. A corex installed by Homebrew or `cargo install` stays, and corex names the command that removes it, such as `cargo uninstall corex`. A build in a Cargo target directory stays too.
+It lists what it will remove and goes ahead once you type `boom`, and `corex implode --yes` goes ahead without asking. A build in a Cargo target directory stays.
 
 ## Settings
 
