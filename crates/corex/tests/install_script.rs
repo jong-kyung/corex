@@ -40,6 +40,9 @@ fn install(release: &Path, home: &Path) -> Output {
     let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../install.sh");
     Command::new("sh")
         .arg(script)
+        // The script takes these over HOME, so a developer's own would reach outside.
+        .env_remove("COREX_INSTALL_DIR")
+        .env_remove("COREX_VERSION")
         .env("HOME", home)
         .env(
             "COREX_DOWNLOAD_URL",
