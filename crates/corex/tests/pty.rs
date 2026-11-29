@@ -1415,3 +1415,51 @@ fn quitting_says_when_a_comment_on_its_way_fails() {
     let drafts = std::fs::read_to_string(state_home.path().join("corex/drafts.json")).unwrap();
     assert!(drafts.contains("Why?"), "the draft stays");
 }
+
+#[test]
+fn quitting_says_when_github_refused_one_of_several_viewed_marks() {
+    let repo = review();
+    repo.git(&["remote", "add", "origin", "git@github.com:owner/repo.git"]);
+    let gh = fake_gh();
+    let write = |name: &str, text: &str| std::fs::write(gh.path().join(name), text).unwrap();
+    write(
+        "files.json",
+        r#"[[{"filename":"src/app.rs","status":"modified","patch":"@@ -1 +1 @@\n-a\n+b"},{"filename":"src/two.rs","status":"modified","patch":"@@ -1 +1 @@\n-c\n+d"}]]"#,
+    );
+    write(
+        "diff",
+        "diff --git a/src/app.rs b/src/app.rs\n--- a/src/app.rs\n+++ b/src/app.rs\n@@ -1 +1 @@\n-a\n+b\n\
+         diff --git a/src/two.rs b/src/two.rs\n--- a/src/two.rs\n+++ b/src/two.rs\n@@ -1 +1 @@\n-c\n+d\n",
+    );
+    write(
+        "viewed.json",
+        r#"{"data":{"repository":{"pullRequest":{"headRefOid":"abc123","files":{"nodes":[],"pageInfo":{"endCursor":null,"hasNextPage":false}}}}}}"#,
+    );
+    // GitHub takes a second over each mark, and refuses the first.
+    write("slow", "");
+    write("fail", "");
+    let state_home = TempDir::new().unwrap();
+    let mut session = open_pull_request(&repo, &gh, &state_home, &[]);
+    session.wait_for("▾ src/two.rs");
+    session.send(b"v");
+    let mutations = gh.path().join("mutations");
+    let started = Instant::now();
+    while std::fs::read_to_string(&mutations)
+        .unwrap_or_default()
+        .is_empty()
+        && started.elapsed() < TIMEOUT
+    {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    std::fs::remove_file(gh.path().join("fail")).unwrap();
+    session.send(b"nv");
+    session.wait_until("both marked", |frame| {
+        frame.contains("▸ src/app.rs") && frame.contains("▸ src/two.rs")
+    });
+    session.send(b"q");
+    assert!(session.wait_exit().success());
+    let output = String::from_utf8_lossy(&session.output_after_exit()).into_owned();
+    let restored = output.rfind("\x1b[?1049l").unwrap();
+    let said = output[restored..].contains("Could not sync Viewed for src/app.rs");
+    assert!(said, "{:?}", &output[restored..]);
+}

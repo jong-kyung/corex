@@ -204,25 +204,34 @@ impl Session {
         }
     }
 
-    /// Takes the viewed marks GitHub has saved, and undoes one it couldn't.
-    fn take_saved(&mut self, app: &mut App) {
+    /// Takes the viewed marks GitHub has saved, and undoes one it couldn't, returning
+    /// why for each, since a later mark that works clears the bottom line's error.
+    fn take_saved(&mut self, app: &mut App) -> Vec<String> {
+        let mut failed = Vec::new();
         while let Some((saved, restore)) = self.viewed_sync.poll() {
             let change = &saved.change;
             match (saved.result, restore) {
                 (Ok(()), _) => app.saved_viewed(&change.path, change.viewed),
-                (Err(error), Some(marks)) => app.restore_viewed(&change.path, &marks, error),
+                (Err(error), Some(marks)) => {
+                    app.restore_viewed(&change.path, &marks, error);
+                    failed.extend(app.viewed_error.clone());
+                }
                 // A later mark of the same file decides what it ends up as.
                 (Err(_), None) => {}
             }
         }
+        failed
     }
 
-    /// Waits for GitHub to answer every viewed mark on its way, and takes the answers.
-    fn settle_viewed(&mut self, app: &mut App) {
+    /// Waits for GitHub to answer every viewed mark on its way, takes the answers, and
+    /// returns why each that failed did.
+    fn settle_viewed(&mut self, app: &mut App) -> Vec<String> {
+        let mut failed = Vec::new();
         while self.viewed_sync.busy() {
-            self.take_saved(app);
+            failed.extend(self.take_saved(app));
             std::thread::sleep(Duration::from_millis(50));
         }
+        failed
     }
 
     /// Takes GitHub's answer to what was sent, waiting for it when `wait` is set.
@@ -479,18 +488,13 @@ fn event_loop(
         }
     }
     // A mark GitHub refuses after the reviewer quit is still undone, so it isn't saved.
-    let viewed_error = app.viewed_error.clone();
-    session.settle_viewed(&mut app);
+    let mut failed = session.settle_viewed(&mut app);
     // Drafts GitHub took are cleared before quitting, so they aren't sent again.
     let send_error = app.send_error.clone();
     session.take_sent(&mut app, true);
     // Quitting stops the agent, which the terminal hears about as an interruption.
     if session.generation.is_some() {
         report("idle", "Walkthrough stopped");
-    }
-    let mut failed = Vec::new();
-    if app.viewed_error != viewed_error {
-        failed.extend(app.viewed_error);
     }
     if app.send_error != send_error
         && let Some(error) = app.send_error
