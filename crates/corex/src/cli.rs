@@ -9,7 +9,7 @@ use crate::agent::Agent;
 #[command(
     name = "corex",
     version,
-    after_help = "Run `corex install` to open corex from Rex with shift+cmd+r, and `corex uninstall` to remove it. `corex implode` removes corex with everything it keeps."
+    after_help = "Run `corex install` to open corex from Rex with shift+cmd+r, and `corex uninstall` to remove it. `corex upgrade` replaces corex with its latest release, and `corex implode` removes corex with everything it keeps."
 )]
 pub struct Cli {
     /// What to review: a repository path, a commit, a branch, a `base..head` range,

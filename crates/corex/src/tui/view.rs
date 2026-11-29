@@ -978,6 +978,10 @@ fn draw_hints(frame: &mut Frame, app: &App, area: Rect) {
         }
         None => {}
     }
+    if let Some(upgrade) = &app.upgrade {
+        let room = width.saturating_sub(line.width());
+        line.push_span(Span::raw(clip(&format!(" {upgrade} "), room)).cyan());
+    }
     // Each hint shows the first key of its actions, and drops out when one is unbound.
     let mut text = String::new();
     // Writing the walkthrough again goes before help, while no agent is at work.

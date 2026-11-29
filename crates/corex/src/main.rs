@@ -6,6 +6,7 @@ mod generation;
 mod install;
 mod palette;
 mod tui;
+mod upgrade;
 mod viewed_sync;
 mod watcher;
 
@@ -27,6 +28,7 @@ fn main() -> ExitCode {
         [Some("uninstall")] => install::uninstall(),
         [Some("implode")] => install::implode(false),
         [Some("implode"), Some("--yes" | "-y")] => install::implode(true),
+        [Some("upgrade"), ref rest @ ..] if rest.len() <= 2 => upgrade_command(rest),
         _ => run(Cli::parse()),
     };
     match ran {
@@ -36,6 +38,20 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// `corex upgrade [VERSION] [--check]`.
+fn upgrade_command(args: &[Option<&str>]) -> Result<()> {
+    let mut version = None;
+    let mut check = false;
+    for arg in args {
+        match arg {
+            Some("--check") => check = true,
+            Some(arg) if !arg.starts_with('-') && version.is_none() => version = Some(*arg),
+            _ => anyhow::bail!("Usage: corex upgrade [VERSION] [--check]"),
+        }
+    }
+    upgrade::upgrade(version, check)
 }
 
 fn run(cli: Cli) -> Result<()> {
