@@ -6,6 +6,24 @@ corex reads and writes Codiff's version 4 walkthrough format, so a walkthrough w
 
 The project is in early development.
 
+## Installation
+
+corex runs on macOS and Linux, on Apple silicon, ARM, and Intel or AMD processors. Install it with Homebrew:
+
+```sh
+brew install jong-kyung/tap/corex
+```
+
+Or with the install script, which puts corex in `~/.local/bin`:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/jong-kyung/corex/main/install.sh | sh
+```
+
+The script checks the download against its checksum. `COREX_INSTALL_DIR` sets another directory, and `COREX_VERSION` installs another release, such as `COREX_VERSION=0.1.0`. Run the script again to update corex.
+
+Then run `corex install` to open corex from Rex, as [Opening corex in Rex](#opening-corex-in-rex) describes.
+
 ## Usage
 
 ### Choosing what to review

@@ -1,0 +1,201 @@
+# Stage two: a version change landing on main releases that version. Start a release
+# with Prepare Release rather than by editing Cargo.toml by hand. Running this
+# workflow by hand releases the version on main when it has no tag yet, such as the
+# first release or one whose publishing failed, and refuses any other branch.
+name: Release
+
+on:
+  push:
+    branches: [main]
+    paths: [Cargo.toml]
+  workflow_dispatch:
+
+permissions: {}
+
+# Keyed on the commit, since GitHub keeps one pending run per group, and a constant
+# group would let a third release drop a second one still waiting for approval.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.sha }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check:
+    name: Check the version
+    if: github.repository == 'jong-kyung/corex'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      prerelease: ${{ steps.version.outputs.prerelease }}
+      release: ${{ steps.version.outputs.release }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Is this a version to release?
+        id: version
+        env:
+          BEFORE: ${{ github.event.before }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          # Every job builds and publishes the commit this run is for, so it must be
+          # main's, also when the run is started by hand from another branch.
+          if [ "$GITHUB_REF" != refs/heads/main ]; then
+            echo "::error::Release releases main, not $GITHUB_REF"
+            exit 1
+          fi
+          read_version() { sed -n '/^\[workspace\.package\]/,/^\[/s/^version = "\(.*\)"/\1/p'; }
+          version="$(read_version < Cargo.toml)"
+          [ -n "$version" ] || { echo "::error::Cargo.toml has no workspace version"; exit 1; }
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          # A prerelease has a hyphen before any build metadata, which may hold hyphens too.
+          case "${version%%+*}" in
+            *-*) echo 'prerelease=true' >> "$GITHUB_OUTPUT" ;;
+            *) echo 'prerelease=false' >> "$GITHUB_OUTPUT" ;;
+          esac
+
+          # A push releases a version change, not any edit of Cargo.toml. It compares
+          # with what main held before the push rather than HEAD^, since one push can
+          # carry several commits.
+          if [ "$EVENT" = push ] && [ -n "$BEFORE" ] && [ "$BEFORE" != 0000000000000000000000000000000000000000 ] \
+            && git fetch --no-tags --depth=1 origin "$BEFORE" 2>/dev/null; then
+            previous="$(git show "$BEFORE:Cargo.toml" | read_version)"
+            if [ "$previous" = "$version" ]; then
+              echo "Cargo.toml changed, but the version is still $version."
+              echo 'release=false' >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          fi
+
+          # A tag means the version is out, or that a release of it was approved.
+          if git ls-remote --exit-code --tags origin "refs/tags/v$version" >/dev/null; then
+            echo "v$version is already tagged."
+            echo 'release=false' >> "$GITHUB_OUTPUT"
+          else
+            echo "Releasing v$version."
+            echo 'release=true' >> "$GITHUB_OUTPUT"
+          fi
+
+  ci:
+    needs: check
+    if: needs.check.outputs.release == 'true'
+    permissions:
+      contents: read
+    # zizmor's self-repository audit asks for `$/`, which actionlint doesn't know yet.
+    uses: ./.github/workflows/ci.yml # zizmor: ignore[self-repository]
+
+  build:
+    name: Build ${{ matrix.target }}
+    needs: check
+    if: needs.check.outputs.release == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-latest
+            target: aarch64-apple-darwin
+          - runner: macos-15-intel
+            target: x86_64-apple-darwin
+          # musl links corex statically, so it runs on any Linux.
+          - runner: ubuntu-latest
+            target: x86_64-unknown-linux-musl
+          - runner: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-musl
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+    env:
+      TARGET: ${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Installs the toolchain and components rust-toolchain.toml names.
+      - run: rustup toolchain install
+      - run: rustup target add "$TARGET"
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
+      - run: cargo build --release --locked -p corex --target "$TARGET"
+      - name: Pack
+        run: |
+          set -euo pipefail
+          mkdir pack
+          cp "target/$TARGET/release/corex" LICENSE README.md pack/
+          ./pack/corex --version
+          asset="corex-$TARGET.tar.gz"
+          tar -czf "$asset" -C pack .
+          (sha256sum "$asset" 2>/dev/null || shasum -a 256 "$asset") > "$asset.sha256"
+          cat "$asset.sha256"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: corex-${{ matrix.target }}
+          path: corex-${{ matrix.target }}.tar.gz*
+          if-no-files-found: error
+
+  # Nothing is tagged or published until a reviewer approves this job in the release
+  # environment.
+  publish:
+    name: Publish
+    needs: [check, ci, build]
+    if: needs.check.outputs.release == 'true'
+    runs-on: ubuntu-latest
+    environment: release
+    # One release publishes at a time, so two can't race to the tag or the formula, and
+    # the others wait in line rather than replace one another.
+    concurrency:
+      group: publish-corex
+      cancel-in-progress: false
+      queue: max
+    permissions:
+      contents: write # the tag and the GitHub release
+    env:
+      VERSION: ${{ needs.check.outputs.version }}
+      PRERELEASE: ${{ needs.check.outputs.prerelease }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: corex-*
+          path: dist
+          merge-multiple: true
+
+      - name: Publish the GitHub release
+        run: |
+          set -euo pipefail
+          prerelease=()
+          if [ "$PRERELEASE" = true ]; then prerelease=(--prerelease); fi
+          gh release create "v$VERSION" dist/* \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" \
+            --title "v$VERSION" \
+            --generate-notes \
+            "${prerelease[@]}"
+
+      # Homebrew gets releases only, not prereleases.
+      - name: Update the Homebrew formula
+        if: needs.check.outputs.prerelease == 'false'
+        env:
+          TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+        run: |
+          set -euo pipefail
+          tap="$RUNNER_TEMP/homebrew-tap"
+          git clone "https://x-access-token:$TAP_TOKEN@github.com/jong-kyung/homebrew-tap.git" "$tap"
+          mkdir -p "$tap/Formula"
+          scripts/homebrew-formula.sh "$VERSION" dist > "$tap/Formula/corex.rb"
+          cd "$tap"
+          line="\`brew install jong-kyung/tap/corex\`"
+          grep -qF "$line" README.md || printf '\n%s\n' "$line" >> README.md
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add Formula/corex.rb README.md
+          git commit -m "corex $VERSION"
+          git push origin HEAD
