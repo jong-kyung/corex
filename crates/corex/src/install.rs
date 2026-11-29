@@ -169,6 +169,42 @@ fn is_build(path: &Path) -> bool {
 /// a `Cellar`.
 const BREW_UNINSTALL: &str = "brew uninstall jong-kyung/tap/corex";
 
+/// How the running corex came to be where it is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Origin {
+    /// A build in a Cargo profile directory.
+    Build,
+    /// Homebrew's, in its `Cellar`.
+    Homebrew,
+    /// Put in place by hand or by the install script.
+    Direct,
+}
+
+/// The running corex: the path it was run by, the file that path leads to, and where
+/// that came from.
+pub struct Running {
+    pub invoked: PathBuf,
+    pub file: PathBuf,
+    pub origin: Origin,
+}
+
+pub fn running() -> Result<Running> {
+    let invoked = invoked_path()?;
+    let file = std::fs::canonicalize(&invoked).unwrap_or_else(|_| invoked.clone());
+    let origin = if is_build(&file) {
+        Origin::Build
+    } else if file.components().any(|part| part.as_os_str() == "Cellar") {
+        Origin::Homebrew
+    } else {
+        Origin::Direct
+    };
+    Ok(Running {
+        invoked,
+        file,
+        origin,
+    })
+}
+
 /// Removes corex from Rex and everything corex keeps, and corex itself unless it is a
 /// build or Homebrew's, after the reviewer types `boom`, or at once with `yes`.
 pub fn implode(yes: bool) -> Result<()> {
@@ -205,12 +241,12 @@ pub fn implode(yes: bool) -> Result<()> {
         }
         directories
     });
-    let invoked = invoked_path()?;
-    let running = std::fs::canonicalize(&invoked).unwrap_or_else(|_| invoked.clone());
-    let build = is_build(&running);
-    let brewed = running
-        .components()
-        .any(|part| part.as_os_str() == "Cellar");
+    let Running {
+        invoked,
+        file: running,
+        origin,
+    } = running()?;
+    let (build, brewed) = (origin == Origin::Build, origin == Origin::Homebrew);
 
     println!("corex implode removes:");
     if in_rex {
