@@ -167,8 +167,24 @@ impl Drafts {
     /// file has them now, so the drafts another rexview saved for it stay. Changes that
     /// can't be saved stay on screen and wait for the next save.
     fn change(&mut self, change: DraftChange) {
-        let Some(path) = &self.store else { return };
+        if self.store.is_none() {
+            return;
+        }
         self.pending.push(change);
+        self.save();
+    }
+
+    /// Tries once more to save the changes a save failed for, as when rexview quits, and
+    /// says why they still aren't saved, if they aren't.
+    pub fn unsaved(&mut self) -> Option<&str> {
+        if !self.pending.is_empty() {
+            self.save();
+        }
+        self.problem.as_deref().filter(|_| !self.pending.is_empty())
+    }
+
+    fn save(&mut self) {
+        let Some(path) = &self.store else { return };
         let (url, pending) = (&self.url, &self.pending);
         let saved = store::update(path, |all: &mut AllDrafts| {
             let drafts = all.entry(url.clone()).or_default();

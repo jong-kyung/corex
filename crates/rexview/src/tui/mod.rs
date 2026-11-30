@@ -376,6 +376,12 @@ async fn event_loop(
             "Could not send to GitHub: {error}. Your drafts are still saved."
         ));
     }
+    // A sent draft left in the file would be sent again next time.
+    if let Some(problem) = app.drafts.unsaved() {
+        failed.push(format!(
+            "Your drafts couldn't be saved, so check them before sending any again: {problem}"
+        ));
+    }
     // Quitting stops the agent, which the terminal hears about as an interruption.
     if session.generation.is_some() {
         report("idle", "Walkthrough stopped");

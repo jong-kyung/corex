@@ -2030,3 +2030,32 @@ fn an_agent_that_leaves_something_running_is_done_once_it_answers() {
     session.send(b"q");
     assert!(session.wait_exit().success());
 }
+
+#[test]
+fn quitting_says_when_a_sent_draft_couldnt_be_cleared() {
+    let repo = review();
+    repo.git(&["remote", "add", "origin", "git@github.com:owner/repo.git"]);
+    let gh = fake_gh();
+    std::fs::write(gh.path().join("slow"), "").unwrap();
+    let state_home = TempDir::new().unwrap();
+    let mut session = open_pull_request(&repo, &gh, &state_home, &[]);
+    session.wait_for("fn pr() {}");
+    session.send(b"jc");
+    session.wait_for("Comment on src/app.rs:1");
+    session.send(b"Why?\r");
+    session.wait_for("\u{270e} draft: Why?");
+    session.send(b"jP");
+    session.wait_for("Sending to GitHub");
+    // The drafts can't be saved by the time GitHub has the comment.
+    let state = state_home.path().join("rexview");
+    let mode = |mode| {
+        std::fs::set_permissions(&state, std::os::unix::fs::PermissionsExt::from_mode(mode))
+            .unwrap()
+    };
+    mode(0o555);
+    session.send(b"q");
+    let exited = session.wait_exit();
+    mode(0o755);
+    assert!(exited.success());
+    session.wait_for_output("drafts couldn't be saved");
+}
