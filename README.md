@@ -96,7 +96,7 @@ Press `a` to ask the agent about the line under the cursor, or click a line of c
 
 ### Marking files viewed
 
-Press `v` to mark what the cursor is on as viewed. In the file tree that is the file, and in a walkthrough it is a card. Clicking the `[ ] Viewed` checkbox at the right end of a file's or card's header marks it too. A viewed file or card folds to its header, and unmarking it brings it back.
+Press `v` to mark what the cursor is on as viewed. In the file tree that is the file, and in a walkthrough it is a card. Clicking the `[ ] Viewed` checkbox before the line counts in a file's or card's header marks it too. A viewed file or card folds to its header, and unmarking it brings it back.
 
 Press `z`, or click the rest of a header, to fold or unfold a file or card without marking it. A fold lasts until rexview quits or the file changes, and marking a file or card lets its fold go.
 
