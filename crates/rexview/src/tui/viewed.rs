@@ -330,12 +330,19 @@ pub struct Marks {
 }
 
 impl Marks {
-    pub fn new(viewed: &Viewed, files: &[ChangedFile], fingerprints: &[String]) -> Self {
+    /// The marks of `files`, whose fingerprints and walkthrough hunk ids, worked out once
+    /// for the review, are given alongside.
+    pub fn new(
+        viewed: &Viewed,
+        files: &[ChangedFile],
+        fingerprints: &[String],
+        hunk_ids: &[Vec<String>],
+    ) -> Self {
         let mut marks = Self::default();
-        for (file, fingerprint) in files.iter().zip(fingerprints) {
+        for ((file, fingerprint), ids) in files.iter().zip(fingerprints).zip(hunk_ids) {
             let whole = viewed.file(file, fingerprint);
             marks.files.push(whole);
-            for id in hunk_ids(file) {
+            for id in ids.iter().cloned() {
                 if whole || viewed.marked(&hunk_key(&id), fingerprint) {
                     marks.hunks.insert(id);
                 }
