@@ -330,14 +330,19 @@ pub struct Marks {
 }
 
 impl Marks {
-    pub fn new(viewed: &Viewed, files: &[ChangedFile], fingerprints: &[String]) -> Self {
+    pub fn new(
+        viewed: &Viewed,
+        files: &[ChangedFile],
+        fingerprints: &[String],
+        hunk_ids: &[Vec<String>],
+    ) -> Self {
         let mut marks = Self::default();
-        for (file, fingerprint) in files.iter().zip(fingerprints) {
-            let whole = viewed.file(file, fingerprint);
+        for ((file, fingerprint), ids) in files.iter().zip(fingerprints).zip(hunk_ids) {
+            let whole = viewed.hunks(file, fingerprint, ids);
             marks.files.push(whole);
-            for id in hunk_ids(file) {
-                if whole || viewed.marked(&hunk_key(&id), fingerprint) {
-                    marks.hunks.insert(id);
+            for id in ids {
+                if whole || viewed.marked(&hunk_key(id), fingerprint) {
+                    marks.hunks.insert(id.clone());
                 }
             }
         }

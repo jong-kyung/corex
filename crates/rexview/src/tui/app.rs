@@ -155,6 +155,7 @@ pub struct App {
     pub viewed: Viewed,
     /// Each file's fingerprint, which viewed marks are checked against.
     fingerprints: Vec<String>,
+    hunk_ids: Vec<Vec<String>>,
     pub marks: Marks,
     pub folds: Folds,
     /// The first item of each chapter, then the support item.
@@ -282,7 +283,8 @@ impl App {
                 viewed.set_file(file, fingerprint, on_github.contains(&file.path));
             }
         }
-        let marks = Marks::new(&viewed, &state.files, &fingerprints);
+        let hunk_ids: Vec<Vec<String>> = state.files.iter().map(viewed::hunk_ids).collect();
+        let marks = Marks::new(&viewed, &state.files, &fingerprints, &hunk_ids);
         let counts: Vec<LineCount> = state.files.iter().map(line_count).collect();
         let mut totals = [LineCount::default(); 4];
         for (file, count) in state.files.iter().zip(&counts) {
@@ -321,6 +323,7 @@ impl App {
             first_files: Vec::new(),
             viewed,
             fingerprints,
+            hunk_ids,
             marks,
             folds: Folds::default(),
             chapter_starts: Vec::new(),
@@ -1242,12 +1245,21 @@ impl App {
         self.refresh_marks(&before);
     }
 
+    fn marks(&self) -> Marks {
+        Marks::new(
+            &self.viewed,
+            &self.state.files,
+            &self.fingerprints,
+            &self.hunk_ids,
+        )
+    }
+
     /// Recomputes the marks after the reviewer changed them from `before`, and queues
     /// each file whose whole-file mark flipped for GitHub when this is a pull request,
     /// with its own marks before and after, so a failure can bring back card marks too.
     fn refresh_marks(&mut self, before: &Viewed) {
         let was = std::mem::take(&mut self.marks.files);
-        self.marks = Marks::new(&self.viewed, &self.state.files, &self.fingerprints);
+        self.marks = self.marks();
         if self.state.pull_request.is_some() {
             for ((file, was), now) in self.state.files.iter().zip(was).zip(&self.marks.files) {
                 if was != *now {
@@ -1284,7 +1296,7 @@ impl App {
     pub fn restore_viewed(&mut self, path: &str, marks: &FileMarks, error: String) {
         if let Some(index) = self.state.files.iter().position(|file| file.path == path) {
             self.viewed.put_file_marks(&self.state.files[index], marks);
-            self.marks = Marks::new(&self.viewed, &self.state.files, &self.fingerprints);
+            self.marks = self.marks();
             self.rebuild();
         }
         self.viewed_error = Some(format!(
