@@ -73,6 +73,8 @@ enum DraftChange {
     /// A draft added or edited.
     Put(Draft),
     Remove(u64),
+    /// A draft GitHub has, which goes where it is still as it was sent.
+    Sent(Draft),
 }
 
 impl Drafts {
@@ -149,6 +151,13 @@ impl Drafts {
         self.change(DraftChange::Put(draft));
     }
 
+    /// Lets go of `draft` once GitHub has it, here and in the file, but only where it is
+    /// still as it went out, so an edit made meanwhile, here or in another rexview, stays.
+    pub fn sent(&mut self, draft: &Draft) {
+        self.drafts.retain(|kept| kept != draft);
+        self.change(DraftChange::Sent(draft.clone()));
+    }
+
     pub fn remove(&mut self, id: u64) {
         self.drafts.retain(|draft| draft.id != id);
         self.change(DraftChange::Remove(id));
@@ -172,6 +181,7 @@ impl Drafts {
                         }
                     }
                     DraftChange::Remove(id) => drafts.retain(|saved| saved.id != *id),
+                    DraftChange::Sent(sent) => drafts.retain(|saved| saved != sent),
                 }
             }
             if drafts.is_empty() {
@@ -608,6 +618,29 @@ mod tests {
         one.edit(one.drafts[0].id, "One, edited".into());
         two.remove(two.drafts[0].id);
         assert_eq!(saved(&store), ["One, edited"]);
+    }
+
+    #[test]
+    fn a_sent_draft_another_rexview_edited_meanwhile_stays() {
+        let directory = tempfile::TempDir::new().unwrap();
+        let store = directory.path().join("drafts.json");
+        let url = "https://github.com/o/r/pull/1";
+        let mut one = Drafts::load(Some(store.clone()), url);
+        one.add(bare("Sent"));
+        let sent = one.drafts[0].clone();
+        // While it is on its way, another rexview edits the same draft.
+        let mut two = Drafts::load(Some(store.clone()), url);
+        two.edit(sent.id, "Edited, not sent".into());
+        one.sent(&sent);
+        let saved = Drafts::load(Some(store.clone()), url);
+        assert_eq!(saved.drafts.len(), 1, "the edit stays");
+        assert_eq!(saved.drafts[0].body, "Edited, not sent");
+
+        // A draft sent as it is saved goes.
+        let mut three = Drafts::load(Some(store.clone()), url);
+        let sent = three.drafts[0].clone();
+        three.sent(&sent);
+        assert!(Drafts::load(Some(store), url).drafts.is_empty());
     }
 
     #[test]
