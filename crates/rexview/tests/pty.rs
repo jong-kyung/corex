@@ -1820,3 +1820,42 @@ fn a_refresh_asked_for_while_another_is_read_runs_without_a_key() {
     session.send(b"q");
     assert!(session.wait_exit().success());
 }
+
+#[test]
+fn a_cached_walkthrough_opens_as_a_walkthrough_file() {
+    let repo = review();
+    let cache = TempDir::new().unwrap();
+    // The agent names its hunk by the prompt's alias.
+    let claude = fake_claude(
+        r#"echo "{\"type\":\"result\",\"is_error\":false,\"result\":\"\",\"structured_output\":{\"version\":4,\"kind\":\"narrative\",\"title\":\"T\",\"focus\":\"F.\",\"chapters\":[{\"id\":\"c\",\"title\":\"Core\",\"icon\":\"path\",\"blurb\":\"B.\",\"stops\":[{\"id\":\"s1\",\"title\":\"Cached stop\",\"importance\":\"normal\",\"prose\":\"P.\",\"hunkIds\":[\"h1\"],\"notes\":[{\"hunkId\":\"h1\",\"body\":\"A note.\"}]}]}]}}""#,
+    );
+    let program = claude.path().join("claude");
+    let env = [
+        ("REXVIEW_CLAUDE_PATH", program.to_str().unwrap()),
+        ("XDG_CACHE_HOME", cache.path().to_str().unwrap()),
+    ];
+    let mut session = Session::start_with(&repo, &["-w"], None, &TempDir::new().unwrap(), &env);
+    session.wait_for("Cached stop");
+    session.send(b"q");
+    assert!(session.wait_exit().success());
+
+    // As in Codiff, the cache names hunks by their real ids, so it opens as a file too.
+    let cached = std::fs::read_dir(cache.path().join("rexview/walkthroughs"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let text = std::fs::read_to_string(&cached).unwrap();
+    assert!(!text.contains("\"h1\""), "{text}");
+    let mut session = Session::start(
+        &repo,
+        &["--walkthrough-file", cached.to_str().unwrap()],
+        None,
+    );
+    session.wait_until("the cached walkthrough with its note", |frame| {
+        frame.contains("Cached stop") && frame.contains("A note.")
+    });
+    session.send(b"q");
+    assert!(session.wait_exit().success());
+}
