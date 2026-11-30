@@ -17,8 +17,7 @@ use crate::agent::{self, Progress, Settings};
 use crate::tui::{store, viewed};
 
 /// Bumped when a cached answer would no longer mean the same thing.
-// 2 names hunks by their real ids instead of the prompt's aliases.
-const CACHE_VERSION: &str = "2";
+const CACHE_VERSION: &str = "1";
 
 pub enum Update {
     Progress(Progress),
