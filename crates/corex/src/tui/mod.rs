@@ -128,7 +128,10 @@ pub fn run(
         });
     let _ = execute!(stdout(), DisableMouseCapture);
     ratatui::restore();
-    result
+    for failure in result? {
+        eprintln!("corex: {failure}");
+    }
+    Ok(())
 }
 
 /// What the event loop keeps besides the app: how to read the review again, and the
@@ -201,47 +204,61 @@ impl Session {
         }
     }
 
-    /// Takes the viewed marks GitHub has saved, and undoes one it couldn't.
-    fn take_saved(&mut self, app: &mut App) {
+    /// Takes the viewed marks GitHub has saved, and undoes one it couldn't, returning
+    /// why for each, since a later mark that works clears the bottom line's error.
+    fn take_saved(&mut self, app: &mut App) -> Vec<String> {
+        let mut failed = Vec::new();
         while let Some((saved, restore)) = self.viewed_sync.poll() {
             let change = &saved.change;
             match (saved.result, restore) {
                 (Ok(()), _) => app.saved_viewed(&change.path, change.viewed),
-                (Err(error), Some(marks)) => app.restore_viewed(&change.path, &marks, error),
+                (Err(error), Some(marks)) => {
+                    app.restore_viewed(&change.path, &marks, error);
+                    failed.extend(app.viewed_error.clone());
+                }
                 // A later mark of the same file decides what it ends up as.
                 (Err(_), None) => {}
             }
         }
+        failed
     }
 
-    /// Waits for GitHub to answer every viewed mark on its way, and takes the answers.
-    fn settle_viewed(&mut self, app: &mut App) {
+    /// Waits for GitHub to answer every viewed mark on its way, takes the answers, and
+    /// returns why each that failed did.
+    fn settle_viewed(&mut self, app: &mut App) -> Vec<String> {
+        let mut failed = Vec::new();
         while self.viewed_sync.busy() {
-            self.take_saved(app);
+            failed.extend(self.take_saved(app));
             std::thread::sleep(Duration::from_millis(50));
         }
+        failed
     }
 
     /// Takes GitHub's answer to what was sent, waiting for it when `wait` is set.
-    fn take_sent(&mut self, app: &mut App, wait: bool) {
-        let Some((_, _, receiver)) = &self.sending else {
-            return;
-        };
+    /// Returns why it failed, when it did, which a failure before may have said too.
+    fn take_sent(&mut self, app: &mut App, wait: bool) -> Option<String> {
+        let (_, _, receiver) = self.sending.as_ref()?;
         let result = match wait {
             true => receiver
                 .recv()
                 .unwrap_or_else(|_| Err("Sending stopped.".to_owned())),
             false => match receiver.try_recv() {
                 Ok(result) => result,
-                Err(mpsc::TryRecvError::Empty) => return,
+                Err(mpsc::TryRecvError::Empty) => return None,
                 Err(mpsc::TryRecvError::Disconnected) => Err("Sending stopped.".to_owned()),
             },
         };
         let (send, drafts, _) = self.sending.take().expect("sending");
         app.sending = false;
         match result {
-            Ok(()) => app.sent(send, &drafts),
-            Err(error) => app.send_failed(send, error),
+            Ok(()) => {
+                app.sent(send, &drafts);
+                None
+            }
+            Err(error) => {
+                app.send_failed(send, error.clone());
+                Some(error)
+            }
         }
     }
 
@@ -282,7 +299,13 @@ impl Session {
     }
 }
 
-fn event_loop(terminal: &mut DefaultTerminal, mut app: App, mut session: Session) -> Result<()> {
+/// Runs the review until the reviewer quits, and returns what went wrong with GitHub on
+/// the way out, which the terminal shows once it is back.
+fn event_loop(
+    terminal: &mut DefaultTerminal,
+    mut app: App,
+    mut session: Session,
+) -> Result<Vec<String>> {
     while !app.quit {
         while let Some(update) = session.generation.as_ref().and_then(Generation::poll) {
             if matches!(update, Update::Done(_)) {
@@ -470,14 +493,18 @@ fn event_loop(terminal: &mut DefaultTerminal, mut app: App, mut session: Session
         }
     }
     // A mark GitHub refuses after the reviewer quit is still undone, so it isn't saved.
-    session.settle_viewed(&mut app);
+    let mut failed = session.settle_viewed(&mut app);
     // Drafts GitHub took are cleared before quitting, so they aren't sent again.
-    session.take_sent(&mut app, true);
+    if let Some(error) = session.take_sent(&mut app, true) {
+        failed.push(format!(
+            "Could not send to GitHub: {error}. Your drafts are still saved."
+        ));
+    }
     // Quitting stops the agent, which the terminal hears about as an interruption.
     if session.generation.is_some() {
         report("idle", "Walkthrough stopped");
     }
-    Ok(())
+    Ok(failed)
 }
 
 /// Reads the walkthrough file at `path` and applies it to `state`, with Codiff's errors:
