@@ -3,7 +3,7 @@
 //! Whole files are marked from the tree, and walkthrough cards mark their hunks; a file
 //! whose hunks are all marked counts as viewed, as in Codiff.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use rexview_core::hunks::section_hunks;
@@ -279,18 +279,6 @@ impl Viewed {
     /// Marks or unmarks some hunks of a file.
     pub fn toggle_hunks(&mut self, file: &ChangedFile, fingerprint: &str, ids: &[String]) {
         let viewed = !self.hunks(file, fingerprint, ids);
-        self.set_hunks(file, fingerprint, ids, viewed);
-    }
-
-    /// Marks some hunks of a file as `viewed` or not, whatever their marks are now, which
-    /// another rexview's saved marks may have changed since the caller looked.
-    pub fn set_hunks(
-        &mut self,
-        file: &ChangedFile,
-        fingerprint: &str,
-        ids: &[String],
-        viewed: bool,
-    ) {
         self.mark(Mark::Hunks {
             file: file_key(file),
             all: hunk_ids(file).iter().map(|id| hunk_key(id)).collect(),
@@ -358,6 +346,38 @@ impl Marks {
 
     pub fn hunks(&self, ids: &[String]) -> bool {
         !ids.is_empty() && ids.iter().all(|id| self.hunks.contains(id))
+    }
+}
+
+/// Whether the reviewer folded or unfolded each file and card, by path and a card's
+/// hunks, which are none for a whole file. One the reviewer left alone is folded when it
+/// is viewed. As in Codiff, folds live only as long as rexview, marking a file or card
+/// lets its fold go, and so does a change to the file.
+#[derive(Debug, Clone, Default)]
+pub struct Folds(HashMap<(String, Vec<String>), bool>);
+
+impl Folds {
+    pub fn folded(&self, path: &str, hunks: &[String], viewed: bool) -> bool {
+        self.0
+            .iter()
+            .find(|((at, ids), _)| at == path && ids.as_slice() == hunks)
+            .map_or(viewed, |(_, folded)| *folded)
+    }
+
+    pub fn toggle(&mut self, path: &str, hunks: &[String], viewed: bool) {
+        let folded = self.folded(path, hunks, viewed);
+        self.0.insert((path.to_owned(), hunks.to_vec()), !folded);
+    }
+
+    /// Lets a fold go, so the file or card folds as its viewed mark says.
+    pub fn clear(&mut self, path: &str, hunks: &[String]) {
+        self.0
+            .retain(|(at, ids), _| !(at == path && ids.as_slice() == hunks));
+    }
+
+    /// Keeps the folds of the files `keep` accepts by path.
+    pub fn retain(&mut self, keep: impl Fn(&str) -> bool) {
+        self.0.retain(|(path, _), _| keep(path));
     }
 }
 

@@ -10,7 +10,7 @@ use rexview_core::walkthrough::{HunkGroup, Stop, Walkthrough};
 
 use super::rows::{Code, DiffStyle, Row, Rows, push_lines};
 use super::text::{sanitize, width, wrap};
-use super::viewed::Marks;
+use super::viewed::{Folds, Marks};
 
 pub const SUPPORT_PROSE: &str = "Supporting changes grouped outside the main sequence.";
 
@@ -67,6 +67,7 @@ pub fn build(
     style: DiffStyle,
     wrap_width: u16,
     marks: &Marks,
+    folds: &Folds,
 ) -> Rows {
     let places = places(files);
     let mut out = Rows {
@@ -82,6 +83,8 @@ pub fn build(
         largest: 0,
         note_width: usize::from(wrap_width).saturating_sub(2).max(1),
         marks,
+        folds,
+        files,
     };
 
     for (index, (_, stop)) in stops(walkthrough).into_iter().enumerate() {
@@ -116,6 +119,8 @@ struct Builder<'a> {
     /// The width notes wrap to.
     note_width: usize,
     marks: &'a Marks,
+    folds: &'a Folds,
+    files: &'a [ChangedFile],
 }
 
 impl Builder<'_> {
@@ -150,14 +155,16 @@ impl Builder<'_> {
             }
             let hunks: Vec<String> = run.iter().map(|(id, _)| (*id).to_owned()).collect();
             let viewed = self.marks.hunks(&hunks);
+            let folded = self.folds.folded(&self.files[file].path, &hunks, viewed);
             out.rows.push(Row::Card {
                 file,
                 section,
                 count,
                 hunks,
                 viewed,
+                folded,
             });
-            if viewed {
+            if folded {
                 out.rows.push(Row::Spacer);
                 continue;
             }

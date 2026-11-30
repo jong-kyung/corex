@@ -1,5 +1,6 @@
 //! Review state and input handling, kept apart from drawing so it can be tested.
 
+use std::collections::HashMap;
 use std::time::Instant;
 
 use ratatui::crossterm::event::{
@@ -17,7 +18,8 @@ use super::keys::{Action, Keymap};
 use super::narrative::{self, Outline};
 use super::rows::{self, Code, DiffStyle, Row, Rows};
 use super::tree::{self, Entry};
-use super::viewed::{self, Change, FileMarks, Marks, Viewed};
+use super::view;
+use super::viewed::{self, Change, FileMarks, Folds, Marks, Viewed};
 use crate::agent::Progress;
 use crate::ask::Target;
 use crate::generation::Update;
@@ -154,6 +156,7 @@ pub struct App {
     /// Each file's fingerprint, which viewed marks are checked against.
     fingerprints: Vec<String>,
     pub marks: Marks,
+    pub folds: Folds,
     /// The first item of each chapter, then the support item.
     chapter_starts: Vec<usize>,
     pub tree: Vec<Entry>,
@@ -166,6 +169,9 @@ pub struct App {
     /// split diff.
     pub cursor: usize,
     pub cursor_old: bool,
+    /// Whether the wheel scrolled away from the cursor, over rows that don't take it, so
+    /// the view stays until the cursor moves.
+    cursor_away: bool,
     /// How many cells the code is scrolled sideways.
     pub scroll_x: usize,
     /// The item highlighted in the sidebar: a file in the tree, a stop in the walkthrough.
@@ -291,7 +297,7 @@ impl App {
             .as_ref()
             .map_or(&[][..], |pull_request| &pull_request.comments[..]);
         let threads = comments::threads(comments);
-        let mut rows = rows::build(&state.files, &code, style, &marks);
+        let mut rows = rows::build(&state.files, &code, style, &marks, &Folds::default());
         let drafts = Drafts::in_memory();
         comments::attach(
             &mut rows,
@@ -314,6 +320,7 @@ impl App {
             viewed,
             fingerprints,
             marks,
+            folds: Folds::default(),
             chapter_starts: Vec::new(),
             code,
             palette: Palette::new(mode),
@@ -326,6 +333,7 @@ impl App {
             style,
             scroll: 0,
             cursor: 0,
+            cursor_away: false,
             cursor_old: false,
             scroll_x: 0,
             selected: 0,
@@ -405,6 +413,24 @@ impl App {
         // A message such as "Review submitted." outlives the refresh it asked for.
         next.notice = self.notice.take();
         next.drafts = std::mem::replace(&mut self.drafts, Drafts::in_memory());
+        // A file that changed unfolds, as in Codiff.
+        let was: HashMap<&str, &str> = self
+            .state
+            .files
+            .iter()
+            .zip(&self.fingerprints)
+            .map(|(file, fingerprint)| (file.path.as_str(), fingerprint.as_str()))
+            .collect();
+        let now: HashMap<&str, &str> = next
+            .state
+            .files
+            .iter()
+            .zip(&next.fingerprints)
+            .map(|(file, fingerprint)| (file.path.as_str(), fingerprint.as_str()))
+            .collect();
+        next.folds = std::mem::take(&mut self.folds);
+        next.folds
+            .retain(|path| was.get(path).is_some_and(|was| now.get(path) == Some(was)));
         next.rebuild();
         next.asked = self.asked.take();
         next.questions = self.questions;
@@ -433,6 +459,7 @@ impl App {
             self.style,
             width,
             &self.marks,
+            &self.folds,
         );
         self.attach_comments(&mut rows, false);
         self.selection = None;
@@ -464,7 +491,7 @@ impl App {
         self.view = View::Walkthrough;
         self.outline_width = 0;
         (self.scroll, self.scroll_x, self.selected, self.tree_scroll) = (0, 0, 0, 0);
-        self.cursor = 0;
+        self.cursor = self.snap(0, true);
         self.reveal_selection = true;
     }
 
@@ -610,6 +637,10 @@ impl App {
     /// Scrolls just enough to show the cursor, as after a resize or a rebuild.
     pub fn reveal_cursor(&mut self) {
         self.cursor = self.cursor.min(self.last_row());
+        if self.cursor_away {
+            self.scroll = self.scroll.min(self.max_scroll());
+            return;
+        }
         if self.cursor < self.scroll {
             self.scroll = self.cursor;
         }
@@ -617,11 +648,88 @@ impl App {
             self.scroll = self.cursor + 1 - self.page();
         }
         self.scroll = self.scroll.min(self.max_scroll());
+        // The header held at the top covers the first row.
+        if self.cursor == self.scroll && self.sticky().is_some() {
+            self.scroll -= 1;
+        }
     }
 
-    /// Puts the cursor on `row` without keeping a margin, as a click does.
-    fn move_cursor(&mut self, row: usize) {
+    /// The header a file's or card's rows belong to, if `row` is in one.
+    pub fn header_of(&self, row: usize) -> Option<usize> {
+        self.rows
+            .rows
+            .get(..=row)?
+            .iter()
+            .enumerate()
+            .rev()
+            .find_map(|(above, row)| match row {
+                Row::File(_) | Row::Card { .. } => Some(Some(above)),
+                Row::StopTitle(_) | Row::SupportTitle | Row::Prose(_) => Some(None),
+                _ => None,
+            })?
+    }
+
+    /// The header held at the top of the diff while its file or card scrolls under it,
+    /// as in Codiff, when the first row on screen isn't a header.
+    pub fn sticky(&self) -> Option<usize> {
+        self.header_of(self.scroll)
+            .filter(|header| *header != self.scroll)
+    }
+
+    /// The row a cursor moved onto new rows rests on: the nearest one at or above `row`
+    /// that takes it within the selected item, or else its first, so it stays in the item
+    /// the sidebar shows.
+    fn settle(&self, row: usize) -> usize {
+        let start = self
+            .rows
+            .item_starts
+            .get(self.selected)
+            .copied()
+            .unwrap_or(0);
+        let end = self
+            .rows
+            .item_starts
+            .get(self.selected + 1)
+            .copied()
+            .unwrap_or(self.rows.rows.len());
+        match self.snap(row, false) {
+            at if (start..end).contains(&at) => at,
+            _ => self.snap(start, true),
+        }
+    }
+
+    /// The row nearest `row` that the cursor can rest on, looking forward first or
+    /// backward first. Only headers, code, and comments take the cursor, since nothing
+    /// can be done on the rest, such as a walkthrough's prose.
+    fn snap(&self, row: usize, forward: bool) -> usize {
+        let takes = |at: &usize| {
+            matches!(
+                self.rows.rows[*at],
+                Row::File(_)
+                    | Row::Card { .. }
+                    | Row::Line(_)
+                    | Row::Pair(..)
+                    | Row::Comment { .. }
+            )
+        };
         let row = row.min(self.last_row());
+        if self.rows.rows.is_empty() {
+            return row;
+        }
+        let ahead = || (row..self.rows.rows.len()).find(takes);
+        let behind = || (0..=row).rev().find(takes);
+        match forward {
+            true => ahead().or_else(behind),
+            false => behind().or_else(ahead),
+        }
+        .unwrap_or(row)
+    }
+
+    /// Puts the cursor on `row`, or the next row that takes it, without keeping a
+    /// margin, as a click does.
+    fn move_cursor(&mut self, row: usize) {
+        self.cursor_away = false;
+        let row = self.snap(row, true);
         // A jump out of the selected hunk lets the selection go.
         if self
             .selection
@@ -655,10 +763,14 @@ impl App {
             }
             delta = next as isize - self.cursor as isize;
         }
-        self.cursor = self
-            .cursor
-            .saturating_add_signed(delta)
-            .min(self.last_row());
+        let next = self.snap(
+            self.cursor
+                .saturating_add_signed(delta)
+                .min(self.last_row()),
+            delta > 0,
+        );
+        delta = next as isize - self.cursor as isize;
+        self.cursor = next;
         let (page, margin) = (self.page(), self.margin());
         if delta < 0 && self.cursor < self.scroll + margin {
             self.scroll = self.cursor.saturating_sub(margin);
@@ -676,7 +788,9 @@ impl App {
             .scroll
             .saturating_add_signed(delta)
             .min(self.max_scroll());
-        self.move_cursor(self.cursor.saturating_add_signed(delta));
+        // Up stays up, so a page of prose between two cards doesn't send it back.
+        let row = self.snap(self.cursor.saturating_add_signed(delta), delta > 0);
+        self.move_cursor(row);
     }
 
     /// Scrolls the view alone, as the wheel does, and pulls the cursor back on screen
@@ -695,7 +809,15 @@ impl App {
             true => self.last_row(),
             false => (self.scroll + self.page()).saturating_sub(margin + 1),
         };
-        self.move_cursor(self.cursor.clamp(low, high.max(low)));
+        let high = high.max(low);
+        let row = self.cursor.clamp(low, high);
+        // Over rows that don't take the cursor, such as long prose, it stays behind
+        // rather than pull the view back.
+        let row = self.snap(row, row > self.cursor);
+        match (low..=high).contains(&row) {
+            true => self.move_cursor(row),
+            false => self.cursor_away = true,
+        }
     }
 
     /// Puts `row` at the top of the screen with the cursor on it, as moving to a file,
@@ -741,7 +863,7 @@ impl App {
         let current = self.selected;
         let target = match forward {
             true => (current + 1).min(self.items() - 1),
-            false if self.rows.item_starts[current] < self.cursor => current,
+            false if self.item_scrolled() => current,
             false => current.saturating_sub(1),
         };
         self.select_file(target);
@@ -798,12 +920,12 @@ impl App {
         }
     }
 
-    /// Whether the cursor is past the start of the selected item.
+    /// Whether the cursor is past the first row of the selected item it can rest on.
     fn item_scrolled(&self) -> bool {
         self.rows
             .item_starts
             .get(self.selected)
-            .is_some_and(|&start| start < self.cursor)
+            .is_some_and(|&start| self.snap(start, true) < self.cursor)
     }
 
     fn build_walkthrough_rows(&self, width: u16) -> Option<Rows> {
@@ -815,6 +937,7 @@ impl App {
             self.style,
             width,
             &self.marks,
+            &self.folds,
         );
         self.attach_comments(&mut rows, false);
         Some(rows)
@@ -1061,6 +1184,7 @@ impl App {
         // The row a selection began at may hold other text now.
         self.selection = None;
         self.rows = rows;
+        self.cursor = self.settle(self.cursor);
     }
 
     pub fn set_style(&mut self, style: DiffStyle) {
@@ -1068,9 +1192,8 @@ impl App {
         self.rebuild();
     }
 
-    /// Marks or unmarks what the cursor is on: a file in the tree, a card in the
-    /// walkthrough, or every card of a stop from its title or prose. A stop's cards are
-    /// all unmarked when all are viewed, and marked otherwise.
+    /// Marks or unmarks what the cursor is on: a file in the tree, or a card in the
+    /// walkthrough.
     fn toggle_viewed(&mut self) {
         match self.view {
             View::Tree => {
@@ -1081,62 +1204,23 @@ impl App {
                 self.cursor = self.rows.item_starts[file];
                 self.toggle_file_viewed(file);
             }
-            View::Walkthrough if let Some(header) = self.card_at(self.cursor) => {
-                self.cursor = header;
-                self.click_header(header);
-            }
             View::Walkthrough => {
-                let Some(&start) = self.rows.item_starts.get(self.selected) else {
-                    return;
-                };
-                let end = self
-                    .rows
-                    .item_starts
-                    .get(self.selected + 1)
-                    .copied()
-                    .unwrap_or(self.rows.rows.len());
-                let cards: Vec<(usize, Vec<String>, bool)> = self.rows.rows[start..end]
-                    .iter()
-                    .filter_map(|row| match row {
-                        Row::Card {
-                            file,
-                            hunks,
-                            viewed,
-                            ..
-                        } => Some((*file, hunks.clone(), *viewed)),
-                        _ => None,
-                    })
-                    .collect();
-                // Every card goes the way decided once, also those already that way here,
-                // since saving one card takes in what another rexview saved for the others.
-                let all_viewed = cards.iter().all(|(_, _, viewed)| *viewed);
-                let before = self.viewed.clone();
-                for (file, hunks, _) in cards {
-                    self.viewed.set_hunks(
-                        &self.state.files[file],
-                        &self.fingerprints[file],
-                        &hunks,
-                        !all_viewed,
-                    );
+                if let Some(header) = self.card_at(self.cursor) {
+                    self.cursor = header;
+                    self.toggle_header_viewed(header);
                 }
-                self.refresh_marks(&before);
             }
         }
     }
 
     /// The header row of the walkthrough card that `row` is in, if any.
     fn card_at(&self, row: usize) -> Option<usize> {
-        let start = self.rows.item_starts.get(self.file_at(row)?).copied()?;
-        (start..=row)
-            .rev()
-            .find_map(|above| match self.rows.rows.get(above)? {
-                Row::Card { .. } => Some(Some(above)),
-                Row::StopTitle(_) | Row::SupportTitle => Some(None),
-                _ => None,
-            })?
+        self.header_of(row)
+            .filter(|header| matches!(self.rows.rows[*header], Row::Card { .. }))
     }
 
     fn toggle_file_viewed(&mut self, file: usize) {
+        self.folds.clear(&self.state.files[file].path, &[]);
         let before = self.viewed.clone();
         self.viewed
             .toggle_file(&self.state.files[file], &self.fingerprints[file]);
@@ -1193,11 +1277,12 @@ impl App {
         ));
     }
 
-    /// A click on a file or card header toggles that file or card, like a checkbox.
-    fn click_header(&mut self, row: usize) {
+    /// Marks or unmarks the file or card whose header is `row`, as its checkbox does.
+    fn toggle_header_viewed(&mut self, row: usize) {
         match self.rows.rows.get(row).cloned() {
             Some(Row::File(file)) => self.toggle_file_viewed(file),
             Some(Row::Card { file, hunks, .. }) => {
+                self.folds.clear(&self.state.files[file].path, &hunks);
                 let before = self.viewed.clone();
                 self.viewed
                     .toggle_hunks(&self.state.files[file], &self.fingerprints[file], &hunks);
@@ -1207,11 +1292,41 @@ impl App {
         }
     }
 
+    /// Folds or unfolds the file or card the cursor is in, from its header.
+    fn toggle_fold(&mut self) {
+        let Some(header) = self.header_of(self.cursor) else {
+            return;
+        };
+        self.cursor = header;
+        let (path, hunks, viewed) = match &self.rows.rows[header] {
+            Row::File(file) => (
+                &self.state.files[*file].path,
+                &[][..],
+                self.marks.files[*file],
+            ),
+            Row::Card {
+                file,
+                hunks,
+                viewed,
+                ..
+            } => (&self.state.files[*file].path, &hunks[..], *viewed),
+            _ => return,
+        };
+        self.folds.toggle(path, hunks, viewed);
+        self.rebuild();
+    }
+
     /// Rebuilds the rows of both views after the style or the viewed marks change.
     fn rebuild(&mut self) {
         // The rows a selection began at may move.
         self.selection = None;
-        let mut tree = rows::build(&self.state.files, &self.code, self.style, &self.marks);
+        let mut tree = rows::build(
+            &self.state.files,
+            &self.code,
+            self.style,
+            &self.marks,
+            &self.folds,
+        );
         self.attach_comments(&mut tree, true);
         let (active, stashed) = match self.view {
             View::Tree => {
@@ -1236,6 +1351,7 @@ impl App {
         self.scroll = rebase(&self.rows, &active, self.scroll, self.selected);
         self.cursor = rebase(&self.rows, &active, self.cursor, self.selected);
         self.rows = active;
+        self.cursor = self.settle(self.cursor);
         self.reveal_cursor();
     }
 
@@ -1255,6 +1371,9 @@ impl App {
         };
         self.scroll_x = 0;
         self.reveal_selection = true;
+        // The hidden view's cursor was rebased onto rows that may not take it.
+        self.cursor = self.settle(self.cursor);
+        self.reveal_cursor();
     }
 
     pub fn handle_key(&mut self, key: KeyEvent) {
@@ -1316,6 +1435,8 @@ impl App {
         let Some(action) = self.keymap.action(key) else {
             return;
         };
+        // A key acts on the cursor, so it comes back into view to show what it acted on.
+        self.cursor_away = false;
         let half_page = (self.page() / 2) as isize;
         match action {
             Action::Quit => self.quit = true,
@@ -1339,6 +1460,7 @@ impl App {
             }
             Action::ToggleView => self.toggle_view(),
             Action::ToggleViewed => self.toggle_viewed(),
+            Action::ToggleCollapse => self.toggle_fold(),
             Action::Regenerate => self.regenerate = self.may_regenerate(),
             Action::Refresh => self.refresh = true,
             Action::Ask => {
@@ -1528,14 +1650,30 @@ impl App {
             }
             MouseEventKind::Down(MouseButton::Left) if self.diff_area.contains(position) => {
                 self.focus = Focus::Diff;
-                let row = self.scroll + usize::from(mouse.row - self.diff_area.y);
-                if row > self.last_row() {
+                let row = match (mouse.row == self.diff_area.y, self.sticky()) {
+                    (true, Some(header)) => header,
+                    _ => self.scroll + usize::from(mouse.row - self.diff_area.y),
+                };
+                if row >= self.rows.rows.len() || self.snap(row, true) != row {
+                    return;
+                }
+                // A header's checkbox marks it viewed, and the rest of it folds it.
+                if matches!(self.rows.rows[row], Row::File(_) | Row::Card { .. }) {
+                    self.move_cursor(row);
+                    let count = match &self.rows.rows[row] {
+                        Row::Card { count, .. } => *count,
+                        Row::File(file) => self.counts[*file],
+                        _ => LineCount::default(),
+                    };
+                    match view::on_checkbox(count, self.diff_area.right() - mouse.column) {
+                        true => self.toggle_header_viewed(row),
+                        false => self.toggle_fold(),
+                    }
                     return;
                 }
                 self.cursor_old = self.style == DiffStyle::Split
                     && mouse.column < self.diff_area.x + self.diff_area.width / 2;
                 self.move_cursor(row);
-                self.click_header(row);
                 // A click on code asks about that line, on the side clicked.
                 if let Some(target) = self.target_at(row, self.cursor_old) {
                     let title = format!("Ask {} about {}", self.agent, target.label());

@@ -10,7 +10,7 @@ use rexview_core::repo::{ChangedFile, FileStatus, LoadState, ReviewState, Sectio
 use super::app::{App, Focus};
 use super::highlight::Mode;
 use super::keys::Keymap;
-use super::rows::DiffStyle;
+use super::rows::{DiffStyle, Row};
 use super::view;
 use super::viewed::Viewed;
 
@@ -151,6 +151,14 @@ fn empty_review() {
     assert!(screen.contains("No changes to review."));
     press(&mut app, KeyCode::Char('n'));
     press(&mut app, KeyCode::Char(']'));
+    press(&mut app, KeyCode::Char('z'));
+    press(&mut app, KeyCode::Char('v'));
+    app.handle_mouse(MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: app.diff_area.x + 2,
+        row: app.diff_area.y,
+        modifiers: KeyModifiers::NONE,
+    });
     press(&mut app, KeyCode::Tab);
     press(&mut app, KeyCode::Char('G'));
 }
@@ -173,7 +181,12 @@ fn keys_move_between_files_and_hunks() {
     assert_eq!(app.scroll, starts[0]);
 
     press(&mut app, KeyCode::Char(']'));
-    assert_eq!(app.scroll, app.rows.hunk_starts[0]);
+    assert_eq!(app.cursor, app.rows.hunk_starts[0]);
+    assert_eq!(
+        app.scroll + 1,
+        app.rows.hunk_starts[0],
+        "the file's header held at the top leaves the hunk in view"
+    );
     press(&mut app, KeyCode::Char('s'));
     assert_eq!(
         (app.style, app.selected),
@@ -616,6 +629,7 @@ fn switching_style_in_one_view_keeps_the_other_views_place() {
     press(&mut app, KeyCode::Char('n'));
     press(&mut app, KeyCode::Char('j'));
     assert_eq!(app.selected, 1);
+    let offset = app.cursor - app.rows.item_starts[1];
 
     press(&mut app, KeyCode::Char('w'));
     press(&mut app, KeyCode::Char('s'));
@@ -628,7 +642,11 @@ fn switching_style_in_one_view_keeps_the_other_views_place() {
         "row {} is inside the second stop, rows {start}..{end}",
         app.cursor
     );
-    assert_eq!(app.cursor, start + 1, "the offset into the stop survives");
+    assert_eq!(
+        app.cursor,
+        start + offset,
+        "the offset into the stop survives"
+    );
 }
 
 #[test]
@@ -665,7 +683,7 @@ fn viewed_files_collapse_in_the_tree() {
     let screen = render(&mut app, 110, 30);
     assert!(app.marks.files[1], "the file on top, src/lib.rs, is viewed");
     assert!(app.rows.rows.len() < rows, "its rows collapse");
-    assert!(screen.contains("▸ src/lib.rs") && screen.contains("✓ viewed"));
+    assert!(screen.contains("▸ src/lib.rs") && screen.contains("[✓] Viewed"));
     assert!(screen.contains("✓ lib.rs"), "the tree marks it");
 
     press(&mut app, KeyCode::Char('v'));
@@ -674,48 +692,147 @@ fn viewed_files_collapse_in_the_tree() {
 }
 
 #[test]
-fn viewed_stops_and_clicked_cards_mark_hunks_and_the_tree_follows() {
+fn card_checkboxes_mark_hunks_and_the_rest_of_a_header_folds() {
     let mut app = walkthrough_app();
     render(&mut app, 110, 40);
-    // The second stop has two cards for src/lib.rs: staged, then unstaged.
+    let click = |app: &mut App, line: &str, column: u16| {
+        let screen = render(app, 110, 40);
+        let row = screen.lines().position(|text| text.contains(line)).unwrap();
+        app.handle_mouse(MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column,
+            row: row as u16,
+            modifiers: KeyModifiers::NONE,
+        });
+        render(app, 110, 40)
+    };
+    // The checkbox comes before the line counts, so it is found by its text.
+    let screen = render(&mut app, 110, 40);
+    let checkbox = checkbox_column(screen.lines().find(|line| line.contains("Viewed")).unwrap());
+    // The second stop has two cards for src/lib.rs: staged, then unstaged. Its title and
+    // prose don't take the cursor, so it rests on the first card.
     press(&mut app, KeyCode::Char('n'));
     press(&mut app, KeyCode::Char('v'));
-    assert!(
-        app.marks.files[1],
-        "both of the stop's cards cover the whole file"
-    );
     let screen = render(&mut app, 110, 40);
-    let staged = screen
-        .lines()
-        .position(|line| line.contains("▸ src/lib.rs · staged"))
-        .unwrap();
+    assert!(!app.marks.files[1], "only the staged card is viewed");
+    assert!(screen.contains("▸ src/lib.rs · staged"), "{screen}");
+
+    // The line counts after the checkbox fold, as the rest of the header does.
+    let counts = app.diff_area.right() - 2;
+    let screen = click(&mut app, "▾ src/lib.rs · unstaged", counts);
+    assert!(!app.marks.files[1] && screen.contains("▸ src/lib.rs · unstaged"));
+    // The unstaged card's checkbox marks it, and with it the whole file.
+    let screen = click(&mut app, "▸ src/lib.rs · unstaged", checkbox);
+    assert!(app.marks.files[1]);
     assert!(screen.contains("▸ src/lib.rs · unstaged"));
 
-    // Clicking a card header toggles just that card.
-    app.handle_mouse(MouseEvent {
-        kind: MouseEventKind::Down(MouseButton::Left),
-        column: 60,
-        row: staged as u16,
-        modifiers: KeyModifiers::NONE,
-    });
+    // The rest of a header unfolds a viewed card, and z folds it again.
+    let screen = click(&mut app, "▸ src/lib.rs · staged", 60);
+    assert!(app.marks.files[1], "unfolding leaves it viewed");
+    assert!(screen.contains("▾ src/lib.rs · staged"), "{screen}");
+    press(&mut app, KeyCode::Char('z'));
     let screen = render(&mut app, 110, 40);
-    assert!(!app.marks.files[1]);
-    assert!(screen.contains("▾ src/lib.rs · staged") && screen.contains("▸ src/lib.rs · unstaged"));
+    assert!(screen.contains("▸ src/lib.rs · staged"));
 
-    press(&mut app, KeyCode::Char('v'));
-    assert!(
-        app.marks.files[1],
-        "a stop with an unviewed card is marked whole"
-    );
     press(&mut app, KeyCode::Char('w'));
     let screen = render(&mut app, 110, 40);
     assert!(
         screen.contains("▸ src/lib.rs"),
-        "the tree shows the file collapsed"
+        "the tree shows the file folded"
     );
-    press(&mut app, KeyCode::Char('w'));
+    // A viewed file unfolds and stays viewed, and unmarking it lets the fold go.
+    let screen = click(&mut app, "▸ src/lib.rs", 60);
+    assert!(
+        app.marks.files[1] && screen.contains("▾ src/lib.rs"),
+        "{screen}"
+    );
     press(&mut app, KeyCode::Char('v'));
-    assert!(!app.marks.files[1], "a fully viewed stop is unmarked");
+    press(&mut app, KeyCode::Char('v'));
+    let screen = render(&mut app, 110, 40);
+    assert!(
+        app.marks.files[1] && screen.contains("▸ src/lib.rs"),
+        "marking it again folds it"
+    );
+}
+
+#[test]
+fn folding_leaves_viewed_alone_and_lapses_when_the_file_changes() {
+    let mut app = app(DiffStyle::Unified);
+    render(&mut app, 110, 30);
+    press(&mut app, KeyCode::Char('n'));
+    let rows = app.rows.rows.len();
+    press(&mut app, KeyCode::Char('j'));
+    press(&mut app, KeyCode::Char('z'));
+    let screen = render(&mut app, 110, 30);
+    assert!(!app.marks.files[1], "folding marks nothing");
+    assert!(app.rows.rows.len() < rows);
+    assert!(screen.contains("▸ src/lib.rs") && screen.contains("[ ] Viewed"));
+    assert_eq!(
+        app.cursor, app.rows.item_starts[1],
+        "the cursor rests on the header"
+    );
+
+    // A refresh keeps the fold of a file that didn't change, and lets go of one that did.
+    app.reload(review());
+    assert!(render(&mut app, 110, 30).contains("▸ src/lib.rs"));
+    let mut changed = review();
+    changed.files[1].sections[1].patch.push_str("+pub mod d;\n");
+    app.reload(changed);
+    assert!(render(&mut app, 110, 30).contains("▾ src/lib.rs"));
+}
+
+#[test]
+fn the_header_of_the_file_being_read_stays_at_the_top() {
+    let mut app = app(DiffStyle::Unified);
+    render(&mut app, 110, 12);
+    let main = app.rows.item_starts[2];
+    // Two rows into src/main.rs, the top row shows its header.
+    app.scroll = main + 2;
+    app.cursor = main + 4;
+    let screen = render(&mut app, 110, 12);
+    let top = screen.lines().nth(1).unwrap();
+    assert!(
+        top.contains("▾ src/main.rs") && top.contains("[ ] Viewed"),
+        "{screen}"
+    );
+
+    // Clicking its checkbox marks the file, as on the header itself.
+    app.handle_mouse(MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: checkbox_column(top),
+        row: app.diff_area.y,
+        modifiers: KeyModifiers::NONE,
+    });
+    assert!(app.marks.files[2]);
+    assert_eq!(app.cursor, app.rows.item_starts[2]);
+}
+
+#[test]
+fn walkthrough_prose_takes_no_cursor_and_the_wheel_reads_it() {
+    let mut app = walkthrough_app();
+    render(&mut app, 110, 40);
+    assert!(
+        matches!(app.rows.rows[app.cursor], Row::Card { .. }),
+        "the walkthrough opens on its first card, past the stop's title and prose"
+    );
+    // Clicking prose does nothing.
+    let cursor = app.cursor;
+    app.handle_mouse(MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: 60,
+        row: app.diff_area.y + 1,
+        modifiers: KeyModifiers::NONE,
+    });
+    assert_eq!(app.cursor, cursor);
+    assert!(app.composer.is_none());
+
+    // Moving up from the second stop's first card steps over its prose to the first
+    // stop's code.
+    press(&mut app, KeyCode::Char('n'));
+    let card = app.cursor;
+    press(&mut app, KeyCode::Char('k'));
+    assert!(matches!(app.rows.rows[app.cursor], Row::Line(_)));
+    assert!(app.selected == 0 && app.cursor < card);
 }
 
 #[test]
@@ -907,12 +1024,32 @@ fn the_cursor_moves_and_the_view_keeps_a_margin() {
     let mut app = app(DiffStyle::Unified);
     render(&mut app, 110, 12);
     let page = usize::from(app.diff_area.height);
-    for step in 1..=page {
+    // Headers, code, and comments take the cursor, and the rest is stepped over, such as
+    // the binary file's note and the blank row after it.
+    let takes: Vec<usize> = app
+        .rows
+        .rows
+        .iter()
+        .enumerate()
+        .filter(|(_, row)| {
+            matches!(
+                row,
+                Row::File(_)
+                    | Row::Card { .. }
+                    | Row::Line(_)
+                    | Row::Pair(..)
+                    | Row::Comment { .. }
+            )
+        })
+        .map(|(index, _)| index)
+        .collect();
+    assert_eq!(takes[..3], [0, 3, 5]);
+    for (step, &cursor) in takes.iter().enumerate().skip(1).take(page) {
         press(&mut app, KeyCode::Char('j'));
-        assert_eq!(app.cursor, step);
+        assert_eq!(app.cursor, cursor);
         assert_eq!(
             app.scroll,
-            (step + 3 + 1).saturating_sub(page),
+            (cursor + 3 + 1).saturating_sub(page),
             "after {step} steps"
         );
     }
@@ -1017,11 +1154,6 @@ fn viewed_in_a_walkthrough_follows_the_cursor() {
         ),
         "the cursor rests on the collapsed card"
     );
-
-    // From the stop's title, v takes the whole stop.
-    press(&mut app, KeyCode::Char('p'));
-    press(&mut app, KeyCode::Char('v'));
-    assert!(app.marks.files[1]);
 }
 
 #[test]
@@ -1845,52 +1977,6 @@ fn the_bottom_line_says_when_drafts_cant_be_saved() {
 }
 
 #[test]
-fn marking_a_stop_marks_every_card_whatever_another_rexview_marked() {
-    use super::viewed::{Viewed, fingerprint};
-    let directory = tempfile::TempDir::new().unwrap();
-    let store = directory.path().join("viewed.json");
-    let mut app = walkthrough_app();
-    app.viewed = Viewed::load(Some(store.clone()), &app.state.root);
-    render(&mut app, 110, 40);
-    // Another rexview marks the stop's second card, the unstaged one of src/lib.rs.
-    let lib = app.state.files[1].clone();
-    Viewed::load(Some(store.clone()), &app.state.root).toggle_hunks(
-        &lib,
-        &fingerprint(&lib),
-        &["src/lib.rs:unstaged:h1".to_owned()],
-    );
-    press(&mut app, KeyCode::Char('n'));
-    press(&mut app, KeyCode::Char('v'));
-    assert!(app.marks.files[1], "both cards are viewed");
-    let saved = Viewed::load(Some(store), &app.state.root);
-    assert!(saved.file(&lib, &fingerprint(&lib)));
-}
-
-#[test]
-fn marking_a_stop_marks_a_card_another_rexview_unmarked() {
-    use super::viewed::{Viewed, fingerprint};
-    let directory = tempfile::TempDir::new().unwrap();
-    let store = directory.path().join("viewed.json");
-    let state = review();
-    let lib = state.files[1].clone();
-    let staged = ["src/lib.rs:staged:h1".to_owned()];
-    // This rexview starts with the stop's first card viewed and the second not.
-    Viewed::load(Some(store.clone()), &state.root).toggle_hunks(&lib, &fingerprint(&lib), &staged);
-    let mut app = walkthrough_app_with(Viewed::load(Some(store.clone()), &state.root));
-    // Another rexview unmarks the first card.
-    Viewed::load(Some(store.clone()), &app.state.root).toggle_hunks(
-        &lib,
-        &fingerprint(&lib),
-        &staged,
-    );
-    render(&mut app, 110, 40);
-    press(&mut app, KeyCode::Char('n'));
-    press(&mut app, KeyCode::Char('v'));
-    assert!(app.marks.files[1], "both cards are viewed");
-    assert!(Viewed::load(Some(store), &app.state.root).file(&lib, &fingerprint(&lib)));
-}
-
-#[test]
 fn a_range_whose_first_line_left_its_hunk_shows_once_as_outdated() {
     let mut app = pull_request_app(Vec::new());
     let mut drafts = super::comments::Drafts::in_memory();
@@ -1924,4 +2010,115 @@ fn a_range_whose_first_line_left_its_hunk_shows_once_as_outdated() {
     move_to(&mut app, card);
     press(&mut app, KeyCode::Char('P'));
     assert!(app.send.is_none());
+}
+
+/// A walkthrough whose second stop has prose taller than a short screen.
+fn long_prose_app() -> App {
+    let state = review();
+    let prose = "A stop with a lot to say. ".repeat(120);
+    let input = serde_json::json!({ "chapters": [{ "id": "c", "stops": [
+        { "hunkIds": ["src/main.rs:unstaged:h1"], "prose": "Short." },
+        { "hunkIds": ["README.md:unstaged:h1"], "prose": prose }
+    ] }] });
+    let walkthrough = rexview_core::walkthrough::normalize(&input, &state.files).unwrap();
+    App::new(
+        state,
+        "Local changes".into(),
+        DiffStyle::Unified,
+        Keymap::default(),
+        Mode::Dark,
+        Some(walkthrough),
+        Viewed::in_memory(),
+    )
+}
+
+#[test]
+fn paging_up_crosses_prose_taller_than_the_screen() {
+    for key in [KeyCode::PageUp, KeyCode::Char('u')] {
+        let mut app = long_prose_app();
+        render(&mut app, 110, 12);
+        press(&mut app, KeyCode::Char('n'));
+        assert!(matches!(app.rows.rows[app.cursor], Row::Card { .. }));
+        let card = app.cursor;
+        let modifiers = match key {
+            KeyCode::Char(_) => KeyModifiers::CONTROL,
+            _ => KeyModifiers::NONE,
+        };
+        app.handle_key(KeyEvent::new(key, modifiers));
+        render(&mut app, 110, 12);
+        assert!(
+            app.cursor < card && app.selected == 0,
+            "{key:?} moves to the first stop, not back to row {card}: row {}",
+            app.cursor
+        );
+    }
+}
+
+#[test]
+fn the_wheel_reads_prose_taller_than_the_screen() {
+    let mut app = long_prose_app();
+    render(&mut app, 110, 12);
+    let second = app.rows.item_starts[1];
+    for _ in 0..10 {
+        app.handle_mouse(MouseEvent {
+            kind: MouseEventKind::ScrollDown,
+            column: 60,
+            row: 5,
+            modifiers: KeyModifiers::NONE,
+        });
+        render(&mut app, 110, 12);
+    }
+    assert!(
+        app.scroll > second + 10,
+        "the view moved into the prose, at row {} of a stop starting at {second}",
+        app.scroll
+    );
+    // A key brings the cursor back into view, even one that doesn't move it.
+    press(&mut app, KeyCode::Char('z'));
+    render(&mut app, 110, 12);
+    assert!((app.scroll..app.scroll + usize::from(app.diff_area.height)).contains(&app.cursor));
+}
+
+#[test]
+fn narrowing_keeps_the_cursor_in_its_stop() {
+    let mut app = walkthrough_app();
+    render(&mut app, 110, 40);
+    press(&mut app, KeyCode::Char('n'));
+    assert_eq!(app.selected, 1);
+    // The stop's prose wraps to more rows, where the cursor's old offset now lands.
+    render(&mut app, 45, 40);
+    let (start, end) = (app.rows.item_starts[1], app.rows.item_starts[2]);
+    assert_eq!(app.selected, 1);
+    assert!(
+        (start..end).contains(&app.cursor) && matches!(app.rows.rows[app.cursor], Row::Card { .. }),
+        "row {} of the stop's rows {start}..{end}",
+        app.cursor
+    );
+}
+
+#[test]
+fn a_folded_card_stays_folded_when_its_file_is_marked_in_the_tree() {
+    let mut app = walkthrough_app();
+    render(&mut app, 110, 40);
+    // The first stop's card, src/main.rs, folds without being viewed.
+    press(&mut app, KeyCode::Char('z'));
+    assert!(render(&mut app, 110, 40).contains("▸ src/main.rs"));
+    press(&mut app, KeyCode::Char('w'));
+    for _ in 0..4 {
+        if app.selected != 2 {
+            press(&mut app, KeyCode::Char('n'));
+        }
+    }
+    assert_eq!(app.state.files[app.selected].path, "src/main.rs");
+    press(&mut app, KeyCode::Char('v'));
+    press(&mut app, KeyCode::Char('w'));
+    let screen = render(&mut app, 110, 40);
+    assert!(app.marks.files[2]);
+    assert!(screen.contains("▸ src/main.rs"), "{screen}");
+}
+
+/// The column of the `[` that starts a header's checkbox on a rendered line.
+fn checkbox_column(line: &str) -> u16 {
+    let before = &line[..line.find("] Viewed").unwrap()];
+    before.chars().count() as u16 - 2
 }
