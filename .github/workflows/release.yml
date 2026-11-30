@@ -154,6 +154,7 @@ jobs:
       queue: max
     permissions:
       contents: write # the tag and the GitHub release
+      id-token: write # crates.io's trusted publishing
     env:
       VERSION: ${{ needs.check.outputs.version }}
       PRERELEASE: ${{ needs.check.outputs.prerelease }}
@@ -179,6 +180,26 @@ jobs:
             --title "v$VERSION" \
             --generate-notes \
             "${prerelease[@]}"
+
+      # crates.io trusts this workflow in the release environment, so there is no token
+      # to keep. rexview-core goes first, since rexview takes it from crates.io, and a
+      # version crates.io already has is skipped, as when a release is run again.
+      - name: Install the toolchain rust-toolchain.toml names
+        run: rustup toolchain install
+      - uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
+        id: crates-io
+      - name: Publish to crates.io
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.crates-io.outputs.token }}
+        run: |
+          set -euo pipefail
+          for crate in rexview-core rexview; do
+            if curl -fsS -A "rexview-release" "https://crates.io/api/v1/crates/$crate/$VERSION" >/dev/null 2>&1; then
+              echo "$crate $VERSION is on crates.io already."
+            else
+              cargo publish --locked -p "$crate"
+            fi
+          done
 
       # Homebrew gets releases only, not prereleases.
       - name: Update the Homebrew formula

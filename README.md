@@ -20,6 +20,8 @@ Or with the install script, which puts rexview in `~/.local/bin`:
 curl -fsSL https://raw.githubusercontent.com/jong-kyung/rexview/main/install.sh | sh
 ```
 
+With Rust installed, `cargo install rexview` builds it from crates.io instead.
+
 The script checks the download against its checksum. `REXVIEW_INSTALL_DIR` sets another directory, and `REXVIEW_VERSION` installs another release, such as `REXVIEW_VERSION=0.1.0`.
 
 ### Upgrading

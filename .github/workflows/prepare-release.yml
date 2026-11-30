@@ -56,6 +56,8 @@ jobs:
         run: |
           set -euo pipefail
           perl -0pi -e 's/(\[workspace\.package\]\nversion = ")[^"]*/$1$ENV{VERSION}/ or die "no workspace version"' Cargo.toml
+          # rexview takes the rexview-core of its own release from crates.io.
+          perl -0pi -e 's/(rexview-core = \{ path = "crates\/rexview-core", version = "=)[^"]*/$1$ENV{VERSION}/ or die "no rexview-core requirement"' Cargo.toml
           for crate in rexview rexview-core; do
             CRATE="$crate" perl -0pi -e 's/(\[\[package\]\]\nname = "\Q$ENV{CRATE}\E"\nversion = ")[^"]*/$1$ENV{VERSION}/ or die "no $ENV{CRATE} in Cargo.lock"' Cargo.lock
           done
