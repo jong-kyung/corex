@@ -2012,8 +2012,8 @@ fn a_range_whose_first_line_left_its_hunk_shows_once_as_outdated() {
     assert!(app.send.is_none());
 }
 
-#[test]
-fn the_wheel_reads_prose_taller_than_the_screen() {
+/// A walkthrough whose second stop has prose taller than a short screen.
+fn long_prose_app() -> App {
     let state = review();
     let prose = "A stop with a lot to say. ".repeat(120);
     let input = serde_json::json!({ "chapters": [{ "id": "c", "stops": [
@@ -2021,7 +2021,7 @@ fn the_wheel_reads_prose_taller_than_the_screen() {
         { "hunkIds": ["README.md:unstaged:h1"], "prose": prose }
     ] }] });
     let walkthrough = rexview_core::walkthrough::normalize(&input, &state.files).unwrap();
-    let mut app = App::new(
+    App::new(
         state,
         "Local changes".into(),
         DiffStyle::Unified,
@@ -2029,7 +2029,34 @@ fn the_wheel_reads_prose_taller_than_the_screen() {
         Mode::Dark,
         Some(walkthrough),
         Viewed::in_memory(),
-    );
+    )
+}
+
+#[test]
+fn paging_up_crosses_prose_taller_than_the_screen() {
+    for key in [KeyCode::PageUp, KeyCode::Char('u')] {
+        let mut app = long_prose_app();
+        render(&mut app, 110, 12);
+        press(&mut app, KeyCode::Char('n'));
+        assert!(matches!(app.rows.rows[app.cursor], Row::Card { .. }));
+        let card = app.cursor;
+        let modifiers = match key {
+            KeyCode::Char(_) => KeyModifiers::CONTROL,
+            _ => KeyModifiers::NONE,
+        };
+        app.handle_key(KeyEvent::new(key, modifiers));
+        render(&mut app, 110, 12);
+        assert!(
+            app.cursor < card && app.selected == 0,
+            "{key:?} moves to the first stop, not back to row {card}: row {}",
+            app.cursor
+        );
+    }
+}
+
+#[test]
+fn the_wheel_reads_prose_taller_than_the_screen() {
+    let mut app = long_prose_app();
     render(&mut app, 110, 12);
     let second = app.rows.item_starts[1];
     for _ in 0..10 {

@@ -788,7 +788,9 @@ impl App {
             .scroll
             .saturating_add_signed(delta)
             .min(self.max_scroll());
-        self.move_cursor(self.cursor.saturating_add_signed(delta));
+        // Up stays up, so a page of prose between two cards doesn't send it back.
+        let row = self.snap(self.cursor.saturating_add_signed(delta), delta > 0);
+        self.move_cursor(row);
     }
 
     /// Scrolls the view alone, as the wheel does, and pulls the cursor back on screen
