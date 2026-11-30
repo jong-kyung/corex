@@ -5,6 +5,7 @@ mod config;
 mod generation;
 mod install;
 mod palette;
+mod runtime;
 mod tui;
 mod upgrade;
 mod viewed_sync;
@@ -62,7 +63,7 @@ fn upgrade_command(args: &[Option<&str>]) -> Result<()> {
 }
 
 fn run(cli: Cli) -> Result<()> {
-    let target = parse_target(&cli.target, &std::env::current_dir()?)?;
+    let target = runtime::block_on(parse_target(&cli.target, &std::env::current_dir()?))?;
     let location = config::location();
     let config = location
         .as_deref()
@@ -77,12 +78,14 @@ fn run(cli: Cli) -> Result<()> {
         show_whitespace: config.show_whitespace,
     };
     let (state, source) = if cli.walkthrough {
-        read_walkthrough_state(&target.repo, target.source.as_ref(), options)?
+        runtime::block_on(read_walkthrough_state(
+            &target.repo,
+            target.source.as_ref(),
+            options,
+        ))?
     } else {
-        (
-            read_state(&target.repo, target.source.as_ref(), options)?,
-            target.source,
-        )
+        let state = runtime::block_on(read_state(&target.repo, target.source.as_ref(), options))?;
+        (state, target.source)
     };
     // shortcut: a change in the moment between reading the review and this baseline goes
     // unnoticed; take the baseline first if that bites.

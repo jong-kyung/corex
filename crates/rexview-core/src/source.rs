@@ -66,7 +66,7 @@ static GITHUB_PULL_REQUEST_PATH: LazyLock<Regex> =
 static MERGE_REQUEST_PATH: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^/.+?/(?:-/)?merge_requests/[1-9]\d*(?:/.*)?$").unwrap());
 
-pub fn parse_target(args: &[String], cwd: &Path) -> Result<Target> {
+pub async fn parse_target(args: &[String], cwd: &Path) -> Result<Target> {
     let mut requested_path: Option<&str> = None;
     let mut source_candidate: Option<&str> = None;
     let mut range_candidate: Option<(&str, (String, String, bool))> = None;
@@ -124,7 +124,7 @@ pub fn parse_target(args: &[String], cwd: &Path) -> Result<Target> {
     let range = match range_candidate {
         None => None,
         Some((_, (base, head, symmetric)))
-            if is_commit_ref(&repo, &base) && is_commit_ref(&repo, &head) =>
+            if is_commit_ref(&repo, &base).await && is_commit_ref(&repo, &head).await =>
         {
             Some(Source::Range {
                 base,
@@ -145,13 +145,13 @@ pub fn parse_target(args: &[String], cwd: &Path) -> Result<Target> {
     let source = match (range, source_candidate) {
         (Some(range), _) => Some(range),
         (None, None) => None,
-        (None, Some(candidate)) => match resolve_source_candidate(&repo, candidate, cwd) {
+        (None, Some(candidate)) => match resolve_source_candidate(&repo, candidate, cwd).await {
             Some(source) => Some(source),
             None if requested_path.is_none() && cwd.join(candidate).exists() => {
                 requested_path = Some(candidate);
                 None
             }
-            None if git_ok(&repo, &["rev-parse", "--show-toplevel"]) => {
+            None if git_ok(&repo, &["rev-parse", "--show-toplevel"]).await => {
                 Some(Source::Branch(candidate.to_owned()))
             }
             None => {
@@ -164,7 +164,7 @@ pub fn parse_target(args: &[String], cwd: &Path) -> Result<Target> {
     let repo = repo_for(requested_path);
     let pull_request = match (pull_request, pull_request_number) {
         (Some(reference), _) => Some(reference),
-        (None, Some(number)) => Some(resolve_pull_request(&repo, number)?),
+        (None, Some(number)) => Some(resolve_pull_request(&repo, number).await?),
         (None, None) => None,
     };
     let source = match (pull_request, source) {
@@ -230,8 +230,10 @@ pub fn parse_review_url(arg: &str) -> Result<Option<PullRequestRef>> {
 
 /// The pull request with `number` in the GitHub repository a remote points at, origin
 /// first, as Codiff picks it.
-fn resolve_pull_request(repo: &Path, number: u32) -> Result<PullRequestRef> {
-    let remotes = crate::git::git(repo, &["remote", "-v"]).unwrap_or_default();
+async fn resolve_pull_request(repo: &Path, number: u32) -> Result<PullRequestRef> {
+    let remotes = crate::git::git(repo, &["remote", "-v"])
+        .await
+        .unwrap_or_default();
     let mut candidates: Vec<(u8, String, String)> = Vec::new();
     for line in remotes.lines() {
         let mut fields = line.split_whitespace();
@@ -312,16 +314,17 @@ fn looks_like_commit_ref(arg: &str, cwd: &Path) -> bool {
             || REVISION_SYNTAX.is_match(arg))
 }
 
-fn is_commit_ref(repo: &Path, reference: &str) -> bool {
+async fn is_commit_ref(repo: &Path, reference: &str) -> bool {
     git_ok(
         repo,
         &["rev-parse", "--verify", &format!("{reference}^{{commit}}")],
     )
+    .await
 }
 
-fn is_branch_ref(repo: &Path, reference: &str) -> bool {
-    ["refs/heads/", "refs/remotes/"].iter().any(|prefix| {
-        git_ok(
+async fn is_branch_ref(repo: &Path, reference: &str) -> bool {
+    for prefix in ["refs/heads/", "refs/remotes/"] {
+        let found = git_ok(
             repo,
             &[
                 "show-ref",
@@ -330,16 +333,21 @@ fn is_branch_ref(repo: &Path, reference: &str) -> bool {
                 &format!("{prefix}{reference}"),
             ],
         )
-    })
+        .await;
+        if found {
+            return true;
+        }
+    }
+    false
 }
 
-fn resolve_source_candidate(repo: &Path, candidate: &str, cwd: &Path) -> Option<Source> {
+async fn resolve_source_candidate(repo: &Path, candidate: &str, cwd: &Path) -> Option<Source> {
     let looks_like_commit = looks_like_commit_ref(candidate, cwd);
-    if looks_like_commit && is_commit_ref(repo, candidate) {
+    if looks_like_commit && is_commit_ref(repo, candidate).await {
         Some(Source::Commit(candidate.to_owned()))
-    } else if is_branch_ref(repo, candidate) {
+    } else if is_branch_ref(repo, candidate).await {
         Some(Source::Branch(candidate.to_owned()))
-    } else if looks_like_commit || is_commit_ref(repo, candidate) {
+    } else if looks_like_commit || is_commit_ref(repo, candidate).await {
         Some(Source::Commit(candidate.to_owned()))
     } else {
         None

@@ -7,7 +7,7 @@ use serde_json::json;
 use support::{Repo, lines, replace_line};
 
 /// `a.txt` has two hunks, and `b.txt`, `c.txt`, and the generated `Cargo.lock` have one each.
-fn review() -> (Repo, Vec<ChangedFile>) {
+async fn review() -> (Repo, Vec<ChangedFile>) {
     let repo = Repo::new();
     repo.write("a.txt", lines(40));
     repo.write("b.txt", "b\n");
@@ -22,14 +22,15 @@ fn review() -> (Repo, Vec<ChangedFile>) {
     repo.write("c.txt", "c2\n");
     repo.write("Cargo.lock", "version = 2\n");
     let files = read_state(repo.path(), None, Options::default())
+        .await
         .unwrap()
         .files;
     (repo, files)
 }
 
-#[test]
-fn normalizes_like_codiff() {
-    let (_repo, files) = review();
+#[tokio::test]
+async fn normalizes_like_codiff() {
+    let (_repo, files) = review().await;
     let input = json!({
         "version": 4,
         "kind": "narrative",
@@ -62,9 +63,9 @@ fn normalizes_like_codiff() {
     insta::assert_debug_snapshot!(normalize(&input, &files).unwrap());
 }
 
-#[test]
-fn reports_unresolved_hunk_ids_with_the_real_ones() {
-    let (_repo, files) = review();
+#[tokio::test]
+async fn reports_unresolved_hunk_ids_with_the_real_ones() {
+    let (_repo, files) = review().await;
     let input = json!({ "chapters": [{ "stops": [{ "hunkIds": ["x:staged:h9", "a.txt:unstaged:h1", "x:staged:h9"] }] }] });
     assert_eq!(
         check_hunk_ids(&input, &files).unwrap_err().to_string(),
@@ -79,9 +80,9 @@ fn reports_unresolved_hunk_ids_with_the_real_ones() {
     );
 }
 
-#[test]
-fn rejects_documents_without_usable_stops() {
-    let (_repo, files) = review();
+#[tokio::test]
+async fn rejects_documents_without_usable_stops() {
+    let (_repo, files) = review().await;
     let error = |input: serde_json::Value| normalize(&input, &files).unwrap_err().to_string();
     assert_eq!(error(json!([])), "Narrative walkthrough is not an object.");
     assert!(error(json!({ "version": 3 })).contains("legacy v3"));
@@ -91,13 +92,14 @@ fn rejects_documents_without_usable_stops() {
     );
 }
 
-#[test]
-fn hunk_ids_keep_whitespace_inside_file_paths() {
+#[tokio::test]
+async fn hunk_ids_keep_whitespace_inside_file_paths() {
     let repo = Repo::new();
     repo.write("a  b.txt", "one\n");
     repo.commit_all("base");
     repo.write("a  b.txt", "two\n");
     let files = read_state(repo.path(), None, Options::default())
+        .await
         .unwrap()
         .files;
     let input = json!({ "chapters": [{ "id": "c", "stops": [{
@@ -111,10 +113,12 @@ fn hunk_ids_keep_whitespace_inside_file_paths() {
     assert_eq!(stop.group.notes[0].body, "Spaced path.");
 }
 
-#[test]
-fn generated_documents_name_hunks_by_prompt_aliases() {
-    let (repo, files) = review();
-    let state = read_state(repo.path(), None, Options::default()).unwrap();
+#[tokio::test]
+async fn generated_documents_name_hunks_by_prompt_aliases() {
+    let (repo, files) = review().await;
+    let state = read_state(repo.path(), None, Options::default())
+        .await
+        .unwrap();
     let request = prompt::request(&state, None, None, None);
     let alias = |id: &str| {
         request

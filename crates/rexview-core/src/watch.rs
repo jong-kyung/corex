@@ -15,7 +15,7 @@ use crate::git::git_bytes;
 ///
 /// A branch review's comparison branch isn't watched, as in Codiff, so moving it shows no
 /// notice until something in the working tree changes too.
-pub fn signature(root: &Path) -> Result<u64> {
+pub async fn signature(root: &Path) -> Result<u64> {
     // Polling must not take `index.lock`, or a Git command the user runs meanwhile fails.
     let status = git_bytes(
         root,
@@ -28,7 +28,8 @@ pub fn signature(root: &Path) -> Result<u64> {
             "-uall",
         ],
         None,
-    )?;
+    )
+    .await?;
     let mut paths = BTreeSet::new();
     let mut submodules = BTreeSet::new();
     let mut records = status.split(|byte| *byte == 0);
@@ -75,6 +76,7 @@ pub fn signature(root: &Path) -> Result<u64> {
     for path in submodules {
         let full = root.join(String::from_utf8_lossy(&path).as_ref());
         git_bytes(&full, &["rev-parse", "HEAD"], None)
+            .await
             .unwrap_or_default()
             .hash(&mut hasher);
     }

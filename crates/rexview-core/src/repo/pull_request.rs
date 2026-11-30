@@ -2,18 +2,19 @@
 //! hunk ids match Codiff's.
 
 use std::collections::{BTreeSet, HashMap};
-use std::io::{Read, Write};
-use std::os::unix::process::CommandExt;
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::LazyLock;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
 use regex::Regex;
 use serde_json::Value;
 
 use super::{ChangedFile, FileStatus, LoadState, Section, SectionKind, file_sort};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::process::Command;
+
 use crate::git::git;
 use crate::source::{PullRequestRef, github_repository};
 
@@ -57,34 +58,41 @@ pub struct ReviewComment {
 
 /// Reads the pull request's files and details. The repository must have a remote for
 /// the pull request's repository, as Codiff requires.
-pub fn read(root: &Path, reference: &PullRequestRef) -> Result<(Vec<ChangedFile>, PullRequest)> {
+pub async fn read(
+    root: &Path,
+    reference: &PullRequestRef,
+) -> Result<(Vec<ChangedFile>, PullRequest)> {
     let base = format!(
         "repos/{}/{}/pulls/{}",
         reference.owner, reference.repo, reference.number
     );
-    let metadata = read_metadata(root, reference)?;
-    let pages: Value = serde_json::from_slice(&gh(
-        root,
-        &[
-            "--paginate",
-            "--slurp",
-            &format!("{base}/files?per_page=100"),
-        ],
-        None,
-    )?)
+    let metadata = read_metadata(root, reference).await?;
+    let pages: Value = serde_json::from_slice(
+        &gh(
+            root,
+            &[
+                "--paginate",
+                "--slurp",
+                &format!("{base}/files?per_page=100"),
+            ],
+            None,
+        )
+        .await?,
+    )
     .context("gh returned pull request files that aren't JSON")?;
     let diff = gh(
         root,
         &["-H", "Accept: application/vnd.github.v3.diff", &base],
         None,
-    )?;
+    )
+    .await?;
     let diff = String::from_utf8_lossy(&diff);
 
     let head_sha = metadata["head"]["sha"]
         .as_str()
         .unwrap_or_default()
         .to_owned();
-    check_remote(root, reference, &head_sha)?;
+    check_remote(root, reference, &head_sha).await?;
     let patches = Chunks::new(split_diff(&diff));
     let mut files: Vec<ChangedFile> = pages
         .as_array()
@@ -109,41 +117,48 @@ pub fn read(root: &Path, reference: &PullRequestRef) -> Result<(Vec<ChangedFile>
         description,
         // Viewing a pull request works even when GitHub can't say what was viewed.
         viewed: read_viewed(root, reference)
+            .await
             .ok()
             .filter(|(head, _)| *head == head_sha)
             .map(|(_, paths)| paths),
         head_sha,
         author: metadata["user"]["login"].as_str().map(str::to_owned),
         node_id: metadata["node_id"].as_str().unwrap_or_default().to_owned(),
-        comments: read_comments(root, reference)?,
+        comments: read_comments(root, reference).await?,
     };
     Ok((files, pull_request))
 }
 
-fn read_metadata(root: &Path, reference: &PullRequestRef) -> Result<Value> {
+async fn read_metadata(root: &Path, reference: &PullRequestRef) -> Result<Value> {
     let path = format!(
         "repos/{}/{}/pulls/{}",
         reference.owner, reference.repo, reference.number
     );
-    serde_json::from_slice(&gh(
-        root,
-        &["-H", "Accept: application/vnd.github.full+json", &path],
-        None,
-    )?)
+    serde_json::from_slice(
+        &gh(
+            root,
+            &["-H", "Accept: application/vnd.github.full+json", &path],
+            None,
+        )
+        .await?,
+    )
     .context("gh returned pull request details that aren't JSON")
 }
 
 /// The review comments of unresolved threads, without those whose line the diff no
 /// longer has, which GitHub calls outdated, as Codiff hides them.
-fn read_comments(root: &Path, reference: &PullRequestRef) -> Result<Vec<ReviewComment>> {
+async fn read_comments(root: &Path, reference: &PullRequestRef) -> Result<Vec<ReviewComment>> {
     let path = format!(
         "repos/{}/{}/pulls/{}/comments?per_page=100",
         reference.owner, reference.repo, reference.number
     );
-    let pages: Value = serde_json::from_slice(&gh(root, &["--paginate", "--slurp", &path], None)?)
-        .context("gh returned review comments that aren't JSON")?;
+    let pages: Value =
+        serde_json::from_slice(&gh(root, &["--paginate", "--slurp", &path], None).await?)
+            .context("gh returned review comments that aren't JSON")?;
     // Without the resolved threads, every comment shows, which is better than none.
-    let resolved = resolved_comment_ids(root, reference).unwrap_or_default();
+    let resolved = resolved_comment_ids(root, reference)
+        .await
+        .unwrap_or_default();
     Ok(unresolved_comments(&pages, &resolved))
 }
 
@@ -197,7 +212,7 @@ const RESOLVED_THREADS_QUERY: &str =
 }";
 
 /// The ids of every comment in a resolved review thread.
-fn resolved_comment_ids(root: &Path, reference: &PullRequestRef) -> Result<BTreeSet<u64>> {
+async fn resolved_comment_ids(root: &Path, reference: &PullRequestRef) -> Result<BTreeSet<u64>> {
     let mut ids = BTreeSet::new();
     let mut cursor: Option<String> = None;
     loop {
@@ -216,7 +231,7 @@ fn resolved_comment_ids(root: &Path, reference: &PullRequestRef) -> Result<BTree
             args.extend(["-f".to_owned(), format!("cursor={cursor}")]);
         }
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
-        let response: Value = serde_json::from_slice(&gh(root, &args, None)?)?;
+        let response: Value = serde_json::from_slice(&gh(root, &args, None).await?)?;
         let threads = &response["data"]["repository"]["pullRequest"]["reviewThreads"];
         for thread in threads["nodes"].as_array().into_iter().flatten() {
             if thread["isResolved"] == true {
@@ -254,7 +269,10 @@ const VIEWED_FILES_QUERY: &str =
 }";
 
 /// The head GitHub reports and the files the reviewer has marked viewed at it.
-fn read_viewed(root: &Path, reference: &PullRequestRef) -> Result<(String, BTreeSet<String>)> {
+async fn read_viewed(
+    root: &Path,
+    reference: &PullRequestRef,
+) -> Result<(String, BTreeSet<String>)> {
     let mut paths = BTreeSet::new();
     let mut head: Option<String> = None;
     let mut cursor: Option<String> = None;
@@ -274,7 +292,7 @@ fn read_viewed(root: &Path, reference: &PullRequestRef) -> Result<(String, BTree
             args.extend(["-f".to_owned(), format!("cursor={cursor}")]);
         }
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
-        let response: Value = serde_json::from_slice(&gh(root, &args, None)?)?;
+        let response: Value = serde_json::from_slice(&gh(root, &args, None).await?)?;
         let pull_request = &response["data"]["repository"]["pullRequest"];
         let (Some(nodes), Some(page_head)) = (
             pull_request["files"]["nodes"].as_array(),
@@ -379,9 +397,13 @@ const PENDING_REVIEW_ERROR: &str = "You already have a pending GitHub review on 
 /// reviewer has a review waiting there, says so, as Codiff does. Like Codiff, it doesn't
 /// check that head against the one rexview showed, so after a push the comment goes to the
 /// newer head; marking files viewed is the one action refused then.
-pub fn send_comment(root: &Path, pull_request: &PullRequest, comment: &NewComment) -> Result<()> {
+pub async fn send_comment(
+    root: &Path,
+    pull_request: &PullRequest,
+    comment: &NewComment,
+) -> Result<()> {
     let reference = &pull_request.reference;
-    let metadata = read_metadata(root, reference)?;
+    let metadata = read_metadata(root, reference).await?;
     let mut payload = comment_payload(comment);
     payload["commit_id"] = metadata["head"]["sha"].clone();
     let path = format!(
@@ -392,12 +414,13 @@ pub fn send_comment(root: &Path, pull_request: &PullRequest, comment: &NewCommen
         root,
         &["-X", "POST", &path, "--input", "-"],
         Some(payload.to_string().as_bytes()),
-    );
+    )
+    .await;
     match sent {
         Ok(_) => Ok(()),
         Err(error)
             if validation_failed(&error)
-                && has_pending_review(root, reference).unwrap_or(false) =>
+                && has_pending_review(root, reference).await.unwrap_or(false) =>
         {
             bail!(PENDING_REVIEW_ERROR)
         }
@@ -407,7 +430,7 @@ pub fn send_comment(root: &Path, pull_request: &PullRequest, comment: &NewCommen
 
 /// Submits a review with `comments` on its lines. As in Codiff, the payload has no
 /// `commit_id`, so GitHub takes the review for the head it has now.
-pub fn submit_review(
+pub async fn submit_review(
     root: &Path,
     pull_request: &PullRequest,
     event: ReviewEvent,
@@ -424,7 +447,8 @@ pub fn submit_review(
         root,
         &["-X", "POST", &path, "--input", "-"],
         Some(payload.to_string().as_bytes()),
-    )?;
+    )
+    .await?;
     Ok(())
 }
 
@@ -433,12 +457,13 @@ fn validation_failed(error: &anyhow::Error) -> bool {
     message.contains("validation failed") || message.contains("http 422")
 }
 
-fn has_pending_review(root: &Path, reference: &PullRequestRef) -> Result<bool> {
+async fn has_pending_review(root: &Path, reference: &PullRequestRef) -> Result<bool> {
     let path = format!(
         "repos/{}/{}/pulls/{}/reviews?per_page=100",
         reference.owner, reference.repo, reference.number
     );
-    let pages: Value = serde_json::from_slice(&gh(root, &["--paginate", "--slurp", &path], None)?)?;
+    let pages: Value =
+        serde_json::from_slice(&gh(root, &["--paginate", "--slurp", &path], None).await?)?;
     Ok(pages
         .as_array()
         .into_iter()
@@ -449,8 +474,13 @@ fn has_pending_review(root: &Path, reference: &PullRequestRef) -> Result<bool> {
 
 /// Marks or unmarks `path` as viewed on GitHub. Marking needs the head rexview showed, so
 /// a reviewer can't mark changes they haven't seen.
-pub fn set_viewed(root: &Path, pull_request: &PullRequest, path: &str, viewed: bool) -> Result<()> {
-    let metadata = read_metadata(root, &pull_request.reference)?;
+pub async fn set_viewed(
+    root: &Path,
+    pull_request: &PullRequest,
+    path: &str,
+    viewed: bool,
+) -> Result<()> {
+    let metadata = read_metadata(root, &pull_request.reference).await?;
     let node_id = metadata["node_id"]
         .as_str()
         .context("GitHub did not return the pull request ID.")?;
@@ -465,11 +495,14 @@ pub fn set_viewed(root: &Path, pull_request: &PullRequest, path: &str, viewed: b
         "query": format!("mutation($input: {input}!) {{ {mutation}(input: $input) {{ clientMutationId }} }}"),
         "variables": { "input": { "path": path, "pullRequestId": node_id } },
     });
-    let response: Value = serde_json::from_slice(&gh(
-        root,
-        &["graphql", "--input", "-"],
-        Some(request.to_string().as_bytes()),
-    )?)?;
+    let response: Value = serde_json::from_slice(
+        &gh(
+            root,
+            &["graphql", "--input", "-"],
+            Some(request.to_string().as_bytes()),
+        )
+        .await?,
+    )?;
     if let Some(error) = response["errors"]
         .as_array()
         .and_then(|errors| errors.first())
@@ -678,27 +711,26 @@ fn patch_from_file(file: &Value, path: &str, old_path: &str) -> String {
 /// Fails unless a remote of the repository is the pull request's repository: a
 /// github.com remote with its name, or another remote with its name whose pull request
 /// head is the one GitHub reports, such as an SSH host alias.
-fn check_remote(root: &Path, reference: &PullRequestRef, head_sha: &str) -> Result<()> {
-    let names = git(root, &["remote"]).unwrap_or_default();
+async fn check_remote(root: &Path, reference: &PullRequestRef, head_sha: &str) -> Result<()> {
+    let names = git(root, &["remote"]).await.unwrap_or_default();
     // The configured URLs, not `git remote -v`, which applies insteadOf rewrites. Push
     // URLs count too, since a number resolves through them.
-    let mut remotes: Vec<(String, String)> = names
-        .lines()
-        .filter(|name| !name.trim().is_empty())
-        .flat_map(|name| {
-            ["url", "pushurl"].into_iter().flat_map(move |key| {
-                let urls = git(
-                    root,
-                    &["config", "--get-all", &format!("remote.{name}.{key}")],
-                );
+    let mut remotes: Vec<(String, String)> = Vec::new();
+    for name in names.lines().filter(|name| !name.trim().is_empty()) {
+        for key in ["url", "pushurl"] {
+            let urls = git(
+                root,
+                &["config", "--get-all", &format!("remote.{name}.{key}")],
+            )
+            .await;
+            remotes.extend(
                 urls.unwrap_or_default()
                     .lines()
                     .map(|url| (name.to_owned(), url.trim().to_owned()))
-                    .filter(|(_, url)| !url.is_empty())
-                    .collect::<Vec<_>>()
-            })
-        })
-        .collect();
+                    .filter(|(_, url)| !url.is_empty()),
+            );
+        }
+    }
     remotes.sort_by_key(|(name, _)| name != "origin");
     let same = |owner: &str, repo: &str| {
         owner.eq_ignore_ascii_case(&reference.owner) && repo.eq_ignore_ascii_case(&reference.repo)
@@ -717,7 +749,9 @@ fn check_remote(root: &Path, reference: &PullRequestRef, head_sha: &str) -> Resu
         if !same(&owner, &repo) || head_sha.is_empty() {
             continue;
         }
-        let listed = git(root, &["ls-remote", "--refs", name, &head_ref]).unwrap_or_default();
+        let listed = git(root, &["ls-remote", "--refs", name, &head_ref])
+            .await
+            .unwrap_or_default();
         if listed.lines().any(|line| {
             let mut fields = line.split_whitespace();
             fields
@@ -753,16 +787,16 @@ const GH_TIMEOUT: Duration = Duration::from_secs(60);
 /// Runs `gh api` in `root` against github.com, which every pull request rexview reads
 /// is on, even when GH_HOST names a GitHub Enterprise server. `REXVIEW_GH_PATH` can name
 /// another program.
-fn gh(root: &Path, args: &[&str], input: Option<&[u8]>) -> Result<Vec<u8>> {
+async fn gh(root: &Path, args: &[&str], input: Option<&[u8]>) -> Result<Vec<u8>> {
     let program = std::env::var("REXVIEW_GH_PATH")
         .ok()
         .filter(|path| !path.trim().is_empty())
         .unwrap_or_else(|| "gh".to_owned());
-    run_gh(&program, root, args, input, GH_TIMEOUT)
+    run_gh(&program, root, args, input, GH_TIMEOUT).await
 }
 
 /// Runs `program api` with `args`, stopping it after `timeout`.
-fn run_gh(
+async fn run_gh(
     program: &str,
     root: &Path,
     args: &[&str],
@@ -782,6 +816,7 @@ fn run_gh(
         })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
+        .kill_on_drop(true)
         .spawn()
         .map_err(|error| match error.kind() {
             std::io::ErrorKind::NotFound => anyhow!(
@@ -789,50 +824,54 @@ fn run_gh(
             ),
             _ => anyhow!("could not run gh: {error}"),
         })?;
-    // Each stream has a thread of its own, so a large one can't fill a pipe and stall gh.
-    if let (Some(input), Some(mut stdin)) = (input, child.stdin.take()) {
-        let input = input.to_vec();
-        std::thread::spawn(move || {
-            let _ = stdin.write_all(&input);
-        });
-    }
-    let read = |stream: Option<Box<dyn Read + Send>>| {
-        std::thread::spawn(move || {
-            let mut bytes = Vec::new();
-            if let Some(mut stream) = stream {
-                let _ = stream.read_to_end(&mut bytes);
-            }
-            bytes
-        })
-    };
-    let stdout = read(child.stdout.take().map(|stream| Box::new(stream) as _));
-    let stderr = read(child.stderr.take().map(|stream| Box::new(stream) as _));
-    let deadline = Instant::now() + timeout;
-    let status = loop {
-        if let Some(status) = child.try_wait()? {
-            break status;
+    // Never 0, which would signal rexview's own group.
+    let group = child
+        .id()
+        .and_then(|id| libc::pid_t::try_from(id).ok())
+        .filter(|group| *group > 0);
+    let stop_group = || {
+        if let Some(group) = group {
+            // SAFETY: kill only sends a signal, to the group this call started.
+            unsafe { libc::kill(-group, libc::SIGKILL) };
         }
-        if Instant::now() >= deadline {
-            // Never 0, which would signal rexview's own group.
-            if let Ok(group) = libc::pid_t::try_from(child.id())
-                && group > 0
-            {
-                // SAFETY: kill only sends a signal, to the group this call started.
-                unsafe { libc::kill(-group, libc::SIGKILL) };
-            }
-            let _ = child.kill();
-            let _ = child.wait();
-            bail!(
-                "gh api {} took longer than {} seconds, so rexview stopped it.",
-                args.last().unwrap_or(&""),
-                timeout.as_secs()
-            );
-        }
-        std::thread::sleep(Duration::from_millis(20));
     };
-    let stdout = stdout.join().unwrap_or_default();
-    let stderr = stderr.join().unwrap_or_default();
-    if !status.success() {
+    let (stdin, mut stdout, mut stderr) =
+        (child.stdin.take(), child.stdout.take(), child.stderr.take());
+    let write = async {
+        if let (Some(input), Some(mut stdin)) = (input, stdin) {
+            let _ = stdin.write_all(input).await;
+        }
+    };
+    let read = async {
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        if let (Some(stdout), Some(stderr)) = (&mut stdout, &mut stderr) {
+            let _ = tokio::join!(stdout.read_to_end(&mut out), stderr.read_to_end(&mut err));
+        }
+        (out, err)
+    };
+    // Once gh is done, what it left running goes too, so a process still holding its
+    // output can't keep the reading open.
+    let wait = async {
+        let status = child.wait().await;
+        stop_group();
+        status
+    };
+    let ran = tokio::time::timeout(timeout, async {
+        let (status, (), output) = tokio::join!(wait, write, read);
+        (status, output)
+    })
+    .await;
+    let Ok((status, (stdout, stderr))) = ran else {
+        stop_group();
+        // Reaped, so nothing of it is left.
+        let _ = child.wait().await;
+        bail!(
+            "gh api {} took longer than {} seconds, so rexview stopped it.",
+            args.last().unwrap_or(&""),
+            timeout.as_secs()
+        );
+    };
+    if !status.context("could not wait for gh")?.success() {
         let stderr = String::from_utf8_lossy(&stderr);
         bail!("gh api {}: {}", args.last().unwrap_or(&""), stderr.trim());
     }
@@ -841,6 +880,9 @@ fn run_gh(
 
 #[cfg(test)]
 mod tests {
+    use std::process::Command;
+    use std::time::Instant;
+
     use super::*;
 
     #[test]
@@ -1002,8 +1044,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_push_url_counts_as_a_remote() {
+    #[tokio::test]
+    async fn a_push_url_counts_as_a_remote() {
         let directory = tempfile::TempDir::new().unwrap();
         let root = directory.path();
         let git = |args: &[&str]| {
@@ -1036,12 +1078,12 @@ mod tests {
             repo: "project".into(),
             number: 3,
         };
-        check_remote(root, &reference, "").unwrap();
+        check_remote(root, &reference, "").await.unwrap();
         let other = PullRequestRef {
             owner: "someone".into(),
             ..reference
         };
-        assert!(check_remote(root, &other, "").is_err());
+        assert!(check_remote(root, &other, "").await.is_err());
     }
 
     #[test]
@@ -1124,8 +1166,8 @@ mod tests {
         assert_eq!(github_repository("git@gitlab.com:o/r.git"), None);
     }
 
-    #[test]
-    fn a_gh_that_doesnt_answer_is_stopped() {
+    #[tokio::test]
+    async fn a_gh_that_doesnt_answer_is_stopped() {
         let directory = tempfile::tempdir().unwrap();
         let program = directory.path().join("gh");
         let pid = directory.path().join("pid");
@@ -1147,6 +1189,7 @@ mod tests {
             Some(b"{}"),
             Duration::from_secs(1),
         )
+        .await
         .unwrap_err();
         assert!(started.elapsed() < Duration::from_secs(10));
         assert!(
@@ -1162,8 +1205,8 @@ mod tests {
         assert!(!alive.success());
     }
 
-    #[test]
-    fn a_wrapper_around_gh_that_doesnt_answer_is_stopped_with_what_it_started() {
+    #[tokio::test]
+    async fn a_wrapper_around_gh_that_doesnt_answer_is_stopped_with_what_it_started() {
         let directory = tempfile::tempdir().unwrap();
         let program = directory.path().join("gh");
         let pid = directory.path().join("pid");
@@ -1188,6 +1231,7 @@ mod tests {
             None,
             Duration::from_secs(1),
         )
+        .await
         .unwrap_err();
         assert!(error.to_string().contains("took longer"), "{error}");
         let pid = std::fs::read_to_string(pid).unwrap();
@@ -1231,5 +1275,34 @@ mod tests {
         let file = serde_json::json!({ "filename": "quo\"te", "status": "modified" });
         let changed = changed_file(&reference, &file, &Chunks::new(split_diff(&diff))).unwrap();
         assert!(changed.sections[0].binary, "{:?}", changed.sections[0]);
+    }
+
+    #[tokio::test]
+    async fn a_gh_that_leaves_something_running_is_done_once_it_answers() {
+        let directory = tempfile::tempdir().unwrap();
+        let program = directory.path().join("gh");
+        // A process left behind holds gh's output open, as a helper gh starts may.
+        std::fs::write(&program, "#!/bin/sh\nsleep 30 &\necho '{}'\n").unwrap();
+        std::fs::set_permissions(
+            &program,
+            std::os::unix::fs::PermissionsExt::from_mode(0o755),
+        )
+        .unwrap();
+        let started = Instant::now();
+        let output = run_gh(
+            program.to_str().unwrap(),
+            directory.path(),
+            &["repos/o/r/pulls/1"],
+            None,
+            Duration::from_secs(5),
+        )
+        .await
+        .unwrap();
+        assert_eq!(output, b"{}\n");
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "{:?}",
+            started.elapsed()
+        );
     }
 }

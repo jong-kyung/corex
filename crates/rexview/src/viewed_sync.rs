@@ -78,8 +78,8 @@ impl ViewedSync {
         let thread = std::thread::spawn(move || {
             for job in queue {
                 let change = job.change;
-                let result = set_viewed(&job.root, &job.pull_request, &change.path, change.viewed)
-                    .map_err(|error| format!("{error:#}"));
+                let set = set_viewed(&job.root, &job.pull_request, &change.path, change.viewed);
+                let result = crate::runtime::block_on(set).map_err(|error| format!("{error:#}"));
                 let saved = Saved { change, result };
                 if results.send(saved).is_err() {
                     break;

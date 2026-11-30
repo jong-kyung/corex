@@ -44,52 +44,39 @@ struct StatusItem {
     placeholder: Option<String>,
 }
 
-pub(super) fn read(root: &Path, options: Options) -> Result<Vec<ChangedFile>> {
-    let mut items = parse_status(&git(root, &["status", "--porcelain=v1", "-z", "-uno"])?);
-    items.extend(list_untracked(root)?);
+pub(super) async fn read(root: &Path, options: Options) -> Result<Vec<ChangedFile>> {
+    let mut items = parse_status(&git(root, &["status", "--porcelain=v1", "-z", "-uno"]).await?);
+    items.extend(list_untracked(root).await?);
     items.sort_by(|left, right| file_sort(&left.path, &right.path));
 
-    let mut staged = read_patch_map(root, SectionKind::Staged, options)?;
-    let mut unstaged = read_patch_map(root, SectionKind::Unstaged, options)?;
+    let mut staged = read_patch_map(root, SectionKind::Staged, options).await?;
+    let mut unstaged = read_patch_map(root, SectionKind::Unstaged, options).await?;
 
-    let files = items
-        .into_iter()
-        .map(|item| {
-            let mut sections = Vec::new();
-            if item.staged {
-                let patch = staged.remove(&item.path);
-                sections.push(create_section(
-                    root,
-                    &item,
-                    SectionKind::Staged,
-                    patch,
-                    options,
-                )?);
-            }
-            if item.unstaged {
-                let conflicted = item.status == Some(FileStatus::Conflicted);
-                let patch = if conflicted {
-                    None
-                } else {
-                    unstaged.remove(&item.path)
-                };
-                sections.push(create_section(
-                    root,
-                    &item,
-                    SectionKind::Unstaged,
-                    patch,
-                    options,
-                )?);
-            }
-            Ok(ChangedFile {
-                path: item.path,
-                old_path: item.old_path,
-                status: item.status.unwrap_or(FileStatus::Modified),
-                generated: false,
-                sections,
-            })
-        })
-        .collect::<Result<Vec<_>>>()?;
+    let mut files = Vec::with_capacity(items.len());
+    for item in items {
+        let mut sections = Vec::new();
+        if item.staged {
+            let patch = staged.remove(&item.path);
+            sections.push(create_section(root, &item, SectionKind::Staged, patch, options).await?);
+        }
+        if item.unstaged {
+            let conflicted = item.status == Some(FileStatus::Conflicted);
+            let patch = if conflicted {
+                None
+            } else {
+                unstaged.remove(&item.path)
+            };
+            sections
+                .push(create_section(root, &item, SectionKind::Unstaged, patch, options).await?);
+        }
+        files.push(ChangedFile {
+            path: item.path,
+            old_path: item.old_path,
+            status: item.status.unwrap_or(FileStatus::Modified),
+            generated: false,
+            sections,
+        });
+    }
 
     // `git rm --cached` leaves a path both staged as deleted and untracked. The sort keeps
     // such entries adjacent, so join them into one file with both sections.
@@ -174,7 +161,7 @@ pub(super) fn normalize_status(code: char) -> FileStatus {
     }
 }
 
-fn list_untracked(root: &Path) -> Result<Vec<StatusItem>> {
+async fn list_untracked(root: &Path) -> Result<Vec<StatusItem>> {
     let base = ["ls-files", "--others", "--exclude-standard", "-z"].map(String::from);
     let mut file_args = [&base[..], &["--".into(), ".".into()]].concat();
     let mut directory_args = [&base[..], &["--directory".into(), "--".into()]].concat();
@@ -189,8 +176,8 @@ fn list_untracked(root: &Path) -> Result<Vec<StatusItem>> {
     // Git marks a collapsed directory with a trailing slash. The directory scan also returns
     // files, such as a file named `build` or `build/out.js` beside a tracked `build/.gitkeep`,
     // so they join the file list before the limit applies.
-    let raw_files = git(root, &file_args)?;
-    let raw_directory_scan = git(root, &directory_args)?;
+    let raw_files = git(root, &file_args).await?;
+    let raw_directory_scan = git(root, &directory_args).await?;
     let mut directories = Vec::new();
     let mut paths: Vec<&str> = raw_files.split('\0').collect();
     for path in raw_directory_scan.split('\0') {
@@ -239,7 +226,7 @@ fn whitespace_args(options: Options) -> &'static [&'static str] {
     }
 }
 
-fn read_patch_map(
+async fn read_patch_map(
     root: &Path,
     kind: SectionKind,
     options: Options,
@@ -250,10 +237,10 @@ fn read_patch_map(
     }
     args.extend(PATCH_FLAGS);
     args.extend(whitespace_args(options));
-    Ok(split_patch_by_path(&git(root, &args)?))
+    Ok(split_patch_by_path(&git(root, &args).await?))
 }
 
-fn create_section(
+async fn create_section(
     root: &Path,
     item: &StatusItem,
     kind: SectionKind,
@@ -285,7 +272,7 @@ fn create_section(
     if !item.untracked && !needs_working_tree_baseline {
         let patch = match patch {
             Some(patch) => patch,
-            None => read_file_patch(root, item, kind, options)?,
+            None => read_file_patch(root, item, kind, options).await?,
         };
         // Tracked patches skip the size limits on purpose. Codiff keeps them whole too, so a
         // large file still gets the same text hunk ids instead of one synthetic hunk.
@@ -331,7 +318,7 @@ fn create_section(
 }
 
 /// Reads one file's patch when the whole-tree diff didn't yield it.
-fn read_file_patch(
+async fn read_file_patch(
     root: &Path,
     item: &StatusItem,
     kind: SectionKind,
@@ -358,7 +345,7 @@ fn read_file_patch(
     pathspecs.push(literal(&item.path));
     args.extend(pathspecs.iter().map(String::as_str));
 
-    let raw = git(root, &args)?;
+    let raw = git(root, &args).await?;
     if !conflicted {
         return Ok(raw);
     }

@@ -29,11 +29,11 @@ struct NameStatus {
     status: FileStatus,
 }
 
-pub(super) fn resolve(root: &Path, source: &Source) -> Result<Comparison> {
+pub(super) async fn resolve(root: &Path, source: &Source) -> Result<Comparison> {
     let (new_ref, old_ref) = match source {
         Source::Commit(reference) => {
-            let commit = rev_parse_commit(root, reference)?;
-            let parents = git(root, &["rev-list", "--parents", "-n", "1", &commit])?;
+            let commit = rev_parse_commit(root, reference).await?;
+            let parents = git(root, &["rev-list", "--parents", "-n", "1", &commit]).await?;
             let first_parent = parents.split_whitespace().nth(1).map(str::to_owned);
             (commit, first_parent)
         }
@@ -42,48 +42,55 @@ pub(super) fn resolve(root: &Path, source: &Source) -> Result<Comparison> {
             head,
             symmetric,
         } => {
-            let new_ref = resolve_range_endpoint(root, head)?;
+            let new_ref = resolve_range_endpoint(root, head).await?;
             let old_ref = if *symmetric {
-                merge_base(root, &resolve_range_endpoint(root, base)?, &new_ref)?
+                merge_base(root, &resolve_range_endpoint(root, base).await?, &new_ref).await?
             } else {
-                resolve_range_endpoint(root, base)?
+                resolve_range_endpoint(root, base).await?
             };
             (new_ref, Some(old_ref))
         }
-        Source::Branch(reference) => return resolve_branch(root, reference),
+        Source::Branch(reference) => return resolve_branch(root, reference).await,
         Source::PullRequest(_) => anyhow::bail!("a pull request has no local comparison"),
     };
-    with_status(root, new_ref, old_ref)
+    with_status(root, new_ref, old_ref).await
 }
 
-pub(super) fn resolve_branch(root: &Path, reference: &str) -> Result<Comparison> {
-    let new_ref = resolve_range_endpoint(root, "HEAD")?;
+pub(super) async fn resolve_branch(root: &Path, reference: &str) -> Result<Comparison> {
+    let new_ref = resolve_range_endpoint(root, "HEAD").await?;
     // shortcut: no "did you mean" suggestion for a mistyped branch; add one if users ask.
     let branch_ref = resolve_range_endpoint(root, reference)
+        .await
         .map_err(|_| anyhow!("Branch \"{reference}\" does not exist in this repository."))?;
-    let old_ref = merge_base(root, &branch_ref, &new_ref)?;
-    with_status(root, new_ref, Some(old_ref))
+    let old_ref = merge_base(root, &branch_ref, &new_ref).await?;
+    with_status(root, new_ref, Some(old_ref)).await
 }
 
-fn with_status(root: &Path, new_ref: String, old_ref: Option<String>) -> Result<Comparison> {
+async fn with_status(root: &Path, new_ref: String, old_ref: Option<String>) -> Result<Comparison> {
     let raw = match &old_ref {
-        Some(old_ref) => git(
-            root,
-            &["diff", "--name-status", "-r", "-z", "-M", old_ref, &new_ref],
-        )?,
-        None => git(
-            root,
-            &[
-                "diff-tree",
-                "--no-commit-id",
-                "--name-status",
-                "-r",
-                "-z",
-                "--root",
-                "-M",
-                &new_ref,
-            ],
-        )?,
+        Some(old_ref) => {
+            git(
+                root,
+                &["diff", "--name-status", "-r", "-z", "-M", old_ref, &new_ref],
+            )
+            .await?
+        }
+        None => {
+            git(
+                root,
+                &[
+                    "diff-tree",
+                    "--no-commit-id",
+                    "--name-status",
+                    "-r",
+                    "-z",
+                    "--root",
+                    "-M",
+                    &new_ref,
+                ],
+            )
+            .await?
+        }
     };
     Ok(Comparison {
         status: parse_name_status(&raw),
@@ -92,27 +99,31 @@ fn with_status(root: &Path, new_ref: String, old_ref: Option<String>) -> Result<
     })
 }
 
-fn rev_parse_commit(root: &Path, reference: &str) -> Result<String> {
+async fn rev_parse_commit(root: &Path, reference: &str) -> Result<String> {
     Ok(git(
         root,
         &["rev-parse", "--verify", &format!("{reference}^{{commit}}")],
-    )?
+    )
+    .await?
     .trim()
     .to_owned())
 }
 
 /// Prefers a local branch over a same-named tag or file, as Codiff does.
-fn resolve_range_endpoint(root: &Path, reference: &str) -> Result<String> {
+async fn resolve_range_endpoint(root: &Path, reference: &str) -> Result<String> {
     if reference != "HEAD"
-        && let Ok(commit) = rev_parse_commit(root, &format!("refs/heads/{reference}"))
+        && let Ok(commit) = rev_parse_commit(root, &format!("refs/heads/{reference}")).await
     {
         return Ok(commit);
     }
-    rev_parse_commit(root, reference)
+    rev_parse_commit(root, reference).await
 }
 
-fn merge_base(root: &Path, left: &str, right: &str) -> Result<String> {
-    Ok(git(root, &["merge-base", left, right])?.trim().to_owned())
+async fn merge_base(root: &Path, left: &str, right: &str) -> Result<String> {
+    Ok(git(root, &["merge-base", left, right])
+        .await?
+        .trim()
+        .to_owned())
 }
 
 fn parse_name_status(raw: &str) -> Vec<NameStatus> {
@@ -141,13 +152,13 @@ fn parse_name_status(raw: &str) -> Vec<NameStatus> {
     files
 }
 
-pub(super) fn read(root: &Path, comparison: &Comparison) -> Result<Vec<ChangedFile>> {
+pub(super) async fn read(root: &Path, comparison: &Comparison) -> Result<Vec<ChangedFile>> {
     let new_paths: Vec<&str> = comparison
         .status
         .iter()
         .map(|item| item.path.as_str())
         .collect();
-    let new_files = read_git_files(root, &comparison.new_ref, &new_paths)?;
+    let new_files = read_git_files(root, &comparison.new_ref, &new_paths).await?;
     let old_files = match &comparison.old_ref {
         Some(old_ref) => {
             let old_paths: Vec<&str> = comparison
@@ -155,7 +166,7 @@ pub(super) fn read(root: &Path, comparison: &Comparison) -> Result<Vec<ChangedFi
                 .iter()
                 .map(|item| item.old_path.as_deref().unwrap_or(&item.path))
                 .collect();
-            read_git_files(root, old_ref, &old_paths)?
+            read_git_files(root, old_ref, &old_paths).await?
         }
         None => HashMap::new(),
     };
@@ -183,7 +194,7 @@ pub(super) fn read(root: &Path, comparison: &Comparison) -> Result<Vec<ChangedFi
         .filter(|(_, (_, load_state, _))| *load_state == LoadState::Ready)
         .map(|(item, _)| item.path.as_str())
         .collect();
-    let mut patches = read_patches(root, comparison, &ready)?;
+    let mut patches = read_patches(root, comparison, &ready).await?;
 
     let mut files: Vec<ChangedFile> = comparison
         .status
@@ -237,14 +248,14 @@ fn patch_args(comparison: &Comparison, paths: &[&str]) -> Vec<String> {
 
 /// Reads patches in path chunks. Each file's patch must match a single-path diff, where a
 /// rename shows as an added file, because that is what Codiff anchors its hunk ids against.
-fn read_patches(
+async fn read_patches(
     root: &Path,
     comparison: &Comparison,
     paths: &[&str],
 ) -> Result<HashMap<String, String>> {
     let mut patches = HashMap::new();
     for chunk in paths.chunks(PATH_CHUNK) {
-        let raw = git(root, &patch_args(comparison, chunk))?;
+        let raw = git(root, &patch_args(comparison, chunk)).await?;
         // A batch can pair two of its paths into a rename that a single-path diff wouldn't,
         // which leaves fewer patches than paths. Read each path on its own then.
         let file_count = raw
@@ -259,7 +270,7 @@ fn read_patches(
         for &path in chunk {
             let patch = match split.remove(path) {
                 Some(patch) => patch,
-                None => patch_for_path(&git(root, &patch_args(comparison, &[path]))?, path),
+                None => patch_for_path(&git(root, &patch_args(comparison, &[path])).await?, path),
             };
             // Codiff trims each file's patch and ends it with one newline.
             patches.insert(path.to_owned(), format!("{}\n", patch.trim_end()));
@@ -274,7 +285,7 @@ struct TreeEntry {
 }
 
 /// Reads each path's blob at `reference` into a [`Content`], skipping large blobs.
-fn read_git_files(
+async fn read_git_files(
     root: &Path,
     reference: &str,
     paths: &[&str],
@@ -291,7 +302,7 @@ fn read_git_files(
             "--".into(),
         ];
         args.extend(chunk.iter().map(|path| literal(path)));
-        for record in git(root, &args)?.split('\0') {
+        for record in git(root, &args).await?.split('\0') {
             let Some((meta, path)) = record.split_once('\t') else {
                 continue;
             };
@@ -315,13 +326,13 @@ fn read_git_files(
         .filter(|entry| entry.kind == "blob")
         .map(|entry| entry.object.as_str())
         .collect();
-    let sizes = read_object_sizes(root, &blobs)?;
+    let sizes = read_object_sizes(root, &blobs).await?;
     let readable: Vec<(&str, u64)> = sizes
         .iter()
         .filter(|(_, (kind, size))| kind == "blob" && *size <= EAGER_TEXT_FILE_LIMIT)
         .map(|(object, (_, size))| (object.as_str(), *size))
         .collect();
-    let contents = classify_objects(root, &readable)?;
+    let contents = classify_objects(root, &readable).await?;
 
     Ok(paths
         .iter()
@@ -343,7 +354,10 @@ fn read_git_files(
         .collect())
 }
 
-fn read_object_sizes(root: &Path, objects: &[&str]) -> Result<HashMap<String, (String, u64)>> {
+async fn read_object_sizes(
+    root: &Path,
+    objects: &[&str],
+) -> Result<HashMap<String, (String, u64)>> {
     if objects.is_empty() {
         return Ok(HashMap::new());
     }
@@ -355,7 +369,8 @@ fn read_object_sizes(root: &Path, objects: &[&str]) -> Result<HashMap<String, (S
             "--batch-check=%(objectname) %(objecttype) %(objectsize)",
         ],
         Some(input.as_bytes()),
-    )?;
+    )
+    .await?;
     Ok(String::from_utf8_lossy(&output)
         .lines()
         .filter_map(|line| {
@@ -368,7 +383,10 @@ fn read_object_sizes(root: &Path, objects: &[&str]) -> Result<HashMap<String, (S
 
 /// Whether each object can be shown, read in batches and kept as no more than that,
 /// since the patches come from Git.
-fn classify_objects(root: &Path, objects: &[(&str, u64)]) -> Result<HashMap<String, Content>> {
+async fn classify_objects(
+    root: &Path,
+    objects: &[(&str, u64)],
+) -> Result<HashMap<String, Content>> {
     let mut contents = HashMap::new();
     let mut batch: Vec<&str> = Vec::new();
     let mut batch_size = 0;
@@ -379,7 +397,7 @@ fn classify_objects(root: &Path, objects: &[(&str, u64)]) -> Result<HashMap<Stri
             .get(index + 1)
             .is_some_and(|(_, next)| batch_size + next > CONTENT_BATCH_BYTES);
         if next_overflows || index + 1 == objects.len() {
-            read_content_batch(root, &batch, &mut contents)?;
+            read_content_batch(root, &batch, &mut contents).await?;
             batch.clear();
             batch_size = 0;
         }
@@ -387,13 +405,13 @@ fn classify_objects(root: &Path, objects: &[(&str, u64)]) -> Result<HashMap<Stri
     Ok(contents)
 }
 
-fn read_content_batch(
+async fn read_content_batch(
     root: &Path,
     objects: &[&str],
     contents: &mut HashMap<String, Content>,
 ) -> Result<()> {
     let input = format!("{}\n", objects.join("\n"));
-    let output = git_bytes(root, &["cat-file", "--batch"], Some(input.as_bytes()))?;
+    let output = git_bytes(root, &["cat-file", "--batch"], Some(input.as_bytes())).await?;
     let mut offset = 0;
     for object in objects {
         let header_end = offset
