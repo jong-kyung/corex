@@ -99,11 +99,10 @@ pub async fn run(
     // ratatui's panic hook restores the screen but not mouse reporting or pasting.
     let hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
-        let _ = execute!(stdout(), DisableMouseCapture, DisableBracketedPaste);
+        let _ = release_input();
         hook(info);
     }));
-    // A paste comes marked, so its lines can't submit text or press keys.
-    let result = match execute!(stdout(), EnableMouseCapture, EnableBracketedPaste) {
+    let result = match capture_input() {
         Ok(()) => {
             let mut app = App::new(state, label, style, keymap, mode, None, viewed);
             app.can_regenerate = matches!(narrative, Narrative::Agent(_));
@@ -138,7 +137,7 @@ pub async fn run(
         }
         Err(error) => Err(error.into()),
     };
-    let _ = execute!(stdout(), DisableMouseCapture, DisableBracketedPaste);
+    let _ = release_input();
     ratatui::restore();
     for failure in result? {
         eprintln!("rexview: {}", text::printable(&failure));
@@ -380,8 +379,7 @@ async fn event_loop(
             "Could not send to GitHub: {error}. Your drafts are still saved."
         ));
     }
-    // A sent draft left in the file would be sent again next time.
-    if let Some(problem) = app.drafts.unsaved() {
+    if let Some(problem) = app.drafts.retry_save() {
         failed.push(format!(
             "Your drafts couldn't be saved, so check them before sending any again: {problem}"
         ));
@@ -627,6 +625,16 @@ pub async fn read_walkthrough_file(path: &Path, state: &ReviewState) -> Result<W
     }
 }
 
+/// Asks the terminal for the mouse, and for pastes marked so their lines can't act as
+/// keys, which ratatui's restoring leaves on.
+fn capture_input() -> std::io::Result<()> {
+    execute!(stdout(), EnableMouseCapture, EnableBracketedPaste)
+}
+
+fn release_input() -> std::io::Result<()> {
+    execute!(stdout(), DisableMouseCapture, DisableBracketedPaste)
+}
+
 /// Hands the terminal to `$VISUAL` or `$EDITOR` to edit `text`, and takes it back.
 fn edit_externally(screen: &mut DefaultTerminal, text: &str) -> Result<String> {
     let scratch = draft_file(text)?;
@@ -634,12 +642,8 @@ fn edit_externally(screen: &mut DefaultTerminal, text: &str) -> Result<String> {
     // The same terminal goes back to the shell's screen and returns, which keeps it
     // from asking the terminal where its cursor is.
     terminal::disable_raw_mode()?;
-    execute!(
-        stdout(),
-        DisableMouseCapture,
-        DisableBracketedPaste,
-        LeaveAlternateScreen
-    )?;
+    release_input()?;
+    execute!(stdout(), LeaveAlternateScreen)?;
     let editor = ["VISUAL", "EDITOR"]
         .iter()
         .find_map(|name| {
@@ -660,10 +664,9 @@ fn edit_externally(screen: &mut DefaultTerminal, text: &str) -> Result<String> {
     execute!(
         stdout(),
         EnterAlternateScreen,
-        EnableMouseCapture,
-        EnableBracketedPaste,
         terminal::Clear(terminal::ClearType::All)
     )?;
+    capture_input()?;
     // Emptying both buffers makes the next frame draw every cell. Terminal::clear would
     // do it too, but it first asks the terminal for the cursor, which not all answer.
     screen.swap_buffers();

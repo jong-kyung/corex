@@ -151,11 +151,16 @@ impl Drafts {
         self.change(DraftChange::Put(draft));
     }
 
-    /// Lets go of `draft` once GitHub has it, here and in the file, but only where it is
-    /// still as it went out, so an edit made meanwhile, here or in another rexview, stays.
-    pub fn sent(&mut self, draft: &Draft) {
-        self.drafts.retain(|kept| kept != draft);
-        self.change(DraftChange::Sent(draft.clone()));
+    /// Lets go of `sent` once GitHub has them, here and in the file with one save, but
+    /// only where they are still as they went out, so an edit made meanwhile, here or in
+    /// another rexview, stays.
+    pub fn sent(&mut self, sent: &[Draft]) {
+        self.drafts.retain(|kept| !sent.contains(kept));
+        if self.store.is_some() {
+            let changes = sent.iter().cloned().map(DraftChange::Sent);
+            self.pending.extend(changes);
+            self.save();
+        }
     }
 
     pub fn remove(&mut self, id: u64) {
@@ -174,9 +179,7 @@ impl Drafts {
         self.save();
     }
 
-    /// Tries once more to save the changes a save failed for, as when rexview quits, and
-    /// says why they still aren't saved, if they aren't.
-    pub fn unsaved(&mut self) -> Option<&str> {
+    pub fn retry_save(&mut self) -> Option<&str> {
         if !self.pending.is_empty() {
             self.save();
         }
@@ -647,7 +650,7 @@ mod tests {
         // While it is on its way, another rexview edits the same draft.
         let mut two = Drafts::load(Some(store.clone()), url);
         two.edit(sent.id, "Edited, not sent".into());
-        one.sent(&sent);
+        one.sent(std::slice::from_ref(&sent));
         let saved = Drafts::load(Some(store.clone()), url);
         assert_eq!(saved.drafts.len(), 1, "the edit stays");
         assert_eq!(saved.drafts[0].body, "Edited, not sent");
@@ -655,7 +658,7 @@ mod tests {
         // A draft sent as it is saved goes.
         let mut three = Drafts::load(Some(store.clone()), url);
         let sent = three.drafts[0].clone();
-        three.sent(&sent);
+        three.sent(std::slice::from_ref(&sent));
         assert!(Drafts::load(Some(store), url).drafts.is_empty());
     }
 

@@ -1048,9 +1048,7 @@ impl App {
     /// anew, meanwhile stays.
     pub fn sent(&mut self, send: Send, drafts: &[Draft]) {
         self.send_error = None;
-        for draft in drafts {
-            self.drafts.sent(draft);
-        }
+        self.drafts.sent(drafts);
         let message = match (send, self.drafts.drafts.len()) {
             (Send::Comment(_), _) => "Comment sent.".to_owned(),
             (Send::Review { .. }, 0) => "Review submitted.".to_owned(),
