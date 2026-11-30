@@ -186,9 +186,12 @@ jobs:
       PRERELEASE: ${{ needs.check.outputs.prerelease }}
       GH_TOKEN: ${{ github.token }}
     steps:
+      # A resumed release publishes from its tag, so every part of a version has one
+      # source, whatever has landed on main since.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          ref: ${{ needs.check.outputs.resume == 'true' && format('refs/tags/v{0}', needs.check.outputs.version) || github.sha }}
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         if: needs.check.outputs.resume != 'true'
         with:
