@@ -169,6 +169,9 @@ pub struct App {
     /// split diff.
     pub cursor: usize,
     pub cursor_old: bool,
+    /// Whether the wheel scrolled away from the cursor, over rows that don't take it, so
+    /// the view stays until the cursor moves.
+    cursor_away: bool,
     /// How many cells the code is scrolled sideways.
     pub scroll_x: usize,
     /// The item highlighted in the sidebar: a file in the tree, a stop in the walkthrough.
@@ -330,6 +333,7 @@ impl App {
             style,
             scroll: 0,
             cursor: 0,
+            cursor_away: false,
             cursor_old: false,
             scroll_x: 0,
             selected: 0,
@@ -633,6 +637,10 @@ impl App {
     /// Scrolls just enough to show the cursor, as after a resize or a rebuild.
     pub fn reveal_cursor(&mut self) {
         self.cursor = self.cursor.min(self.last_row());
+        if self.cursor_away {
+            self.scroll = self.scroll.min(self.max_scroll());
+            return;
+        }
         if self.cursor < self.scroll {
             self.scroll = self.cursor;
         }
@@ -698,6 +706,7 @@ impl App {
     /// Puts the cursor on `row`, or the next row that takes it, without keeping a
     /// margin, as a click does.
     fn move_cursor(&mut self, row: usize) {
+        self.cursor_away = false;
         let row = self.snap(row, true);
         // A jump out of the selected hunk lets the selection go.
         if self
@@ -781,8 +790,9 @@ impl App {
         // Over rows that don't take the cursor, such as long prose, it stays behind
         // rather than pull the view back.
         let row = self.snap(row, row > self.cursor);
-        if (low..=high).contains(&row) {
-            self.move_cursor(row);
+        match (low..=high).contains(&row) {
+            true => self.move_cursor(row),
+            false => self.cursor_away = true,
         }
     }
 
@@ -1401,6 +1411,8 @@ impl App {
         let Some(action) = self.keymap.action(key) else {
             return;
         };
+        // A key acts on the cursor, so it comes back into view to show what it acted on.
+        self.cursor_away = false;
         let half_page = (self.page() / 2) as isize;
         match action {
             Action::Quit => self.quit = true,

@@ -2018,3 +2018,43 @@ fn a_folded_card_stays_folded_when_its_file_is_marked_in_the_tree() {
     assert!(app.marks.files[2]);
     assert!(screen.contains("▸ src/main.rs"), "{screen}");
 }
+
+#[test]
+fn the_wheel_reads_prose_taller_than_the_screen() {
+    let state = review();
+    let prose = "A stop with a lot to say. ".repeat(120);
+    let input = serde_json::json!({ "chapters": [{ "id": "c", "stops": [
+        { "hunkIds": ["src/main.rs:unstaged:h1"], "prose": "Short." },
+        { "hunkIds": ["README.md:unstaged:h1"], "prose": prose }
+    ] }] });
+    let walkthrough = rexview_core::walkthrough::normalize(&input, &state.files).unwrap();
+    let mut app = App::new(
+        state,
+        "Local changes".into(),
+        DiffStyle::Unified,
+        Keymap::default(),
+        Mode::Dark,
+        Some(walkthrough),
+        Viewed::in_memory(),
+    );
+    render(&mut app, 110, 12);
+    let second = app.rows.item_starts[1];
+    for _ in 0..10 {
+        app.handle_mouse(MouseEvent {
+            kind: MouseEventKind::ScrollDown,
+            column: 60,
+            row: 5,
+            modifiers: KeyModifiers::NONE,
+        });
+        render(&mut app, 110, 12);
+    }
+    assert!(
+        app.scroll > second + 10,
+        "the view moved into the prose, at row {} of a stop starting at {second}",
+        app.scroll
+    );
+    // A key brings the cursor back into view, even one that doesn't move it.
+    press(&mut app, KeyCode::Char('z'));
+    render(&mut app, 110, 12);
+    assert!((app.scroll..app.scroll + usize::from(app.diff_area.height)).contains(&app.cursor));
+}
