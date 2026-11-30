@@ -1652,7 +1652,7 @@ impl App {
                     (true, Some(header)) => header,
                     _ => self.scroll + usize::from(mouse.row - self.diff_area.y),
                 };
-                if row > self.last_row() || self.snap(row, true) != row {
+                if row >= self.rows.rows.len() || self.snap(row, true) != row {
                     return;
                 }
                 // A header's checkbox marks it viewed, and the rest of it folds it.

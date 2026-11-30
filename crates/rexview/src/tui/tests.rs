@@ -151,6 +151,14 @@ fn empty_review() {
     assert!(screen.contains("No changes to review."));
     press(&mut app, KeyCode::Char('n'));
     press(&mut app, KeyCode::Char(']'));
+    press(&mut app, KeyCode::Char('z'));
+    press(&mut app, KeyCode::Char('v'));
+    app.handle_mouse(MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: app.diff_area.x + 2,
+        row: app.diff_area.y,
+        modifiers: KeyModifiers::NONE,
+    });
     press(&mut app, KeyCode::Tab);
     press(&mut app, KeyCode::Char('G'));
 }
