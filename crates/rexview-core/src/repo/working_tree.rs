@@ -45,12 +45,16 @@ struct StatusItem {
 }
 
 pub(super) async fn read(root: &Path, options: Options) -> Result<Vec<ChangedFile>> {
-    let mut items = parse_status(&git(root, &["status", "--porcelain=v1", "-z", "-uno"]).await?);
-    items.extend(list_untracked(root).await?);
+    // Read at once, as Codiff does.
+    let (status, untracked, mut staged, mut unstaged) = tokio::try_join!(
+        git(root, &["status", "--porcelain=v1", "-z", "-uno"]),
+        list_untracked(root),
+        read_patch_map(root, SectionKind::Staged, options),
+        read_patch_map(root, SectionKind::Unstaged, options),
+    )?;
+    let mut items = parse_status(&status);
+    items.extend(untracked);
     items.sort_by(|left, right| file_sort(&left.path, &right.path));
-
-    let mut staged = read_patch_map(root, SectionKind::Staged, options).await?;
-    let mut unstaged = read_patch_map(root, SectionKind::Unstaged, options).await?;
 
     let mut files = Vec::with_capacity(items.len());
     for item in items {
@@ -176,8 +180,8 @@ async fn list_untracked(root: &Path) -> Result<Vec<StatusItem>> {
     // Git marks a collapsed directory with a trailing slash. The directory scan also returns
     // files, such as a file named `build` or `build/out.js` beside a tracked `build/.gitkeep`,
     // so they join the file list before the limit applies.
-    let raw_files = git(root, &file_args).await?;
-    let raw_directory_scan = git(root, &directory_args).await?;
+    let (raw_files, raw_directory_scan) =
+        tokio::try_join!(git(root, &file_args), git(root, &directory_args))?;
     let mut directories = Vec::new();
     let mut paths: Vec<&str> = raw_files.split('\0').collect();
     for path in raw_directory_scan.split('\0') {

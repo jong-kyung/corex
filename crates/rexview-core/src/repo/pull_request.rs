@@ -66,33 +66,38 @@ pub async fn read(
         "repos/{}/{}/pulls/{}",
         reference.owner, reference.repo, reference.number
     );
-    let metadata = read_metadata(root, reference).await?;
-    let pages: Value = serde_json::from_slice(
-        &gh(
-            root,
-            &[
-                "--paginate",
-                "--slurp",
-                &format!("{base}/files?per_page=100"),
-            ],
-            None,
-        )
-        .await?,
-    )
-    .context("gh returned pull request files that aren't JSON")?;
-    let diff = gh(
-        root,
-        &["-H", "Accept: application/vnd.github.v3.diff", &base],
-        None,
-    )
-    .await?;
+    let files_path = format!("{base}/files?per_page=100");
+    // Every part at once, as Codiff reads them, the remote checked once the head is known.
+    let metadata = async {
+        let metadata = read_metadata(root, reference).await?;
+        let head_sha = metadata["head"]["sha"].as_str().unwrap_or_default();
+        check_remote(root, reference, head_sha).await?;
+        Ok::<_, anyhow::Error>(metadata)
+    };
+    let files_args = ["--paginate", "--slurp", files_path.as_str()];
+    let diff_args = [
+        "-H",
+        "Accept: application/vnd.github.v3.diff",
+        base.as_str(),
+    ];
+    let (metadata, pages, diff, viewed, comments) = tokio::join!(
+        metadata,
+        gh(root, &files_args, None),
+        gh(root, &diff_args, None),
+        read_viewed(root, reference),
+        read_comments(root, reference),
+    );
+    let metadata = metadata?;
+    let pages: Value = serde_json::from_slice(&pages?)
+        .context("gh returned pull request files that aren't JSON")?;
+    let diff = diff?;
     let diff = String::from_utf8_lossy(&diff);
+    let comments = comments?;
 
     let head_sha = metadata["head"]["sha"]
         .as_str()
         .unwrap_or_default()
         .to_owned();
-    check_remote(root, reference, &head_sha).await?;
     let patches = Chunks::new(split_diff(&diff));
     let mut files: Vec<ChangedFile> = pages
         .as_array()
@@ -116,15 +121,14 @@ pub async fn read(
         title: metadata["title"].as_str().unwrap_or_default().to_owned(),
         description,
         // Viewing a pull request works even when GitHub can't say what was viewed.
-        viewed: read_viewed(root, reference)
-            .await
+        viewed: viewed
             .ok()
             .filter(|(head, _)| *head == head_sha)
             .map(|(_, paths)| paths),
         head_sha,
         author: metadata["user"]["login"].as_str().map(str::to_owned),
         node_id: metadata["node_id"].as_str().unwrap_or_default().to_owned(),
-        comments: read_comments(root, reference).await?,
+        comments,
     };
     Ok((files, pull_request))
 }

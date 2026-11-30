@@ -158,18 +158,22 @@ pub(super) async fn read(root: &Path, comparison: &Comparison) -> Result<Vec<Cha
         .iter()
         .map(|item| item.path.as_str())
         .collect();
-    let new_files = read_git_files(root, &comparison.new_ref, &new_paths).await?;
-    let old_files = match &comparison.old_ref {
-        Some(old_ref) => {
-            let old_paths: Vec<&str> = comparison
-                .status
-                .iter()
-                .map(|item| item.old_path.as_deref().unwrap_or(&item.path))
-                .collect();
-            read_git_files(root, old_ref, &old_paths).await?
+    let old_paths: Vec<&str> = comparison
+        .status
+        .iter()
+        .map(|item| item.old_path.as_deref().unwrap_or(&item.path))
+        .collect();
+    let old_files = async {
+        match &comparison.old_ref {
+            Some(old_ref) => read_git_files(root, old_ref, &old_paths).await,
+            None => Ok(HashMap::new()),
         }
-        None => HashMap::new(),
     };
+    // Both sides at once, as Codiff reads them.
+    let (new_files, old_files) = tokio::try_join!(
+        read_git_files(root, &comparison.new_ref, &new_paths),
+        old_files
+    )?;
 
     let empty = Content::empty();
     let summaries: Vec<_> = comparison

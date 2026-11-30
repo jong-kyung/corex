@@ -830,8 +830,8 @@ d='{0}'
 # Whether to fail is settled at the start, so a test that adds `fail` once a call is
 # logged fails only the calls after it.
 fail=; [ -e "$d/fail" ] && fail=1
-echo "$*" | tr '\n' ' ' >> "$d/calls"
-echo >> "$d/calls"
+# One write per call, since rexview reads a pull request's parts at once.
+printf '%s\n' "$(echo "$*" | tr '\n' ' ')" >> "$d/calls"
 case "$*" in
   *"-X POST"*)
     cat >> "$d/posts"

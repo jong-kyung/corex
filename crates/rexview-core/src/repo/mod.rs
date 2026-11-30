@@ -101,9 +101,11 @@ pub async fn read_state(
             generated::annotate(&root, files, None).await
         }
         Some(Source::Branch(reference)) => {
-            let comparison = comparison::resolve_branch(&root, reference).await?;
-            let branch = comparison::read(&root, &comparison).await?;
-            let local = working_tree::read(&root, options).await?;
+            let branch = async {
+                let comparison = comparison::resolve_branch(&root, reference).await?;
+                comparison::read(&root, &comparison).await
+            };
+            let (branch, local) = tokio::try_join!(branch, working_tree::read(&root, options))?;
             generated::annotate(&root, merge_files(branch, local), None).await
         }
         Some(source) => {
