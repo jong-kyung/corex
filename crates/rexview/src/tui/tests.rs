@@ -891,6 +891,8 @@ fn reloading_keeps_the_style_focus_and_selected_file() {
     press(&mut app, KeyCode::Tab);
     press(&mut app, KeyCode::Char('r'));
     assert!(app.refresh, "r asks for a refresh");
+    // The session takes the request when it starts reading.
+    app.refresh = false;
 
     let mut state = review();
     state.files.remove(0);
@@ -2121,4 +2123,12 @@ fn a_folded_card_stays_folded_when_its_file_is_marked_in_the_tree() {
 fn checkbox_column(line: &str) -> u16 {
     let before = &line[..line.find("] Viewed").unwrap()];
     before.chars().count() as u16 - 2
+}
+
+#[test]
+fn a_refresh_asked_for_while_one_runs_outlives_it() {
+    let mut app = app(DiffStyle::Unified);
+    app.refresh = true;
+    app.reload(review());
+    assert!(app.refresh, "the refresh asked for meanwhile still runs");
 }
