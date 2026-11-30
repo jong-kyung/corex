@@ -1,6 +1,7 @@
 //! Writes a walkthrough with an agent on its own thread while the review is open, and
 //! keeps each answer in a cache so the same review opens at once next time.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -50,7 +51,7 @@ impl Generator {
         let path = self.cache_path(state, &request)?;
         let answer = std::fs::read_to_string(path).ok()?;
         let input = parse_answer(&answer).ok()?;
-        walkthrough::normalize_with_aliases(&input, &state.files, &request.aliases).ok()
+        walkthrough::normalize(&input, &state.files).ok()
     }
 
     /// Starts an agent on `state`. A `previous` walkthrough is handed to it to update,
@@ -85,12 +86,13 @@ impl Generator {
                 },
             )
             .and_then(|answer| {
-                let input = parse_answer(&answer)?;
+                let mut input = parse_answer(&answer)?;
                 let walkthrough =
                     walkthrough::normalize_with_aliases(&input, &files, &request.aliases)?;
                 if let Some(path) = &cache {
+                    resolve_aliases(&mut input, &request.aliases);
                     // A walkthrough that can't be cached still shows.
-                    let _ = store::replace_file(path, &answer);
+                    let _ = store::replace_file(path, &input.to_string());
                 }
                 Ok(walkthrough)
             });
@@ -165,6 +167,33 @@ impl Drop for Generation {
 }
 
 /// The answer as JSON, or the first object in it when the agent added words around it.
+/// Names every hunk of `input` by its real id instead of the prompt's alias, so a cached
+/// answer opens as a walkthrough file, as Codiff's cache does.
+fn resolve_aliases(input: &mut serde_json::Value, aliases: &HashMap<String, String>) {
+    use serde_json::Value;
+    // Trimmed, as reading a walkthrough trims its ids.
+    let resolve = |id: &mut Value| {
+        if let Some(real) = id.as_str().and_then(|alias| aliases.get(alias.trim())) {
+            *id = Value::String(real.clone());
+        }
+    };
+    match input {
+        Value::Object(fields) => {
+            for (key, value) in fields {
+                match (key.as_str(), value) {
+                    ("hunkId", id) => resolve(id),
+                    ("hunkIds", Value::Array(ids)) => ids.iter_mut().for_each(resolve),
+                    (_, value) => resolve_aliases(value, aliases),
+                }
+            }
+        }
+        Value::Array(items) => items
+            .iter_mut()
+            .for_each(|item| resolve_aliases(item, aliases)),
+        _ => {}
+    }
+}
+
 fn parse_answer(answer: &str) -> anyhow::Result<serde_json::Value> {
     if let Ok(value) = serde_json::from_str(answer) {
         return Ok(value);
@@ -242,5 +271,17 @@ mod tests {
             generator.cache_path(&before, &first),
             generator.cache_path(&after, &second)
         );
+    }
+
+    #[test]
+    fn a_cached_answer_names_hunks_by_their_real_ids_even_padded() {
+        let aliases = HashMap::from([("h1".to_owned(), "a.rs:unstaged:h1".to_owned())]);
+        let mut input = serde_json::json!({ "chapters": [{ "stops": [{
+            "hunkIds": [" h1 "], "notes": [{ "hunkId": "h1 ", "body": "B." }]
+        }] }] });
+        super::resolve_aliases(&mut input, &aliases);
+        let stop = &input["chapters"][0]["stops"][0];
+        assert_eq!(stop["hunkIds"][0], "a.rs:unstaged:h1");
+        assert_eq!(stop["notes"][0]["hunkId"], "a.rs:unstaged:h1");
     }
 }
