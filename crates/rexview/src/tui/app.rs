@@ -200,6 +200,8 @@ pub struct App {
     /// Why the last refresh failed, kept apart from the agent's status so neither hides
     /// the other and a refresh that works again clears it.
     pub refresh_error: Option<String>,
+    /// Whether the review is being read again.
+    pub refreshing: bool,
     /// Pull request files whose viewed mark the reviewer changed, waiting to go to
     /// GitHub, and why the last one couldn't.
     pub viewed_sync: Vec<Change>,
@@ -351,6 +353,7 @@ impl App {
             changed: false,
             refresh: false,
             refresh_error: None,
+            refreshing: false,
             viewed_sync: Vec::new(),
             viewed_error: None,
             agent: String::new(),

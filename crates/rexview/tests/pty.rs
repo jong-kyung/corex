@@ -801,7 +801,7 @@ fn a_question_about_a_line_gets_the_agents_answer() {
 /// `viewed.json`, mutations are logged in `mutations`, and they fail while a file
 /// named `fail` exists. They take a second while a file named `slow` exists. Posts are
 /// logged in `posts` and fail the same way, and a file named `pending` makes GitHub
-/// report a review waiting.
+/// report a review waiting. Reading the pull request itself waits while `stall` exists.
 fn fake_gh() -> TempDir {
     let dir = TempDir::new().unwrap();
     let write = |name: &str, text: &str| std::fs::write(dir.path().join(name), text).unwrap();
@@ -854,7 +854,9 @@ case "$*" in
   */comments*) if [ -e "$d/comments.json" ]; then cat "$d/comments.json"; else echo '[[]]'; fi ;;
   *v3.diff*) cat "$d/diff" ;;
   */files*) cat "$d/files.json" ;;
-  *) cat "$d/pull.json" ;;
+  *)
+    while [ -e "$d/stall" ]; do sleep 0.05; done
+    cat "$d/pull.json" ;;
 esac
 "#,
             dir.path().display()
@@ -1679,4 +1681,42 @@ fn a_refresh_that_changes_the_pull_requests_title_keeps_the_walkthrough() {
     assert_eq!(runs.trim(), "1", "the agent wasn't started again");
     session.send(b"q");
     assert!(session.wait_exit().success());
+}
+
+#[test]
+fn rexview_answers_keys_while_a_pull_request_refreshes() {
+    let repo = review();
+    repo.git(&["remote", "add", "origin", "git@github.com:owner/repo.git"]);
+    let gh = fake_gh();
+    let state_home = TempDir::new().unwrap();
+    let mut session = open_pull_request(&repo, &gh, &state_home, &[]);
+    session.wait_for("fn pr() {}");
+    let stall = gh.path().join("stall");
+    std::fs::write(&stall, "").unwrap();
+    session.send(b"r");
+    session.wait_for("Refreshing");
+    // GitHub is still answering, and the help opens all the same.
+    session.send(b"?");
+    session.wait_until("the help while refreshing", |frame| {
+        frame.contains("Keys ·") && frame.contains("Refreshing")
+    });
+    session.send(b"?");
+    std::fs::remove_file(&stall).unwrap();
+    session.wait_until("the refresh done", |frame| {
+        frame.contains("fn pr() {}") && !frame.contains("Refreshing")
+    });
+
+    // Quitting doesn't wait for GitHub either.
+    std::fs::write(&stall, "").unwrap();
+    session.send(b"r");
+    session.wait_for("Refreshing");
+    let quit = Instant::now();
+    session.send(b"q");
+    assert!(session.wait_exit().success());
+    assert!(
+        quit.elapsed() < Duration::from_secs(2),
+        "{:?}",
+        quit.elapsed()
+    );
+    std::fs::remove_file(&stall).unwrap();
 }

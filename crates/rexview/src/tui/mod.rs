@@ -121,6 +121,7 @@ pub fn run(
                 viewed_sync: ViewedSync::start(),
                 palette: None,
                 sending: None,
+                refreshing: None,
                 upgrade: crate::upgrade::check_in_background(),
             };
             session.narrate(&mut app, None);
@@ -153,7 +154,12 @@ struct Session {
     upgrade: Option<Receiver<String>>,
     /// What is on its way to GitHub, with the drafts as they went.
     sending: Option<(app::Send, Vec<Draft>, Receiver<Sent>)>,
+    /// The review being read again, with the watcher started before the reading.
+    refreshing: Option<(Option<Watcher>, Receiver<Refreshed>)>,
 }
+
+/// The review read again, or why it couldn't be.
+type Refreshed = Result<ReviewState, String>;
 
 /// GitHub's answer to what was sent.
 type Sent = Result<(), String>;
@@ -262,19 +268,41 @@ impl Session {
         }
     }
 
-    /// Reads the review again and, when it changed, shows it with a walkthrough for it.
-    fn refresh(&mut self, app: &mut App) {
-        // GitHub must have the marks the reviewer made before it is asked for them again.
-        self.settle_viewed(app);
+    /// Starts reading the review again on a thread of its own, so the reviewer can go on
+    /// while GitHub answers, as in Codiff.
+    fn start_refresh(&mut self, app: &mut App) {
         // Watching starts before reading, so a change made meanwhile isn't missed.
         let watcher = self
             .watcher
             .is_some()
             .then(|| Watcher::start(app.state.root.clone()));
-        let state = match read_state(&app.state.root, self.source.as_ref(), self.options) {
+        let (root, source, options) = (app.state.root.clone(), self.source.clone(), self.options);
+        let (sender, read) = mpsc::channel();
+        std::thread::spawn(move || {
+            let state = read_state(&root, source.as_ref(), options);
+            let _ = sender.send(state.map_err(|error| format!("{error:#}")));
+        });
+        app.refreshing = true;
+        self.refreshing = Some((watcher, read));
+    }
+
+    /// Takes the review read again, if it is in, and shows it when it changed, with a
+    /// walkthrough for it.
+    fn take_refreshed(&mut self, app: &mut App) {
+        let Some((_, read)) = &self.refreshing else {
+            return;
+        };
+        let read = match read.try_recv() {
+            Ok(read) => read,
+            Err(mpsc::TryRecvError::Empty) => return,
+            Err(mpsc::TryRecvError::Disconnected) => Err("reading stopped".to_owned()),
+        };
+        let (watcher, _) = self.refreshing.take().expect("refreshing");
+        app.refreshing = false;
+        let state = match read {
             Ok(state) => state,
             Err(error) => {
-                app.refresh_error = Some(format!("Could not refresh: {error:#}"));
+                app.refresh_error = Some(format!("Could not refresh: {error}"));
                 return;
             }
         };
@@ -455,9 +483,16 @@ fn event_loop(
             || app.input.is_some()
             || app.pick.is_some()
             || session.palette.is_some();
-        if app.refresh && !typing {
+        // GitHub must have the marks the reviewer made before it is asked for them again,
+        // and one reading at a time is enough.
+        let refreshable =
+            app.refresh && !typing && session.refreshing.is_none() && !session.viewed_sync.busy();
+        if refreshable {
             app.refresh = false;
-            session.refresh(&mut app);
+            session.start_refresh(&mut app);
+        }
+        if !typing {
+            session.take_refreshed(&mut app);
         }
         if std::mem::take(&mut app.regenerate)
             && let Narrative::Agent(generator) = &session.narrative
@@ -477,7 +512,7 @@ fn event_loop(
         // as text while the palette still asks, waits with the keys.
         let palette_free = session.palette.is_none();
         let startable = app.ask
-            || (app.refresh && !typing)
+            || refreshable
             || app.regenerate
             || app.external_edit.is_some()
             || (palette_free && (app.input.is_some() || app.pick.is_some()))
@@ -504,6 +539,7 @@ fn event_loop(
             || session.asking.is_some()
             || session.palette.is_some()
             || session.sending.is_some()
+            || session.refreshing.is_some()
             || session.viewed_sync.busy()
             || (session.watcher.is_some() && !app.changed);
         if waiting && !event::poll(Duration::from_millis(250))? {
