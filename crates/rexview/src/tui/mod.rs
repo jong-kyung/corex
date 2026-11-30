@@ -122,6 +122,7 @@ pub fn run(
                 palette: None,
                 sending: None,
                 refreshing: None,
+                marks_sent: 0,
                 upgrade: crate::upgrade::check_in_background(),
             };
             session.narrate(&mut app, None);
@@ -154,8 +155,11 @@ struct Session {
     upgrade: Option<Receiver<String>>,
     /// What is on its way to GitHub, with the drafts as they went.
     sending: Option<(app::Send, Vec<Draft>, Receiver<Sent>)>,
-    /// The review being read again, with the watcher started before the reading.
-    refreshing: Option<(Option<Watcher>, Receiver<Refreshed>)>,
+    /// The review being read again, with the watcher started before the reading and how
+    /// many viewed marks had gone to GitHub when it started.
+    refreshing: Option<(Option<Watcher>, u64, Receiver<Refreshed>)>,
+    /// How many viewed marks have gone to GitHub.
+    marks_sent: u64,
 }
 
 /// The review read again, or why it couldn't be.
@@ -283,13 +287,13 @@ impl Session {
             let _ = sender.send(state.map_err(|error| format!("{error:#}")));
         });
         app.refreshing = true;
-        self.refreshing = Some((watcher, read));
+        self.refreshing = Some((watcher, self.marks_sent, read));
     }
 
     /// Takes the review read again, if it is in, and shows it when it changed, with a
     /// walkthrough for it.
     fn take_refreshed(&mut self, app: &mut App) {
-        let Some((_, read)) = &self.refreshing else {
+        let Some((_, _, read)) = &self.refreshing else {
             return;
         };
         let read = match read.try_recv() {
@@ -297,8 +301,14 @@ impl Session {
             Err(mpsc::TryRecvError::Empty) => return,
             Err(mpsc::TryRecvError::Disconnected) => Err("reading stopped".to_owned()),
         };
-        let (watcher, _) = self.refreshing.take().expect("refreshing");
+        let (watcher, marks_sent, _) = self.refreshing.take().expect("refreshing");
         app.refreshing = false;
+        // A mark made meanwhile may be missing from what GitHub said it had viewed, so the
+        // reading is dropped for another once the marks are in, as Codiff drops a stale one.
+        if marks_sent != self.marks_sent {
+            app.refresh = true;
+            return;
+        }
         let state = match read {
             Ok(state) => state,
             Err(error) => {
@@ -470,6 +480,7 @@ fn event_loop(
             for change in app.viewed_sync.drain(..) {
                 let root = app.state.root.clone();
                 session.viewed_sync.send(root, pull_request.clone(), change);
+                session.marks_sent += 1;
             }
         }
         session.take_saved(&mut app);

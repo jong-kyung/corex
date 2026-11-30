@@ -801,7 +801,8 @@ fn a_question_about_a_line_gets_the_agents_answer() {
 /// `viewed.json`, mutations are logged in `mutations`, and they fail while a file
 /// named `fail` exists. They take a second while a file named `slow` exists. Posts are
 /// logged in `posts` and fail the same way, and a file named `pending` makes GitHub
-/// report a review waiting. Reading the pull request itself waits while `stall` exists.
+/// report a review waiting. Reading the comments, the last a refresh reads, waits while
+/// `stall` exists.
 fn fake_gh() -> TempDir {
     let dir = TempDir::new().unwrap();
     let write = |name: &str, text: &str| std::fs::write(dir.path().join(name), text).unwrap();
@@ -851,12 +852,12 @@ case "$*" in
     fi ;;
   *viewerViewedState*) cat "$d/viewed.json" ;;
   *reviewThreads*) echo '{{}}' ;;
-  */comments*) if [ -e "$d/comments.json" ]; then cat "$d/comments.json"; else echo '[[]]'; fi ;;
+  */comments*)
+    while [ -e "$d/stall" ]; do sleep 0.05; done
+    if [ -e "$d/comments.json" ]; then cat "$d/comments.json"; else echo '[[]]'; fi ;;
   *v3.diff*) cat "$d/diff" ;;
   */files*) cat "$d/files.json" ;;
-  *)
-    while [ -e "$d/stall" ]; do sleep 0.05; done
-    cat "$d/pull.json" ;;
+  *) cat "$d/pull.json" ;;
 esac
 "#,
             dir.path().display()
@@ -1719,4 +1720,69 @@ fn rexview_answers_keys_while_a_pull_request_refreshes() {
         quit.elapsed()
     );
     std::fs::remove_file(&stall).unwrap();
+}
+
+#[test]
+fn a_mark_made_while_a_pull_request_refreshes_stays() {
+    let repo = review();
+    repo.git(&["remote", "add", "origin", "git@github.com:owner/repo.git"]);
+    let gh = fake_gh();
+    let viewed = |nodes: &str| {
+        format!(
+            r#"{{"data":{{"repository":{{"pullRequest":{{"headRefOid":"abc123","files":{{"nodes":[{nodes}],"pageInfo":{{"endCursor":null,"hasNextPage":false}}}}}}}}}}}}"#
+        )
+    };
+    std::fs::write(gh.path().join("viewed.json"), viewed("")).unwrap();
+    let state_home = TempDir::new().unwrap();
+    let mut session = open_pull_request(&repo, &gh, &state_home, &[]);
+    session.wait_for("[ ] Viewed");
+    // The refresh reads what GitHub has viewed, and then stalls.
+    let stall = gh.path().join("stall");
+    std::fs::write(&stall, "").unwrap();
+    session.send(b"r");
+    session.wait_for("Refreshing");
+    let calls = gh.path().join("calls");
+    let started = Instant::now();
+    while std::fs::read_to_string(&calls)
+        .unwrap_or_default()
+        .matches("viewerViewedState")
+        .count()
+        < 2
+    {
+        assert!(
+            started.elapsed() < TIMEOUT,
+            "the refresh never read what was viewed"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    // The reviewer marks the file once the refresh has read what GitHub had viewed, and
+    // GitHub takes the mark.
+    session.send(b"v");
+    session.wait_for("[✓] Viewed");
+    let mutations = gh.path().join("mutations");
+    let started = Instant::now();
+    while std::fs::read_to_string(&mutations)
+        .unwrap_or_default()
+        .is_empty()
+    {
+        assert!(started.elapsed() < TIMEOUT, "the mark never reached GitHub");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    std::fs::write(
+        gh.path().join("viewed.json"),
+        viewed(r#"{"path":"src/app.rs","viewerViewedState":"VIEWED"}"#),
+    )
+    .unwrap();
+    std::fs::remove_file(&stall).unwrap();
+    // The reading from before the mark doesn't undo it.
+    let screen = session.wait_until("the refresh done", |frame| !frame.contains("Refreshing"));
+    assert!(screen.contains("[✓] Viewed"), "{screen}");
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(
+        session.contents().contains("[✓] Viewed"),
+        "{}",
+        session.contents()
+    );
+    session.send(b"q");
+    assert!(session.wait_exit().success());
 }
