@@ -1037,7 +1037,10 @@ mod tests {
             "GIT_DIR",
             "GIT_WORK_TREE",
             "GIT_INDEX_FILE",
+            "GIT_OBJECT_DIRECTORY",
+            "GIT_ALTERNATE_OBJECT_DIRECTORIES",
             "GIT_COMMON_DIR",
+            "GIT_NAMESPACE",
         ] {
             // SAFETY: std's spawning reads the environment under the same lock.
             unsafe { std::env::remove_var(key) };

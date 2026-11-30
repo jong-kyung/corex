@@ -37,18 +37,10 @@ fn beside(init: &Path, name: &str) -> PathBuf {
     init.parent().unwrap_or(Path::new(".")).join(name)
 }
 
-/// The text of `path`, or nothing when it doesn't exist. A link whose file is gone is
-/// an error, since writing would replace the link with a file of its own.
+/// The text of `path`, or nothing when it doesn't exist.
 fn read(path: &Path) -> Result<String> {
     match std::fs::read_to_string(path) {
-        Err(error) if error.kind() == ErrorKind::NotFound => match std::fs::read_link(path) {
-            Ok(target) => bail!(
-                "{} is a link to {}, which doesn't exist. Restore the file or remove the link, then run rexview again.",
-                path.display(),
-                target.display()
-            ),
-            Err(_) => Ok(String::new()),
-        },
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(String::new()),
         read => read.with_context(|| format!("Could not read {}", path.display())),
     }
 }
@@ -142,7 +134,20 @@ pub fn install() -> Result<()> {
     }
     let action = beside(&init, ACTION);
     let settings = beside(&init, SETTINGS);
-    let (mut text, kept) = (read(&init)?, read(&settings)?);
+    // Writing to a link whose file is gone would replace the link with a file.
+    for path in [&init, &settings, &action] {
+        if let Ok(target) = std::fs::read_link(path)
+            && !path.exists()
+        {
+            bail!(
+                "{} is a link to {}, which doesn't exist. Restore the file or remove the link, then run rexview install again.",
+                path.display(),
+                target.display()
+            );
+        }
+    }
+    let mut text = read(&init)?;
+    let has_settings = !read(&settings)?.is_empty();
     if !ours(&read(&action)?, ACTION_MARK) {
         bail!(
             "{} isn't rexview's, so rexview install leaves it and stops. Move it, then run rexview install again.",
@@ -161,7 +166,7 @@ pub fn install() -> Result<()> {
     write(&action, &code)?;
     println!("wrote {}", action.display());
 
-    if kept.is_empty() {
+    if !has_settings {
         write(&settings, SETTINGS_LUA)?;
         println!("wrote {} with your settings", settings.display());
     } else {

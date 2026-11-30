@@ -100,8 +100,6 @@ fn release(agent: &ureq::Agent, version: Option<&Version>) -> Result<(Version, R
         .context("GitHub answered with something other than a release.")?;
     let found = Version::parse(release.tag_name.trim_start_matches('v'))
         .with_context(|| format!("The release's tag {} isn't a version.", release.tag_name))?;
-    // A mirror in error, or one that sends every tag to the latest, mustn't install
-    // another version than the one asked for.
     if let Some(version) = version
         && found != *version
     {
