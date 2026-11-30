@@ -229,3 +229,28 @@ fn upgrade_leaves_rexview_when_the_checksums_name_no_archive_for_it() {
         format!("rexview {}\n", env!("CARGO_PKG_VERSION"))
     );
 }
+
+#[test]
+fn upgrade_takes_only_the_version_asked_for() {
+    let server = Server::start();
+    // Asked for 7.0.0, the release found is 8.0.0, as a mirror in error may answer.
+    server.serve(
+        "/releases/tags/v7.0.0",
+        r#"{"tag_name":"v8.0.0","assets":[]}"#,
+    );
+    let dir = TempDir::new().unwrap();
+    let rexview = copy_rexview(dir.path(), "bin/rexview");
+    for args in [&["7.0.0", "--check"][..], &["7.0.0"]] {
+        let output = upgrade(&rexview, &server, args);
+        assert!(!output.status.success(), "{args:?}: {output:?}");
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains("8.0.0"),
+            "{output:?}"
+        );
+    }
+    let version = Command::new(&rexview).arg("--version").output().unwrap();
+    assert_eq!(
+        stdout(&version),
+        format!("rexview {}\n", env!("CARGO_PKG_VERSION"))
+    );
+}

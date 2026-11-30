@@ -98,9 +98,16 @@ fn release(agent: &ureq::Agent, version: Option<&Version>) -> Result<(Version, R
     })?;
     let release: Release = serde_json::from_slice(&body)
         .context("GitHub answered with something other than a release.")?;
-    let version = Version::parse(release.tag_name.trim_start_matches('v'))
+    let found = Version::parse(release.tag_name.trim_start_matches('v'))
         .with_context(|| format!("The release's tag {} isn't a version.", release.tag_name))?;
-    Ok((version, release))
+    // A mirror in error, or one that sends every tag to the latest, mustn't install
+    // another version than the one asked for.
+    if let Some(version) = version
+        && found != *version
+    {
+        bail!("Asked for rexview {version}, but the release found is {found}.");
+    }
+    Ok((found, release))
 }
 
 /// Replaces rexview with the latest release, or with the one of `version`, or with
