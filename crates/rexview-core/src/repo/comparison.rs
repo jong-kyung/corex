@@ -321,7 +321,7 @@ fn read_git_files(
         .filter(|(_, (kind, size))| kind == "blob" && *size <= EAGER_TEXT_FILE_LIMIT)
         .map(|(object, (_, size))| (object.as_str(), *size))
         .collect();
-    let contents = read_object_contents(root, &readable)?;
+    let contents = classify_objects(root, &readable)?;
 
     Ok(paths
         .iter()
@@ -332,11 +332,9 @@ fn read_git_files(
                 .filter(|(_, (kind, _))| kind == "blob")
                 .map(|(entry, (_, size))| match *size > EAGER_TEXT_FILE_LIMIT {
                     true => Content::large(*size, "File"),
-                    // Several paths can share one blob, so copy it instead of taking it.
                     false => contents
                         .get(&entry.object)
                         .cloned()
-                        .map(Content::from_bytes)
                         .unwrap_or_else(Content::empty),
                 })
                 .unwrap_or_else(Content::empty);
@@ -368,7 +366,9 @@ fn read_object_sizes(root: &Path, objects: &[&str]) -> Result<HashMap<String, (S
         .collect())
 }
 
-fn read_object_contents(root: &Path, objects: &[(&str, u64)]) -> Result<HashMap<String, Vec<u8>>> {
+/// Whether each object can be shown, read in batches and kept as no more than that,
+/// since the patches come from Git.
+fn classify_objects(root: &Path, objects: &[(&str, u64)]) -> Result<HashMap<String, Content>> {
     let mut contents = HashMap::new();
     let mut batch: Vec<&str> = Vec::new();
     let mut batch_size = 0;
@@ -390,7 +390,7 @@ fn read_object_contents(root: &Path, objects: &[(&str, u64)]) -> Result<HashMap<
 fn read_content_batch(
     root: &Path,
     objects: &[&str],
-    contents: &mut HashMap<String, Vec<u8>>,
+    contents: &mut HashMap<String, Content>,
 ) -> Result<()> {
     let input = format!("{}\n", objects.join("\n"));
     let output = git_bytes(root, &["cat-file", "--batch"], Some(input.as_bytes()))?;
@@ -410,7 +410,8 @@ fn read_content_batch(
         let start = header_end + 1;
         let Some(size) = size else { break };
         if kind == Some("blob") {
-            contents.insert((*object).to_owned(), output[start..start + size].to_vec());
+            let bytes = &output[start..start + size];
+            contents.insert((*object).to_owned(), Content::classify(bytes));
         }
         offset = start + size + 1;
     }

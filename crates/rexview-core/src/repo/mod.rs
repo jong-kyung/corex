@@ -230,6 +230,20 @@ impl Content {
         Self::from_bytes(Vec::new())
     }
 
+    /// Whether `bytes` can be shown, without keeping them, for a side whose patch comes
+    /// from Git.
+    fn classify(bytes: &[u8]) -> Self {
+        match bytes.contains(&0) {
+            true => Self::unavailable(LoadState::Binary, "Binary file changed.".into(), true),
+            false => Self {
+                binary: false,
+                load_state: LoadState::Ready,
+                summary: None,
+                text: None,
+            },
+        }
+    }
+
     fn from_bytes(bytes: Vec<u8>) -> Self {
         if bytes.contains(&0) {
             return Self::unavailable(LoadState::Binary, "Binary file changed.".into(), true);
