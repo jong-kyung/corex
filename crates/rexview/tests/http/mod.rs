@@ -72,9 +72,20 @@ pub fn archive_name() -> String {
 /// is set, with an archive whose rexview is a script that prints the version, and the
 /// archive's checksum, or `checksum` in its place.
 pub fn serve_release(server: &Server, version: &str, latest: bool, checksum: Option<&str>) {
+    serve_release_reporting(server, version, version, latest, checksum);
+}
+
+/// Like [`serve_release`], with a rexview that says it is `reports`.
+pub fn serve_release_reporting(
+    server: &Server,
+    version: &str,
+    reports: &str,
+    latest: bool,
+    checksum: Option<&str>,
+) {
     let dir = tempfile::TempDir::new().unwrap();
     let rexview = dir.path().join("rexview");
-    std::fs::write(&rexview, format!("#!/bin/sh\necho rexview {version}\n")).unwrap();
+    std::fs::write(&rexview, format!("#!/bin/sh\necho rexview {reports}\n")).unwrap();
     std::fs::set_permissions(
         &rexview,
         std::os::unix::fs::PermissionsExt::from_mode(0o755),
@@ -99,14 +110,14 @@ pub fn serve_release(server: &Server, version: &str, latest: bool, checksum: Opt
     let name = archive_name();
     let at = |file: &str| format!("/downloads/{version}/{file}");
     server.serve(&at(&name), archive);
-    server.serve(&at(&format!("{name}.sha256")), format!("{sum}  {name}\n"));
+    server.serve(&at("rexview-checksum.txt"), format!("{sum}  {name}\n"));
     let release = serde_json::json!({
         "tag_name": format!("v{version}"),
         "assets": [
             { "name": name, "browser_download_url": format!("{}{}", server.url, at(&name)) },
             {
-                "name": format!("{name}.sha256"),
-                "browser_download_url": format!("{}{}", server.url, at(&format!("{name}.sha256"))),
+                "name": "rexview-checksum.txt",
+                "browser_download_url": format!("{}{}", server.url, at("rexview-checksum.txt")),
             },
         ],
     });

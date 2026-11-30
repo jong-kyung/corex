@@ -7,7 +7,7 @@ pub mod keys;
 mod narrative;
 mod rows;
 pub mod store;
-mod text;
+pub mod text;
 mod tree;
 mod view;
 pub mod viewed;
@@ -131,7 +131,7 @@ pub fn run(
     let _ = execute!(stdout(), DisableMouseCapture);
     ratatui::restore();
     for failure in result? {
-        eprintln!("rexview: {failure}");
+        eprintln!("rexview: {}", text::printable(&failure));
     }
     Ok(())
 }

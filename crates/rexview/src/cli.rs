@@ -9,7 +9,13 @@ use crate::agent::Agent;
 #[command(
     name = "rexview",
     version,
-    after_help = "Run `rexview install` to open rexview from Rex with shift+cmd+r, and `rexview uninstall` to remove it. `rexview upgrade` replaces rexview with its latest release, and `rexview implode` removes rexview with everything it keeps."
+    after_help = "\
+Commands:
+  install                      Open rexview from Rex with shift+cmd+r
+  uninstall                    Stop opening rexview from Rex
+  upgrade [VERSION] [--check]  Replace rexview with its latest release, or with VERSION;
+                               --check only says whether a newer one is out
+  implode [--yes]              Remove rexview and everything it keeps"
 )]
 pub struct Cli {
     /// What to review: a repository path, a commit, a branch, a `base..head` range,

@@ -34,7 +34,7 @@ fn main() -> ExitCode {
     match ran {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("rexview: {error:#}");
+            eprintln!("rexview: {}", tui::text::printable(&format!("{error:#}")));
             ExitCode::FAILURE
         }
     }
@@ -42,13 +42,20 @@ fn main() -> ExitCode {
 
 /// `rexview upgrade [VERSION] [--check]`.
 fn upgrade_command(args: &[Option<&str>]) -> Result<()> {
+    const USAGE: &str = "Usage: rexview upgrade [VERSION] [--check]";
     let mut version = None;
     let mut check = false;
     for arg in args {
         match arg {
+            Some("--help" | "-h") => {
+                println!(
+                    "{USAGE}\n\nReplaces rexview with its latest release, or with VERSION, such as 0.2.0.\n--check only says whether a newer one is out."
+                );
+                return Ok(());
+            }
             Some("--check") => check = true,
             Some(arg) if !arg.starts_with('-') && version.is_none() => version = Some(*arg),
-            _ => anyhow::bail!("Usage: rexview upgrade [VERSION] [--check]"),
+            _ => anyhow::bail!(USAGE),
         }
     }
     upgrade::upgrade(version, check)

@@ -5,7 +5,7 @@ mod http;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-use http::{Server, serve_release};
+use http::{Server, serve_release, serve_release_reporting};
 use tempfile::TempDir;
 
 /// A copy of rexview at `path` under `dir`, as an install that the upgrade may replace.
@@ -167,4 +167,65 @@ fn upgrade_points_homebrew_and_builds_elsewhere_without_asking_github() {
         "{output:?}"
     );
     assert!(server.asked.lock().unwrap().is_empty());
+}
+
+#[test]
+fn upgrade_leaves_rexview_when_the_release_holds_another_version() {
+    let server = Server::start();
+    serve_release_reporting(&server, "9.9.9", "9.9.8", true, None);
+    let dir = TempDir::new().unwrap();
+    let rexview = copy_rexview(dir.path(), "bin/rexview");
+    let output = upgrade(&rexview, &server, &[]);
+    assert!(!output.status.success(), "{output:?}");
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("9.9.8"),
+        "{output:?}"
+    );
+    let version = Command::new(&rexview).arg("--version").output().unwrap();
+    assert_eq!(
+        stdout(&version),
+        format!("rexview {}\n", env!("CARGO_PKG_VERSION"))
+    );
+}
+
+#[test]
+fn upgrade_help_says_how_to_use_it() {
+    let server = Server::start();
+    let dir = TempDir::new().unwrap();
+    let rexview = copy_rexview(dir.path(), "bin/rexview");
+    for flag in ["--help", "-h"] {
+        let output = upgrade(&rexview, &server, &[flag]);
+        assert!(output.status.success(), "{output:?}");
+        assert!(
+            stdout(&output).starts_with("Usage: rexview upgrade [VERSION] [--check]"),
+            "{output:?}"
+        );
+    }
+    assert!(
+        server.asked.lock().unwrap().is_empty(),
+        "help asks GitHub nothing"
+    );
+}
+
+#[test]
+fn upgrade_leaves_rexview_when_the_checksums_name_no_archive_for_it() {
+    let server = Server::start();
+    serve_release(&server, "9.9.9", true, None);
+    server.serve(
+        "/downloads/9.9.9/rexview-checksum.txt",
+        format!("{}  rexview-other.tar.gz\n", "0".repeat(64)),
+    );
+    let dir = TempDir::new().unwrap();
+    let rexview = copy_rexview(dir.path(), "bin/rexview");
+    let output = upgrade(&rexview, &server, &[]);
+    assert!(!output.status.success(), "{output:?}");
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("have none of"),
+        "{output:?}"
+    );
+    let version = Command::new(&rexview).arg("--version").output().unwrap();
+    assert_eq!(
+        stdout(&version),
+        format!("rexview {}\n", env!("CARGO_PKG_VERSION"))
+    );
 }

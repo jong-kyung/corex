@@ -26,6 +26,19 @@ pub fn shown(character: char) -> ([char; 4], usize) {
     }
 }
 
+/// `text` for a message printed to the terminal, with control characters other than
+/// line breaks and tabs written out, such as `\u{1b}`, so text from a file or another
+/// program can't send escape sequences.
+pub fn printable(text: &str) -> String {
+    text.chars()
+        .map(|character| match character {
+            '\n' | '\t' => character.to_string(),
+            character if character.is_control() => character.escape_default().to_string(),
+            character => character.to_string(),
+        })
+        .collect()
+}
+
 /// The number of terminal cells `text` takes.
 pub fn width(text: &str) -> usize {
     text.chars()
