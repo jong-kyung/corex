@@ -171,8 +171,9 @@ impl Drop for Generation {
 /// answer opens as a walkthrough file, as Codiff's cache does.
 fn resolve_aliases(input: &mut serde_json::Value, aliases: &HashMap<String, String>) {
     use serde_json::Value;
+    // Trimmed, as reading a walkthrough trims its ids.
     let resolve = |id: &mut Value| {
-        if let Some(real) = id.as_str().and_then(|alias| aliases.get(alias)) {
+        if let Some(real) = id.as_str().and_then(|alias| aliases.get(alias.trim())) {
             *id = Value::String(real.clone());
         }
     };
@@ -270,5 +271,17 @@ mod tests {
             generator.cache_path(&before, &first),
             generator.cache_path(&after, &second)
         );
+    }
+
+    #[test]
+    fn a_cached_answer_names_hunks_by_their_real_ids_even_padded() {
+        let aliases = HashMap::from([("h1".to_owned(), "a.rs:unstaged:h1".to_owned())]);
+        let mut input = serde_json::json!({ "chapters": [{ "stops": [{
+            "hunkIds": [" h1 "], "notes": [{ "hunkId": "h1 ", "body": "B." }]
+        }] }] });
+        super::resolve_aliases(&mut input, &aliases);
+        let stop = &input["chapters"][0]["stops"][0];
+        assert_eq!(stop["hunkIds"][0], "a.rs:unstaged:h1");
+        assert_eq!(stop["notes"][0]["hunkId"], "a.rs:unstaged:h1");
     }
 }
