@@ -1264,12 +1264,21 @@ impl App {
             return;
         };
         self.cursor = header;
-        let (path, hunks) = match &self.rows.rows[header] {
-            Row::File(file) => (&self.state.files[*file].path, &[][..]),
-            Row::Card { file, hunks, .. } => (&self.state.files[*file].path, &hunks[..]),
+        let (path, hunks, viewed) = match &self.rows.rows[header] {
+            Row::File(file) => (
+                &self.state.files[*file].path,
+                &[][..],
+                self.marks.files[*file],
+            ),
+            Row::Card {
+                file,
+                hunks,
+                viewed,
+                ..
+            } => (&self.state.files[*file].path, &hunks[..], *viewed),
             _ => return,
         };
-        self.folds.toggle(path, hunks);
+        self.folds.toggle(path, hunks, viewed);
         self.rebuild();
     }
 

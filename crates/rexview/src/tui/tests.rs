@@ -1997,3 +1997,24 @@ fn a_range_whose_first_line_left_its_hunk_shows_once_as_outdated() {
     press(&mut app, KeyCode::Char('P'));
     assert!(app.send.is_none());
 }
+
+#[test]
+fn a_folded_card_stays_folded_when_its_file_is_marked_in_the_tree() {
+    let mut app = walkthrough_app();
+    render(&mut app, 110, 40);
+    // The first stop's card, src/main.rs, folds without being viewed.
+    press(&mut app, KeyCode::Char('z'));
+    assert!(render(&mut app, 110, 40).contains("▸ src/main.rs"));
+    press(&mut app, KeyCode::Char('w'));
+    for _ in 0..4 {
+        if app.selected != 2 {
+            press(&mut app, KeyCode::Char('n'));
+        }
+    }
+    assert_eq!(app.state.files[app.selected].path, "src/main.rs");
+    press(&mut app, KeyCode::Char('v'));
+    press(&mut app, KeyCode::Char('w'));
+    let screen = render(&mut app, 110, 40);
+    assert!(app.marks.files[2]);
+    assert!(screen.contains("▸ src/main.rs"), "{screen}");
+}
