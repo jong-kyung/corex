@@ -19,10 +19,10 @@ use std::time::{Duration, Instant};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
+use crossterm::event::EventStream;
+use futures_util::StreamExt;
 use ratatui::DefaultTerminal;
-use ratatui::crossterm::event::{
-    self, DisableMouseCapture, EnableMouseCapture, Event, KeyEventKind,
-};
+use ratatui::crossterm::event::{DisableMouseCapture, EnableMouseCapture, Event, KeyEventKind};
 use ratatui::crossterm::execute;
 use ratatui::crossterm::terminal::{
     self, BeginSynchronizedUpdate, EndSynchronizedUpdate, EnterAlternateScreen,
@@ -32,6 +32,7 @@ use rexview_core::repo::pull_request::{NewComment, send_comment, submit_review};
 use rexview_core::repo::{Options, ReviewState, read_state};
 use rexview_core::source::Source;
 use rexview_core::walkthrough::{self, Walkthrough};
+use tokio::sync::{Notify, oneshot};
 
 pub use rows::DiffStyle;
 
@@ -43,7 +44,6 @@ use crate::ask::Asking;
 use crate::config::Config;
 use crate::generation::{Generation, Generator, Update};
 use crate::palette;
-use crate::runtime;
 use crate::viewed_sync::ViewedSync;
 use crate::watcher::Watcher;
 
@@ -69,9 +69,13 @@ pub fn watched(source: Option<&Source>) -> bool {
     matches!(source, None | Some(Source::Branch(_)))
 }
 
+/// Woken by whatever the review waits for, once its answer is in, which goes before the
+/// wake so the review finds it.
+pub static WAKE: Notify = Notify::const_new();
+
 /// Shows the review until the user quits. `watcher` watches the working tree from when
 /// the review was read.
-pub fn run(
+pub async fn run(
     review: Review,
     config: &Config,
     keymap: keys::Keymap,
@@ -95,9 +99,8 @@ pub fn run(
         let _ = execute!(stdout(), DisableMouseCapture);
         hook(info);
     }));
-    let result = execute!(stdout(), EnableMouseCapture)
-        .map_err(Into::into)
-        .and_then(|()| {
+    let result = match execute!(stdout(), EnableMouseCapture) {
+        Ok(()) => {
             let mut app = App::new(state, label, style, keymap, mode, None, viewed);
             app.can_regenerate = matches!(narrative, Narrative::Agent(_));
             app.rex_palette = palette::available();
@@ -126,9 +129,11 @@ pub fn run(
                 marks_sent: 0,
                 upgrade: crate::upgrade::check_in_background(),
             };
-            session.narrate(&mut app, None);
-            event_loop(&mut terminal, app, session)
-        });
+            session.narrate(&mut app, None).await;
+            event_loop(&mut terminal, app, session).await
+        }
+        Err(error) => Err(error.into()),
+    };
     let _ = execute!(stdout(), DisableMouseCapture);
     ratatui::restore();
     for failure in result? {
@@ -155,16 +160,19 @@ struct Session {
     /// The look for a newer rexview, until it answers.
     upgrade: Option<Receiver<String>>,
     /// What is on its way to GitHub, with the drafts as they went.
-    sending: Option<(app::Send, Vec<Draft>, Receiver<Sent>)>,
-    /// The review being read again, with the watcher started before the reading and how
-    /// many viewed marks had gone to GitHub when it started.
-    refreshing: Option<(Option<Watcher>, u64, Receiver<Refreshed>)>,
+    sending: Option<(app::Send, Vec<Draft>, oneshot::Receiver<Sent>)>,
+    /// The review being read again, with how many viewed marks had gone to GitHub when it
+    /// started, and the watcher started before the reading.
+    refreshing: Option<(u64, oneshot::Receiver<Reread>)>,
     /// How many viewed marks have gone to GitHub.
     marks_sent: u64,
 }
 
 /// The review read again, or why it couldn't be.
 type Refreshed = Result<ReviewState, String>;
+
+/// A refresh's reading, with the watcher started before it.
+type Reread = (Option<Watcher>, Refreshed);
 
 /// GitHub's answer to what was sent.
 type Sent = Result<(), String>;
@@ -179,10 +187,10 @@ impl Session {
     /// Gives the review on screen its walkthrough. An agent gets the one it replaces.
     /// A walkthrough file is checked even against an empty diff, so the reader learns
     /// where its changes went, which Codiff only says at startup.
-    fn narrate(&mut self, app: &mut App, previous: Option<Walkthrough>) {
+    async fn narrate(&mut self, app: &mut App, previous: Option<Walkthrough>) {
         match &self.narrative {
             Narrative::None => {}
-            Narrative::File(path) => match read_walkthrough_file(path, &app.state) {
+            Narrative::File(path) => match read_walkthrough_file(path, &app.state).await {
                 Ok(walkthrough) => app.open_walkthrough(walkthrough),
                 Err(error) => app.status = Some(app::Status::Failed(format!("{error:#}"))),
             },
@@ -198,11 +206,11 @@ impl Session {
     /// Reads a walkthrough file again for the same diff, since its author may have changed
     /// it alone. Codiff leaves that to reloading the window, which rexview doesn't have. A
     /// walkthrough that is the same stays where the reader left it.
-    fn reread_file(&self, app: &mut App) {
+    async fn reread_file(&self, app: &mut App) {
         let Narrative::File(path) = &self.narrative else {
             return;
         };
-        match read_walkthrough_file(path, &app.state) {
+        match read_walkthrough_file(path, &app.state).await {
             Ok(walkthrough) => {
                 if matches!(app.status, Some(app::Status::Failed(_))) {
                     app.status = None;
@@ -236,29 +244,27 @@ impl Session {
 
     /// Waits for GitHub to answer every viewed mark on its way, takes the answers, and
     /// returns why each that failed did.
-    fn settle_viewed(&mut self, app: &mut App) -> Vec<String> {
-        let mut failed = Vec::new();
+    async fn settle_viewed(&mut self, app: &mut App) -> Vec<String> {
+        let mut failed = self.take_saved(app);
         while self.viewed_sync.busy() {
+            WAKE.notified().await;
             failed.extend(self.take_saved(app));
-            std::thread::sleep(Duration::from_millis(50));
         }
         failed
     }
 
     /// Takes GitHub's answer to what was sent, waiting for it when `wait` is set.
     /// Returns why it failed, when it did, which a failure before may have said too.
-    fn take_sent(&mut self, app: &mut App, wait: bool) -> Option<String> {
-        let (_, _, receiver) = self.sending.as_ref()?;
+    async fn take_sent(&mut self, app: &mut App, wait: bool) -> Option<String> {
+        let (_, _, sent) = self.sending.as_mut()?;
         let result = match wait {
-            true => receiver
-                .recv()
-                .unwrap_or_else(|_| Err("Sending stopped.".to_owned())),
-            false => match receiver.try_recv() {
-                Ok(result) => result,
-                Err(mpsc::TryRecvError::Empty) => return None,
-                Err(mpsc::TryRecvError::Disconnected) => Err("Sending stopped.".to_owned()),
+            true => sent.await.ok(),
+            false => match sent.try_recv() {
+                Err(oneshot::error::TryRecvError::Empty) => return None,
+                answer => answer.ok(),
             },
         };
+        let result = result.unwrap_or_else(|| Err("Sending stopped.".to_owned()));
         let (send, drafts, _) = self.sending.take().expect("sending");
         app.sending = false;
         match result {
@@ -273,36 +279,36 @@ impl Session {
         }
     }
 
-    /// Starts reading the review again on a thread of its own, so the reviewer can go on
-    /// while GitHub answers, as in Codiff.
+    /// Starts reading the review again while the reviewer goes on, as in Codiff.
     fn start_refresh(&mut self, app: &mut App) {
-        // Watching starts before reading, so a change made meanwhile isn't missed.
-        let watcher = self
-            .watcher
-            .is_some()
-            .then(|| Watcher::start(app.state.root.clone()));
+        let watch = self.watcher.is_some();
         let (root, source, options) = (app.state.root.clone(), self.source.clone(), self.options);
-        let (sender, read) = mpsc::channel();
-        std::thread::spawn(move || {
-            let state = runtime::block_on(read_state(&root, source.as_ref(), options));
-            let _ = sender.send(state.map_err(|error| format!("{error:#}")));
+        let (sender, read) = oneshot::channel();
+        tokio::spawn(async move {
+            // Watching starts before reading, so a change made meanwhile isn't missed.
+            let watcher = match watch {
+                true => Some(Watcher::start(root.clone()).await),
+                false => None,
+            };
+            let state = read_state(&root, source.as_ref(), options).await;
+            let _ = sender.send((watcher, state.map_err(|error| format!("{error:#}"))));
+            WAKE.notify_one();
         });
         app.refreshing = true;
-        self.refreshing = Some((watcher, self.marks_sent, read));
+        self.refreshing = Some((self.marks_sent, read));
     }
 
     /// Takes the review read again, if it is in, and shows it when it changed, with a
     /// walkthrough for it.
-    fn take_refreshed(&mut self, app: &mut App) {
-        let Some((_, _, read)) = &self.refreshing else {
+    async fn take_refreshed(&mut self, app: &mut App) {
+        let Some((_, read)) = &mut self.refreshing else {
             return;
         };
-        let read = match read.try_recv() {
-            Ok(read) => read,
-            Err(mpsc::TryRecvError::Empty) => return,
-            Err(mpsc::TryRecvError::Disconnected) => Err("reading stopped".to_owned()),
+        let (watcher, read) = match read.try_recv() {
+            Err(oneshot::error::TryRecvError::Empty) => return,
+            answer => answer.unwrap_or_else(|_| (None, Err("reading stopped".to_owned()))),
         };
-        let (watcher, marks_sent, _) = self.refreshing.take().expect("refreshing");
+        let (marks_sent, _) = self.refreshing.take().expect("refreshing");
         app.refreshing = false;
         // A mark made meanwhile may be missing from what GitHub said it had viewed, so the
         // reading is dropped for another once the marks are in, as Codiff drops a stale one.
@@ -318,10 +324,12 @@ impl Session {
             }
         };
         self.watcher = watcher;
-        app.changed = false;
+        // A change the new watcher found while the review was read has woken the loop
+        // already, so it shows now.
+        app.changed = self.watcher.as_ref().is_some_and(Watcher::changed);
         app.refresh_error = None;
         if state == app.state {
-            self.reread_file(app);
+            self.reread_file(app).await;
             return;
         }
         // A walkthrough is about the files, so when they are the same it stays, and so does
@@ -334,7 +342,7 @@ impl Session {
                 app.open_walkthrough(walkthrough);
             }
             app.status = status;
-            self.reread_file(app);
+            self.reread_file(app).await;
             return;
         }
         // An agent still writing about the old diff stops.
@@ -342,7 +350,7 @@ impl Session {
         self.generation = None;
         let previous = app.walkthrough.take();
         app.reload(state);
-        self.narrate(app, previous);
+        self.narrate(app, previous).await;
         // The terminal heard the agent start, so it hears that it stopped, unless another
         // took its place.
         if stopped && self.generation.is_none() {
@@ -353,11 +361,35 @@ impl Session {
 
 /// Runs the review until the reviewer quits, and returns what went wrong with GitHub on
 /// the way out, which the terminal shows once it is back.
-fn event_loop(
+async fn event_loop(
     terminal: &mut DefaultTerminal,
     mut app: App,
     mut session: Session,
 ) -> Result<Vec<String>> {
+    // What is on its way to GitHub is settled even when the review stops on an error.
+    let reviewed = review(terminal, &mut app, &mut session).await;
+    // A mark GitHub refuses after the reviewer quit is still undone, so it isn't saved.
+    let mut failed = session.settle_viewed(&mut app).await;
+    // Drafts GitHub took are cleared before quitting, so they aren't sent again.
+    if let Some(error) = session.take_sent(&mut app, true).await {
+        failed.push(format!(
+            "Could not send to GitHub: {error}. Your drafts are still saved."
+        ));
+    }
+    // Quitting stops the agent, which the terminal hears about as an interruption.
+    if session.generation.is_some() {
+        report("idle", "Walkthrough stopped");
+    }
+    reviewed.map(|()| failed)
+}
+
+/// Shows the review and takes its keys until the reviewer quits.
+async fn review(
+    terminal: &mut DefaultTerminal,
+    app: &mut App,
+    session: &mut Session,
+) -> Result<()> {
+    let mut keys = EventStream::new();
     while !app.quit {
         while let Some(update) = session.generation.as_ref().and_then(Generation::poll) {
             if matches!(update, Update::Done(_)) {
@@ -434,25 +466,24 @@ fn event_loop(
                 .collect();
             let comments: Vec<NewComment> = drafts.iter().map(Draft::comment).collect();
             let job = send.clone();
-            let (sender, result) = mpsc::channel();
-            std::thread::spawn(move || {
-                let sent = runtime::block_on(async {
-                    match (&job, comments.first()) {
-                        (app::Send::Comment(_), Some(comment)) => {
-                            send_comment(&root, &pull_request, comment).await
-                        }
-                        (app::Send::Comment(_), None) => Ok(()),
-                        (app::Send::Review { event, body, .. }, _) => {
-                            submit_review(&root, &pull_request, *event, body, &comments).await
-                        }
+            let (sender, result) = oneshot::channel();
+            tokio::spawn(async move {
+                let sent = match (&job, comments.first()) {
+                    (app::Send::Comment(_), Some(comment)) => {
+                        send_comment(&root, &pull_request, comment).await
                     }
-                });
+                    (app::Send::Comment(_), None) => Ok(()),
+                    (app::Send::Review { event, body, .. }, _) => {
+                        submit_review(&root, &pull_request, *event, body, &comments).await
+                    }
+                };
                 let _ = sender.send(sent.map_err(|error| format!("{error:#}")));
+                WAKE.notify_one();
             });
             app.sending = true;
             session.sending = Some((send, drafts, result));
         }
-        session.take_sent(&mut app, false);
+        session.take_sent(app, false).await;
         // A new question goes first, replacing one still waiting and stopping its agent,
         // so an answer that just came in for the old one is dropped with it.
         if std::mem::take(&mut app.ask)
@@ -487,7 +518,7 @@ fn event_loop(
                 session.marks_sent += 1;
             }
         }
-        session.take_saved(&mut app);
+        session.take_saved(app);
         if session.watcher.as_ref().is_some_and(Watcher::changed) {
             app.changed = true;
         }
@@ -500,7 +531,7 @@ fn event_loop(
             || session.palette.is_some();
         // A reading that is in goes first, so a refresh asked for meanwhile can start now.
         if !typing {
-            session.take_refreshed(&mut app);
+            session.take_refreshed(app).await;
         }
         // GitHub must have the marks the reviewer made before it is asked for them again,
         // and one reading at a time is enough.
@@ -508,21 +539,19 @@ fn event_loop(
             app.refresh && !typing && session.refreshing.is_none() && !session.viewed_sync.busy();
         if refreshable {
             app.refresh = false;
-            session.start_refresh(&mut app);
+            session.start_refresh(app);
         }
         if std::mem::take(&mut app.regenerate)
             && let Narrative::Agent(generator) = &session.narrative
         {
             let previous = app.walkthrough.clone();
-            session.generation = Some(generate(&mut app, generator, previous.as_ref()));
+            session.generation = Some(generate(app, generator, previous.as_ref()));
         }
         // Synchronized output shows each frame at once instead of line by line.
         execute!(stdout(), BeginSynchronizedUpdate)?;
-        let drawn = terminal.draw(|frame| view::draw(frame, &mut app));
+        let drawn = terminal.draw(|frame| view::draw(frame, app));
         execute!(stdout(), EndSynchronizedUpdate)?;
         drawn?;
-        // Wake up for an agent's progress, the time passing, or the watcher's news.
-        // An agent at work counts even when a refresh error has replaced its status.
         // A request made while taking the last answers, such as the summary a chosen
         // review asks for, starts before the loop waits for a key. One that must wait, such
         // as text while the palette still asks, waits with the keys.
@@ -550,57 +579,40 @@ fn event_loop(
                 Err(mpsc::TryRecvError::Empty) => {}
             }
         }
-        let waiting = session.generation.is_some()
-            || session.upgrade.is_some()
-            || session.asking.is_some()
-            || session.palette.is_some()
-            || session.sending.is_some()
-            || session.refreshing.is_some()
-            || session.viewed_sync.busy()
-            || (session.watcher.is_some() && !app.changed);
-        if waiting && !event::poll(Duration::from_millis(250))? {
-            continue;
-        }
-        match event::read()? {
-            Event::Key(key) if key.kind == KeyEventKind::Press => app.handle_key(key),
-            Event::Mouse(mouse) => app.handle_mouse(mouse),
-            _ => {}
+        // shortcut: agents still run on threads the loop polls; they move to tasks next.
+        let agent_working = session.generation.is_some() || session.asking.is_some();
+        tokio::select! {
+            key = keys.next() => match key {
+                Some(Ok(Event::Key(key))) if key.kind == KeyEventKind::Press => app.handle_key(key),
+                Some(Ok(Event::Mouse(mouse))) => app.handle_mouse(mouse),
+                Some(Ok(_)) => {}
+                Some(Err(error)) => return Err(error.into()),
+                None => app.quit = true,
+            },
+            () = WAKE.notified() => {}
+            () = tokio::time::sleep(Duration::from_millis(250)), if agent_working => {}
         }
     }
-    // A mark GitHub refuses after the reviewer quit is still undone, so it isn't saved.
-    let mut failed = session.settle_viewed(&mut app);
-    // Drafts GitHub took are cleared before quitting, so they aren't sent again.
-    if let Some(error) = session.take_sent(&mut app, true) {
-        failed.push(format!(
-            "Could not send to GitHub: {error}. Your drafts are still saved."
-        ));
-    }
-    // Quitting stops the agent, which the terminal hears about as an interruption.
-    if session.generation.is_some() {
-        report("idle", "Walkthrough stopped");
-    }
-    Ok(failed)
+    Ok(())
 }
 
 /// Reads the walkthrough file at `path` and applies it to `state`, with Codiff's errors:
 /// for an empty diff, why the changes it was written for are gone.
-pub fn read_walkthrough_file(path: &Path, state: &ReviewState) -> Result<Walkthrough> {
+pub async fn read_walkthrough_file(path: &Path, state: &ReviewState) -> Result<Walkthrough> {
     let text = std::fs::read_to_string(path).context("Could not read walkthrough file")?;
     let input: serde_json::Value =
         serde_json::from_str(&text).context("Could not read walkthrough file")?;
-    walkthrough::check_hunk_ids(&input, &state.files)
+    let error = match walkthrough::check_hunk_ids(&input, &state.files)
         .and_then(|()| walkthrough::normalize(&input, &state.files))
-        .map_err(|error| {
-            let has_files = !state.files.is_empty();
-            match runtime::block_on(walkthrough::diagnose_mismatch(
-                &state.root,
-                &input,
-                has_files,
-            )) {
-                Some(diagnosis) => anyhow::anyhow!(diagnosis),
-                None => error.context("Walkthrough file could not be applied to this diff"),
-            }
-        })
+    {
+        Ok(walkthrough) => return Ok(walkthrough),
+        Err(error) => error,
+    };
+    let has_files = !state.files.is_empty();
+    match walkthrough::diagnose_mismatch(&state.root, &input, has_files).await {
+        Some(diagnosis) => Err(anyhow::anyhow!(diagnosis)),
+        None => Err(error.context("Walkthrough file could not be applied to this diff")),
+    }
 }
 
 /// Hands the terminal to `$VISUAL` or `$EDITOR` to edit `text`, and takes it back.

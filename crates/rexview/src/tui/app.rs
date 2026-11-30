@@ -406,8 +406,10 @@ impl App {
         let mut next = App::new(state, label, self.style, keymap, self.mode, None, viewed);
         next.focus = self.focus;
         next.can_regenerate = self.can_regenerate;
-        // A refresh asked for while this one was being read still runs.
+        // A refresh asked for while this one was being read still runs, and a change found
+        // meanwhile still shows.
         next.refresh = self.refresh;
+        next.changed = self.changed;
         // The last question stays, since its answer may still be on its way, and so do
         // the drafts, which may sit on lines the new diff still has.
         next.agent = std::mem::take(&mut self.agent);

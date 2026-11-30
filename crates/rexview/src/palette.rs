@@ -67,8 +67,10 @@ impl Asking {
     fn run(action: &'static str, args: Value) -> Self {
         let (sender, answer) = mpsc::channel();
         let args = args.to_string();
+        // A thread, since the palette waits on the reviewer for as long as they take.
         std::thread::spawn(move || {
             let _ = sender.send(ask(action, &args));
+            crate::tui::WAKE.notify_one();
         });
         Self { answer }
     }

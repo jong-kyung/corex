@@ -280,6 +280,7 @@ pub fn check_in_background() -> Option<Receiver<String>> {
                 _ => "rexview upgrade",
             };
             let _ = sender.send(format!("rexview {latest} is out: {command}"));
+            crate::tui::WAKE.notify_one();
         }
     });
     Some(receiver)

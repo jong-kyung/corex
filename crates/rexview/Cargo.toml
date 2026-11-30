@@ -13,6 +13,8 @@ categories.workspace = true
 base64.workspace = true
 anyhow.workspace = true
 clap.workspace = true
+crossterm.workspace = true
+futures-util.workspace = true
 regex.workspace = true
 semver.workspace = true
 sha2.workspace = true
@@ -26,7 +28,7 @@ serde_json.workspace = true
 similar.workspace = true
 syntect.workspace = true
 tempfile.workspace = true
-tokio = { workspace = true, features = ["rt-multi-thread"] }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "sync", "time"] }
 terminal-colorsaurus.workspace = true
 toml.workspace = true
 two-face.workspace = true
