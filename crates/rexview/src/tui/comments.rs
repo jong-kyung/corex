@@ -347,6 +347,9 @@ fn row_lines(row: &Row) -> Vec<(bool, u32, &str)> {
     }
 }
 
+/// A line of a file by its path, its side, and its number.
+type LineOf<'a> = (&'a str, bool, u32);
+
 /// Puts each thread and draft under the first row of its line. A draft fits a line only
 /// with the code it was written on, in the diff whether or not it is on screen, so one
 /// whose code moved or whose line is gone shows, in the file tree, under its file's header
@@ -365,7 +368,45 @@ pub fn attach(
     if comments.is_empty() && drafts.drafts.is_empty() {
         return;
     }
-    // First, where each card goes: under the first row with its line.
+    // Whether each draft fits its lines, decided once, so a draft goes either under its
+    // line or with its file as outdated, and sending it agrees.
+    let file_at: HashMap<&str, usize> = files
+        .iter()
+        .enumerate()
+        .map(|(at, file)| (file.path.as_str(), at))
+        .collect();
+    let fitting: HashSet<u64> = drafts
+        .drafts
+        .iter()
+        .filter(|draft| {
+            file_at
+                .get(draft.path.as_str())
+                .is_some_and(|&at| fits(code, at, draft))
+        })
+        .map(|draft| draft.id)
+        .collect();
+
+    // The cards by the line they go under, and for a draft, the code it was written on.
+    let mut by_line: HashMap<LineOf, Vec<(CommentRef, Option<&str>)>> = HashMap::new();
+    for (at_thread, thread) in threads.iter().enumerate() {
+        let first = &comments[thread.first];
+        by_line
+            .entry((first.path.as_str(), first.old_side, first.line))
+            .or_default()
+            .push((CommentRef::Thread(at_thread), None));
+    }
+    for draft in drafts
+        .drafts
+        .iter()
+        .filter(|draft| fitting.contains(&draft.id))
+    {
+        by_line
+            .entry((draft.path.as_str(), draft.old_side, draft.line))
+            .or_default()
+            .push((CommentRef::Draft(draft.id), draft.text.as_deref()));
+    }
+
+    // Then where each card goes: under the first row with its line.
     let mut under: HashMap<usize, Vec<CommentRef>> = HashMap::new();
     let mut placed: HashSet<CommentRef> = HashSet::new();
     let mut file: Option<usize> = None;
@@ -377,35 +418,21 @@ pub fn attach(
             continue;
         };
         for (old_side, line, text) in row_lines(row) {
-            let at = |path_of: &str, side: bool, number: u32| {
-                path_of == path && side == old_side && number == line
+            let Some(cards) = by_line.get(&(path, old_side, line)) else {
+                continue;
             };
-            let threads = threads
-                .iter()
-                .enumerate()
-                .filter_map(|(at_thread, thread)| {
-                    let first = &comments[thread.first];
-                    at(&first.path, first.old_side, first.line)
-                        .then_some(CommentRef::Thread(at_thread))
-                });
-            let drafts = drafts.drafts.iter().filter_map(|draft| {
-                let same_code = draft.text.as_deref().is_none_or(|code| code == text);
-                (at(&draft.path, draft.old_side, draft.line) && same_code)
-                    .then_some(CommentRef::Draft(draft.id))
-            });
-            for reference in threads.chain(drafts).collect::<Vec<_>>() {
-                if placed.insert(reference) {
+            for &(reference, code) in cards {
+                if code.is_none_or(|code| code == text) && placed.insert(reference) {
                     under.entry(index).or_default().push(reference);
                 }
             }
         }
     }
-    let fits = |at: usize, draft: &Draft| fits(code, at, draft);
     let outdated = |at: usize| -> Vec<&Draft> {
         drafts
             .drafts
             .iter()
-            .filter(|draft| draft.path == files[at].path && !fits(at, draft))
+            .filter(|draft| draft.path == files[at].path && !fitting.contains(&draft.id))
             .collect()
     };
 

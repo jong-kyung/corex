@@ -1889,3 +1889,39 @@ fn marking_a_stop_marks_a_card_another_rexview_unmarked() {
     assert!(app.marks.files[1], "both cards are viewed");
     assert!(Viewed::load(Some(store), &app.state.root).file(&lib, &fingerprint(&lib)));
 }
+
+#[test]
+fn a_range_whose_first_line_left_its_hunk_shows_once_as_outdated() {
+    let mut app = pull_request_app(Vec::new());
+    let mut drafts = super::comments::Drafts::in_memory();
+    drafts.add(super::comments::Draft {
+        start_line: Some(41),
+        ..draft("src/main.rs", 3, Some("    run();"), "Across hunks")
+    });
+    app.set_drafts(drafts);
+    render(&mut app, 110, 40);
+    let cards: Vec<bool> = app
+        .rows
+        .rows
+        .iter()
+        .filter_map(|row| match row {
+            super::rows::Row::Comment {
+                reference: super::comments::CommentRef::Draft(_),
+                outdated,
+                text,
+            } if text.contains("Across hunks") => Some(*outdated),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(cards, [true], "once, as outdated");
+    // So P, on the only card, refuses it as S does.
+    let card = app
+        .rows
+        .rows
+        .iter()
+        .position(|row| matches!(row, super::rows::Row::Comment { text, .. } if text.contains("Across hunks")))
+        .unwrap();
+    move_to(&mut app, card);
+    press(&mut app, KeyCode::Char('P'));
+    assert!(app.send.is_none());
+}
