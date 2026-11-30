@@ -285,9 +285,10 @@ impl Session {
             self.reread_file(app);
             return;
         }
-        // Comments or viewed marks alone don't change what a walkthrough is about, so the
-        // walkthrough stays, and so does an agent still writing one.
-        if only_comments_or_viewed(&app.state, &state) {
+        // A walkthrough is about the files, so when they are the same it stays, and so does
+        // an agent still writing one, as in Codiff. A new title, description, comment, or
+        // viewed mark only shows.
+        if state.files == app.state.files {
             let (walkthrough, status) = (app.walkthrough.take(), app.status.take());
             app.reload(state);
             if let Some(walkthrough) = walkthrough {
@@ -601,17 +602,6 @@ fn draft_file(text: &str) -> Result<tempfile::NamedTempFile> {
 }
 
 /// Starts an agent on the review, handing it `previous` to update.
-/// Whether `now` differs from `was` in a pull request's comments or viewed marks alone,
-/// which the agent isn't told about, unlike its title or description.
-fn only_comments_or_viewed(was: &ReviewState, now: &ReviewState) -> bool {
-    let mut now = now.clone();
-    if let (Some(was), Some(now)) = (&was.pull_request, &mut now.pull_request) {
-        now.comments.clone_from(&was.comments);
-        now.viewed.clone_from(&was.viewed);
-    }
-    now == *was
-}
-
 fn generate(app: &mut App, generator: &Generator, previous: Option<&Walkthrough>) -> Generation {
     let agent = generator.label();
     report("working", &format!("Writing a walkthrough with {agent}"));

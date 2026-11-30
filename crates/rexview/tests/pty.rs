@@ -1659,20 +1659,24 @@ fn a_refresh_keeps_an_agent_rewriting_the_walkthrough_on_screen() {
 }
 
 #[test]
-fn a_refresh_that_changes_the_pull_requests_title_writes_the_walkthrough_again() {
+fn a_refresh_that_changes_the_pull_requests_title_keeps_the_walkthrough() {
     let (repo, gh, claude, state) = pull_request_agent();
     let mut session = start_pull_request_agent(&repo, &gh, &claude, &state);
     session.wait_for("Run 1");
-    // The title is part of what the agent is told, though the files are the same.
+    // The files are the same, so the walkthrough about them stays, as in Codiff.
     let pull = std::fs::read_to_string(gh.path().join("pull.json")).unwrap();
     std::fs::write(
         gh.path().join("pull.json"),
-        pull.replace("Name the top", "Rename the top"),
+        pull.replace("Renames it.", "Renames the top function."),
     )
     .unwrap();
+    std::fs::write(gh.path().join("comments.json"), ONE_COMMENT).unwrap();
     std::fs::write(claude.path().join("go"), "").unwrap();
     session.send(b"r");
-    session.wait_for("Run 2");
+    let screen = session.wait_for("me: First");
+    assert!(screen.contains("Run 1"), "{screen}");
+    let runs = std::fs::read_to_string(claude.path().join("count")).unwrap();
+    assert_eq!(runs.trim(), "1", "the agent wasn't started again");
     session.send(b"q");
     assert!(session.wait_exit().success());
 }
