@@ -1,12 +1,13 @@
-//! Saves viewed marks of a pull request's files to GitHub on its own thread, one at a
+//! Saves viewed marks of a pull request's files to GitHub on a task of its own, one at a
 //! time in the order the reviewer made them.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::mpsc::{self, Receiver, Sender};
-use std::thread::JoinHandle;
+use std::sync::Arc;
 
 use rexview_core::repo::pull_request::{PullRequest, set_viewed};
+use tokio::sync::Notify;
+use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
 
 use crate::tui::viewed::{Change, FileMarks};
 
@@ -23,9 +24,8 @@ pub struct Saved {
 }
 
 pub struct ViewedSync {
-    jobs: Option<Sender<Job>>,
-    saved: Receiver<Saved>,
-    thread: Option<JoinHandle<()>>,
+    jobs: UnboundedSender<Job>,
+    saved: UnboundedReceiver<Saved>,
     ledger: Ledger,
 }
 
@@ -72,37 +72,36 @@ impl Ledger {
 }
 
 impl ViewedSync {
-    pub fn start() -> Self {
-        let (jobs, queue) = mpsc::channel::<Job>();
-        let (results, saved) = mpsc::channel();
-        let thread = std::thread::spawn(move || {
-            for job in queue {
+    /// Starts saving marks, waking `wake` with each answer.
+    pub fn start(wake: Arc<Notify>) -> Self {
+        let (jobs, mut queue) = mpsc::unbounded_channel::<Job>();
+        let (results, saved) = mpsc::unbounded_channel();
+        tokio::spawn(async move {
+            while let Some(job) = queue.recv().await {
                 let change = job.change;
-                let set = set_viewed(&job.root, &job.pull_request, &change.path, change.viewed);
-                let result = crate::runtime::block_on(set).map_err(|error| format!("{error:#}"));
-                let saved = Saved { change, result };
-                if results.send(saved).is_err() {
+                let result = set_viewed(&job.root, &job.pull_request, &change.path, change.viewed)
+                    .await
+                    .map_err(|error| format!("{error:#}"));
+                if results.send(Saved { change, result }).is_err() {
                     break;
                 }
+                wake.notify_one();
             }
         });
         Self {
-            jobs: Some(jobs),
+            jobs,
             saved,
-            thread: Some(thread),
             ledger: Ledger::default(),
         }
     }
 
     pub fn send(&mut self, root: PathBuf, pull_request: PullRequest, change: Change) {
         self.ledger.sent(&change);
-        if let Some(jobs) = &self.jobs {
-            let _ = jobs.send(Job {
-                root,
-                pull_request,
-                change,
-            });
-        }
+        let _ = self.jobs.send(Job {
+            root,
+            pull_request,
+            change,
+        });
     }
 
     /// The next answer from GitHub, with the marks to restore when the last change of
@@ -115,16 +114,6 @@ impl ViewedSync {
 
     pub fn busy(&self) -> bool {
         self.ledger.busy()
-    }
-}
-
-impl Drop for ViewedSync {
-    /// Saves the marks still waiting before rexview quits, so none is lost.
-    fn drop(&mut self) {
-        self.jobs = None;
-        if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
-        }
     }
 }
 

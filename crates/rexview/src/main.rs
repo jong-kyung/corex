@@ -5,22 +5,25 @@ mod config;
 mod generation;
 mod install;
 mod palette;
-mod runtime;
 mod tui;
 mod upgrade;
 mod viewed_sync;
 mod watcher;
 
 use std::process::ExitCode;
+use std::sync::Arc;
 
 use anyhow::{Context, Result};
 use clap::Parser;
 use rexview_core::repo::{Options, read_state, read_walkthrough_state};
 use rexview_core::source::{Source, parse_target};
 
+use tokio::sync::Notify;
+
 use crate::cli::Cli;
 
-fn main() -> ExitCode {
+#[tokio::main]
+async fn main() -> ExitCode {
     // A branch named `install` is still reviewed as `rexview refs/heads/install`.
     // Arguments needn't be UTF-8, such as the path of a walkthrough file.
     let args: Vec<_> = std::env::args_os().skip(1).collect();
@@ -30,7 +33,7 @@ fn main() -> ExitCode {
         [Some("implode")] => install::implode(false),
         [Some("implode"), Some("--yes" | "-y")] => install::implode(true),
         [Some("upgrade"), ref rest @ ..] if rest.len() <= 2 => upgrade_command(rest),
-        _ => run(Cli::parse()),
+        _ => run(Cli::parse()).await,
     };
     match ran {
         Ok(()) => ExitCode::SUCCESS,
@@ -62,8 +65,8 @@ fn upgrade_command(args: &[Option<&str>]) -> Result<()> {
     upgrade::upgrade(version, check)
 }
 
-fn run(cli: Cli) -> Result<()> {
-    let target = runtime::block_on(parse_target(&cli.target, &std::env::current_dir()?))?;
+async fn run(cli: Cli) -> Result<()> {
+    let target = parse_target(&cli.target, &std::env::current_dir()?).await?;
     let location = config::location();
     let config = location
         .as_deref()
@@ -78,19 +81,19 @@ fn run(cli: Cli) -> Result<()> {
         show_whitespace: config.show_whitespace,
     };
     let (state, source) = if cli.walkthrough {
-        runtime::block_on(read_walkthrough_state(
-            &target.repo,
-            target.source.as_ref(),
-            options,
-        ))?
+        read_walkthrough_state(&target.repo, target.source.as_ref(), options).await?
     } else {
-        let state = runtime::block_on(read_state(&target.repo, target.source.as_ref(), options))?;
+        let state = read_state(&target.repo, target.source.as_ref(), options).await?;
         (state, target.source)
     };
     // shortcut: a change in the moment between reading the review and this baseline goes
     // unnoticed; take the baseline first if that bites.
-    let watcher =
-        tui::watched(source.as_ref()).then(|| watcher::Watcher::start(state.root.clone()));
+    // Whatever the review waits for wakes it.
+    let wake = Arc::new(Notify::new());
+    let watcher = match tui::watched(source.as_ref()) {
+        true => Some(watcher::Watcher::start(state.root.clone(), Arc::clone(&wake)).await),
+        false => None,
+    };
     // The agent writes walkthroughs with -w and answers questions either way.
     let settings = config
         .agent_settings(cli.agent, cli.model, cli.effort)
@@ -112,7 +115,7 @@ fn run(cli: Cli) -> Result<()> {
     // again after each refresh.
     let narrative = match (&cli.walkthrough_file, generator) {
         (Some(path), _) => {
-            tui::read_walkthrough_file(path, &state)?;
+            tui::read_walkthrough_file(path, &state).await?;
             tui::Narrative::File(path.clone())
         }
         (None, Some(generator)) => tui::Narrative::Agent(generator),
@@ -126,8 +129,9 @@ fn run(cli: Cli) -> Result<()> {
         label,
     };
     tui::run(
-        review, &config, keymap, narrative, viewed, watcher, settings,
+        review, &config, keymap, narrative, viewed, watcher, settings, wake,
     )
+    .await
 }
 
 /// Names the review source for the top bar.
