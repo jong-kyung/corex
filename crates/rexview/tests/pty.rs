@@ -805,7 +805,8 @@ fn a_question_about_a_line_gets_the_agents_answer() {
 /// named `fail` exists. They take a second while a file named `slow` exists. Posts are
 /// logged in `posts` and fail the same way, and a file named `pending` makes GitHub
 /// report a review waiting. Reading the comments, the last a refresh reads, waits while
-/// `stall` exists.
+/// `stall` exists, and fails while `fail-comments` does. Reading which threads are resolved
+/// waits while `stall-threads` exists.
 fn fake_gh() -> TempDir {
     let dir = TempDir::new().unwrap();
     let write = |name: &str, text: &str| std::fs::write(dir.path().join(name), text).unwrap();
@@ -854,8 +855,11 @@ case "$*" in
       echo '{{"data":{{"markFileAsViewed":{{"clientMutationId":null}},"unmarkFileAsViewed":{{"clientMutationId":null}}}}}}'
     fi ;;
   *viewerViewedState*) cat "$d/viewed.json" ;;
-  *reviewThreads*) echo '{{}}' ;;
+  *reviewThreads*)
+    while [ -e "$d/stall-threads" ]; do sleep 0.05; done
+    echo '{{}}' ;;
   */comments*)
+    if [ -e "$d/fail-comments" ]; then echo 'gh: Not Found (HTTP 404)' >&2; exit 1; fi
     while [ -e "$d/stall" ]; do sleep 0.05; done
     if [ -e "$d/comments.json" ]; then cat "$d/comments.json"; else echo '[[]]'; fi ;;
   *v3.diff*) cat "$d/diff" ;;
@@ -1861,4 +1865,29 @@ fn a_cached_walkthrough_opens_as_a_walkthrough_file() {
     });
     session.send(b"q");
     assert!(session.wait_exit().success());
+}
+
+#[test]
+fn a_pull_request_whose_comments_cant_be_read_fails_at_once() {
+    let repo = review();
+    repo.git(&["remote", "add", "origin", "git@github.com:owner/repo.git"]);
+    let gh = fake_gh();
+    std::fs::write(gh.path().join("fail-comments"), "").unwrap();
+    // Which threads are resolved is optional, and doesn't hold the failure up.
+    std::fs::write(gh.path().join("stall-threads"), "").unwrap();
+    let state_home = TempDir::new().unwrap();
+    let started = Instant::now();
+    let mut session = open_pull_request(&repo, &gh, &state_home, &[]);
+    assert!(!session.wait_exit().success());
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "{:?}",
+        started.elapsed()
+    );
+    assert!(
+        session.contents().contains("Not Found"),
+        "{}",
+        session.contents()
+    );
+    std::fs::remove_file(gh.path().join("stall-threads")).unwrap();
 }

@@ -152,12 +152,16 @@ async fn read_comments(root: &Path, reference: &PullRequestRef) -> Result<Vec<Re
         reference.owner, reference.repo, reference.number
     );
     let args = ["--paginate", "--slurp", path.as_str()];
-    let (pages, resolved) =
-        tokio::join!(gh(root, &args, None), resolved_comment_ids(root, reference),);
+    // Without the resolved threads, every comment shows, which is better than none, so
+    // only the comments can fail, and that stops the other reading.
+    let resolved = async {
+        Ok(resolved_comment_ids(root, reference)
+            .await
+            .unwrap_or_default())
+    };
+    let (pages, resolved) = tokio::try_join!(gh(root, &args, None), resolved)?;
     let pages: Value =
-        serde_json::from_slice(&pages?).context("gh returned review comments that aren't JSON")?;
-    // Without the resolved threads, every comment shows, which is better than none.
-    let resolved = resolved.unwrap_or_default();
+        serde_json::from_slice(&pages).context("gh returned review comments that aren't JSON")?;
     Ok(unresolved_comments(&pages, &resolved))
 }
 
