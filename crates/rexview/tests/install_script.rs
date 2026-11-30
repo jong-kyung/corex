@@ -46,11 +46,8 @@ fn release_of(program: &[u8]) -> TempDir {
     dir
 }
 
-fn install(release: &Path, home: &Path) -> Output {
-    install_with(release, home, &[])
-}
-
-fn install_with(release: &Path, home: &Path, env: &[(&str, &str)]) -> Output {
+/// Runs install.sh against `release`, with `env` besides.
+fn install(release: &Path, home: &Path, env: &[(&str, &str)]) -> Output {
     let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../install.sh");
     Command::new("sh")
         .arg(script)
@@ -71,7 +68,7 @@ fn install_with(release: &Path, home: &Path, env: &[(&str, &str)]) -> Output {
 fn installs_the_release_for_this_machine_in_local_bin() {
     let release = release();
     let home = TempDir::new().unwrap();
-    let output = install(release.path(), home.path());
+    let output = install(release.path(), home.path(), &[]);
     assert!(output.status.success(), "{output:?}");
     let installed = home.path().join(".local/bin/rexview");
     let version = Command::new(&installed).arg("--version").output().unwrap();
@@ -93,7 +90,7 @@ fn installs_nothing_that_fails_its_checksum() {
         }
     }
     let home = TempDir::new().unwrap();
-    let output = install(release.path(), home.path());
+    let output = install(release.path(), home.path(), &[]);
     assert!(!output.status.success());
     assert!(String::from_utf8_lossy(&output.stderr).contains("doesn't match its checksum"));
     assert!(!home.path().join(".local/bin").exists());
@@ -107,7 +104,7 @@ fn keeps_the_installed_rexview_when_the_new_one_doesnt_run() {
     std::fs::create_dir_all(&bin).unwrap();
     let installed = bin.join("rexview");
     std::fs::write(&installed, "#!/bin/sh\necho rexview 0.0.1\n").unwrap();
-    let output = install(release.path(), home.path());
+    let output = install(release.path(), home.path(), &[]);
     assert!(!output.status.success(), "{output:?}");
     assert!(
         String::from_utf8_lossy(&output.stderr).contains("doesn't run"),
@@ -129,7 +126,7 @@ fn installs_no_rexview_of_another_version_than_asked_for() {
     let home = TempDir::new().unwrap();
     let installed = home.path().join(".local/bin/rexview");
     let release = release_of(b"#!/bin/sh\necho rexview 0.0.9\n");
-    let output = install_with(
+    let output = install(
         release.path(),
         home.path(),
         &[("REXVIEW_VERSION", "v1.2.3")],
@@ -143,7 +140,7 @@ fn installs_no_rexview_of_another_version_than_asked_for() {
 
     // Without a version asked for, it must still be rexview.
     let release = release_of(b"#!/bin/sh\necho other 1.0\n");
-    let output = install(release.path(), home.path());
+    let output = install(release.path(), home.path(), &[]);
     assert!(!output.status.success(), "{output:?}");
     assert!(!installed.exists());
 }
@@ -175,7 +172,7 @@ fn installs_nothing_when_the_checksum_cant_be_worked_out() {
         std::env::var("PATH").unwrap()
     );
     let home = TempDir::new().unwrap();
-    let output = install_with(release.path(), home.path(), &[("PATH", &path)]);
+    let output = install(release.path(), home.path(), &[("PATH", &path)]);
     assert!(!output.status.success(), "{output:?}");
     assert!(!home.path().join(".local/bin/rexview").exists());
 }
