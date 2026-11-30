@@ -28,7 +28,6 @@ pub async fn git_bytes<S: AsRef<OsStr>>(
         })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        // A review dropped before git answers stops it.
         .kill_on_drop(true)
         .spawn()
         .context("failed to start git")?;

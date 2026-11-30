@@ -45,7 +45,6 @@ struct StatusItem {
 }
 
 pub(super) async fn read(root: &Path, options: Options) -> Result<Vec<ChangedFile>> {
-    // Read at once, as Codiff does.
     let (status, untracked, mut staged, mut unstaged) = tokio::try_join!(
         git(root, &["status", "--porcelain=v1", "-z", "-uno"]),
         list_untracked(root),

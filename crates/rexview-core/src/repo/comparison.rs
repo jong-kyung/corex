@@ -169,7 +169,6 @@ pub(super) async fn read(root: &Path, comparison: &Comparison) -> Result<Vec<Cha
             None => Ok(HashMap::new()),
         }
     };
-    // Both sides at once, as Codiff reads them.
     let (new_files, old_files) = tokio::try_join!(
         read_git_files(root, &comparison.new_ref, &new_paths),
         old_files

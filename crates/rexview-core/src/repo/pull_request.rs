@@ -834,8 +834,7 @@ async fn run_gh(
             unsafe { libc::kill(-group, libc::SIGKILL) };
         }
     };
-    let (stdin, mut stdout, mut stderr) =
-        (child.stdin.take(), child.stdout.take(), child.stderr.take());
+    let (stdin, stdout, stderr) = (child.stdin.take(), child.stdout.take(), child.stderr.take());
     let write = async {
         if let (Some(input), Some(mut stdin)) = (input, stdin) {
             let _ = stdin.write_all(input).await;
@@ -843,7 +842,7 @@ async fn run_gh(
     };
     let read = async {
         let (mut out, mut err) = (Vec::new(), Vec::new());
-        if let (Some(stdout), Some(stderr)) = (&mut stdout, &mut stderr) {
+        if let (Some(mut stdout), Some(mut stderr)) = (stdout, stderr) {
             let _ = tokio::join!(stdout.read_to_end(&mut out), stderr.read_to_end(&mut err));
         }
         (out, err)
