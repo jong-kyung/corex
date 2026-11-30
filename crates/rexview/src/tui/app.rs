@@ -200,6 +200,8 @@ pub struct App {
     /// Why the last refresh failed, kept apart from the agent's status so neither hides
     /// the other and a refresh that works again clears it.
     pub refresh_error: Option<String>,
+    /// Whether the review is being read again.
+    pub refreshing: bool,
     /// Pull request files whose viewed mark the reviewer changed, waiting to go to
     /// GitHub, and why the last one couldn't.
     pub viewed_sync: Vec<Change>,
@@ -351,6 +353,7 @@ impl App {
             changed: false,
             refresh: false,
             refresh_error: None,
+            refreshing: false,
             viewed_sync: Vec::new(),
             viewed_error: None,
             agent: String::new(),
@@ -403,6 +406,8 @@ impl App {
         let mut next = App::new(state, label, self.style, keymap, self.mode, None, viewed);
         next.focus = self.focus;
         next.can_regenerate = self.can_regenerate;
+        // A refresh asked for while this one was being read still runs.
+        next.refresh = self.refresh;
         // The last question stays, since its answer may still be on its way, and so do
         // the drafts, which may sit on lines the new diff still has.
         next.agent = std::mem::take(&mut self.agent);

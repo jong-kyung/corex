@@ -801,7 +801,8 @@ fn a_question_about_a_line_gets_the_agents_answer() {
 /// `viewed.json`, mutations are logged in `mutations`, and they fail while a file
 /// named `fail` exists. They take a second while a file named `slow` exists. Posts are
 /// logged in `posts` and fail the same way, and a file named `pending` makes GitHub
-/// report a review waiting.
+/// report a review waiting. Reading the comments, the last a refresh reads, waits while
+/// `stall` exists.
 fn fake_gh() -> TempDir {
     let dir = TempDir::new().unwrap();
     let write = |name: &str, text: &str| std::fs::write(dir.path().join(name), text).unwrap();
@@ -851,7 +852,9 @@ case "$*" in
     fi ;;
   *viewerViewedState*) cat "$d/viewed.json" ;;
   *reviewThreads*) echo '{{}}' ;;
-  */comments*) if [ -e "$d/comments.json" ]; then cat "$d/comments.json"; else echo '[[]]'; fi ;;
+  */comments*)
+    while [ -e "$d/stall" ]; do sleep 0.05; done
+    if [ -e "$d/comments.json" ]; then cat "$d/comments.json"; else echo '[[]]'; fi ;;
   *v3.diff*) cat "$d/diff" ;;
   */files*) cat "$d/files.json" ;;
   *) cat "$d/pull.json" ;;
@@ -1677,6 +1680,143 @@ fn a_refresh_that_changes_the_pull_requests_title_keeps_the_walkthrough() {
     assert!(screen.contains("Run 1"), "{screen}");
     let runs = std::fs::read_to_string(claude.path().join("count")).unwrap();
     assert_eq!(runs.trim(), "1", "the agent wasn't started again");
+    session.send(b"q");
+    assert!(session.wait_exit().success());
+}
+
+#[test]
+fn rexview_answers_keys_while_a_pull_request_refreshes() {
+    let repo = review();
+    repo.git(&["remote", "add", "origin", "git@github.com:owner/repo.git"]);
+    let gh = fake_gh();
+    let state_home = TempDir::new().unwrap();
+    let mut session = open_pull_request(&repo, &gh, &state_home, &[]);
+    session.wait_for("fn pr() {}");
+    let stall = gh.path().join("stall");
+    std::fs::write(&stall, "").unwrap();
+    session.send(b"r");
+    session.wait_for("Refreshing");
+    // GitHub is still answering, and the help opens all the same.
+    session.send(b"?");
+    session.wait_until("the help while refreshing", |frame| {
+        frame.contains("Keys ·") && frame.contains("Refreshing")
+    });
+    session.send(b"?");
+    std::fs::remove_file(&stall).unwrap();
+    session.wait_until("the refresh done", |frame| {
+        frame.contains("fn pr() {}") && !frame.contains("Refreshing")
+    });
+
+    // Quitting doesn't wait for GitHub either.
+    std::fs::write(&stall, "").unwrap();
+    session.send(b"r");
+    session.wait_for("Refreshing");
+    let quit = Instant::now();
+    session.send(b"q");
+    assert!(session.wait_exit().success());
+    assert!(
+        quit.elapsed() < Duration::from_secs(2),
+        "{:?}",
+        quit.elapsed()
+    );
+    std::fs::remove_file(&stall).unwrap();
+}
+
+#[test]
+fn a_mark_made_while_a_pull_request_refreshes_stays() {
+    let repo = review();
+    repo.git(&["remote", "add", "origin", "git@github.com:owner/repo.git"]);
+    let gh = fake_gh();
+    let viewed = |nodes: &str| {
+        format!(
+            r#"{{"data":{{"repository":{{"pullRequest":{{"headRefOid":"abc123","files":{{"nodes":[{nodes}],"pageInfo":{{"endCursor":null,"hasNextPage":false}}}}}}}}}}}}"#
+        )
+    };
+    std::fs::write(gh.path().join("viewed.json"), viewed("")).unwrap();
+    let state_home = TempDir::new().unwrap();
+    let mut session = open_pull_request(&repo, &gh, &state_home, &[]);
+    session.wait_for("[ ] Viewed");
+    // The refresh reads what GitHub has viewed, and then stalls.
+    let stall = gh.path().join("stall");
+    std::fs::write(&stall, "").unwrap();
+    session.send(b"r");
+    session.wait_for("Refreshing");
+    let calls = gh.path().join("calls");
+    let started = Instant::now();
+    while std::fs::read_to_string(&calls)
+        .unwrap_or_default()
+        .matches("viewerViewedState")
+        .count()
+        < 2
+    {
+        assert!(
+            started.elapsed() < TIMEOUT,
+            "the refresh never read what was viewed"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    // The reviewer marks the file once the refresh has read what GitHub had viewed, and
+    // GitHub takes the mark.
+    session.send(b"v");
+    session.wait_for("[✓] Viewed");
+    let mutations = gh.path().join("mutations");
+    let started = Instant::now();
+    while std::fs::read_to_string(&mutations)
+        .unwrap_or_default()
+        .is_empty()
+    {
+        assert!(started.elapsed() < TIMEOUT, "the mark never reached GitHub");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    std::fs::write(
+        gh.path().join("viewed.json"),
+        viewed(r#"{"path":"src/app.rs","viewerViewedState":"VIEWED"}"#),
+    )
+    .unwrap();
+    std::fs::remove_file(&stall).unwrap();
+    // The reading from before the mark doesn't undo it.
+    let screen = session.wait_until("the refresh done", |frame| !frame.contains("Refreshing"));
+    assert!(screen.contains("[✓] Viewed"), "{screen}");
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(
+        session.contents().contains("[✓] Viewed"),
+        "{}",
+        session.contents()
+    );
+    session.send(b"q");
+    assert!(session.wait_exit().success());
+}
+
+#[test]
+fn a_refresh_asked_for_while_another_is_read_runs_without_a_key() {
+    let repo = review();
+    repo.git(&["remote", "add", "origin", "git@github.com:owner/repo.git"]);
+    let gh = fake_gh();
+    let state_home = TempDir::new().unwrap();
+    let mut session = open_pull_request(&repo, &gh, &state_home, &[]);
+    session.wait_for("fn pr() {}");
+    let stall = gh.path().join("stall");
+    std::fs::write(&stall, "").unwrap();
+    session.send(b"r");
+    session.wait_for("Refreshing");
+    // A second refresh is asked for while the first is read.
+    session.send(b"r");
+    std::fs::remove_file(&stall).unwrap();
+    // Opening and two refreshes read the comments three times, with no other key.
+    let calls = gh.path().join("calls");
+    let started = Instant::now();
+    while std::fs::read_to_string(&calls)
+        .unwrap_or_default()
+        .matches("/comments?")
+        .count()
+        < 3
+    {
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "the second refresh waits for a key"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
     session.send(b"q");
     assert!(session.wait_exit().success());
 }

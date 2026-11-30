@@ -965,6 +965,10 @@ fn draw_hints(frame: &mut Frame, app: &App, area: Rect) {
         let room = width.saturating_sub(line.width());
         line.push_span(Span::raw(clip(&status, room)).yellow());
     }
+    if app.refreshing {
+        let room = width.saturating_sub(line.width());
+        line.push_span(Span::raw(clip(" Refreshing ", room)).yellow());
+    }
     if app.sending {
         let room = width.saturating_sub(line.width());
         line.push_span(Span::raw(clip(" Sending to GitHub ", room)).yellow());
