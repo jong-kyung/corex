@@ -435,7 +435,11 @@ fn event_loop(
         if session.watcher.as_ref().is_some_and(Watcher::changed) {
             app.changed = true;
         }
-        if std::mem::take(&mut app.refresh) {
+        // A refresh builds the review anew, which would drop text being written or a choice
+        // being made, so it waits for them.
+        let typing = app.composer.is_some() || app.chooser.is_some();
+        if app.refresh && !typing {
+            app.refresh = false;
             session.refresh(&mut app);
         }
         if std::mem::take(&mut app.regenerate)
@@ -456,7 +460,7 @@ fn event_loop(
         // as text while the palette still asks, waits with the keys.
         let palette_free = session.palette.is_none();
         let startable = app.ask
-            || app.refresh
+            || (app.refresh && !typing)
             || app.regenerate
             || app.external_edit.is_some()
             || (palette_free && (app.input.is_some() || app.pick.is_some()))
