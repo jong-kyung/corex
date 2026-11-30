@@ -6,7 +6,7 @@ use std::process::Stdio;
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
-use rexview_core::process::Group;
+use rexview_core::process;
 use serde::Deserialize;
 use serde_json::Value;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
@@ -79,7 +79,7 @@ pub enum Progress {
 }
 
 /// Runs the agent in `root` until it answers or `timeout` passes, and returns the
-/// answer's JSON text. Dropping the run stops the agent.
+/// answer's JSON text.
 pub async fn run(
     settings: &Settings,
     root: &Path,
@@ -148,26 +148,19 @@ pub async fn run(
             )
         }
     };
-    let mut child = command
+    command
         .current_dir(root)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .process_group(0)
-        .kill_on_drop(true)
-        .spawn()
-        .map_err(|error| match error.kind() {
+        .stderr(Stdio::piped());
+    let (mut child, group) = process::spawn(&mut command).map_err(|error| match error.kind() {
             std::io::ErrorKind::NotFound => anyhow!(
                 "{label} CLI was not found. Install it and check that `{} --version` works, or set {} to its path.",
                 settings.agent.name(),
                 path_variable(settings.agent)
             ),
             _ => anyhow!("could not start {label}: {error}"),
-        })?;
-
-    // Started in a group of its own, so stopping it, as when it is dropped or times out,
-    // stops what it started too.
-    let group = Group::of(&child);
+    })?;
     let stdin = child.stdin.take();
     let (stdout, stderr) = (child.stdout.take(), child.stderr.take());
     // A large prompt fills the pipe before the agent reads it, so it is written alongside.
@@ -183,19 +176,18 @@ pub async fn run(
         }
         text
     };
-    let mut stream = ClaudeStream::default();
-    let mut codex = CodexStream::default();
     let lines = async {
+        let (mut claude, mut codex) = (ClaudeStream::default(), CodexStream::default());
         let mut output = String::new();
         let mut last = Progress::Waiting;
         let Some(stdout) = stdout else {
-            return output;
+            return (output, claude, codex);
         };
         let mut lines = BufReader::new(stdout).lines();
         while let Ok(Some(line)) = lines.next_line().await {
             let now = match settings.agent {
                 Agent::Codex => codex.push(&line),
-                Agent::Claude => stream.push(&line),
+                Agent::Claude => claude.push(&line),
                 Agent::Pi => None,
             };
             if let Some(now) = now
@@ -207,18 +199,12 @@ pub async fn run(
             output.push_str(&line);
             output.push('\n');
         }
-        output
+        (output, claude, codex)
     };
-    // Once the agent is done, what it left running goes too, so a process still holding
-    // its output can't keep the reading open.
-    let wait = async {
-        let status = child.wait().await;
-        group.stop();
-        status
-    };
+    let wait = group.wait(&mut child);
     let ran =
         tokio::time::timeout(timeout, async { tokio::join!(wait, write, lines, errors) }).await;
-    let Ok((status, (), output, stderr)) = ran else {
+    let Ok((status, (), (output, claude, codex), stderr)) = ran else {
         bail!("{label} timed out after {} seconds.", timeout.as_secs());
     };
     let status = status.with_context(|| format!("could not wait for {label}"))?;
@@ -235,7 +221,7 @@ pub async fn run(
             Ok(answer) if !answer.trim().is_empty() => Ok(answer),
             _ => codex.answer(),
         },
-        Agent::Claude => stream.answer(),
+        Agent::Claude => claude.answer(),
         Agent::Pi => pi_answer(&output),
     }
 }
