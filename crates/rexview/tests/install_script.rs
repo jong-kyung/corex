@@ -125,6 +125,30 @@ fn keeps_the_installed_rexview_when_the_new_one_doesnt_run() {
 }
 
 #[test]
+fn installs_no_rexview_of_another_version_than_asked_for() {
+    let home = TempDir::new().unwrap();
+    let installed = home.path().join(".local/bin/rexview");
+    let release = release_of(b"#!/bin/sh\necho rexview 0.0.9\n");
+    let output = install_with(
+        release.path(),
+        home.path(),
+        &[("REXVIEW_VERSION", "v1.2.3")],
+    );
+    assert!(!output.status.success(), "{output:?}");
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("1.2.3"),
+        "{output:?}"
+    );
+    assert!(!installed.exists());
+
+    // Without a version asked for, it must still be rexview.
+    let release = release_of(b"#!/bin/sh\necho other 1.0\n");
+    let output = install(release.path(), home.path());
+    assert!(!output.status.success(), "{output:?}");
+    assert!(!installed.exists());
+}
+
+#[test]
 fn installs_nothing_when_the_checksum_cant_be_worked_out() {
     let release = release();
     // An empty checksum file, and a sha256sum that fails without a word.

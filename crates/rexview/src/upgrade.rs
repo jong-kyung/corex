@@ -150,14 +150,14 @@ pub fn upgrade(version: Option<&str>, check: bool) -> Result<()> {
         println!("rexview {current} is already installed.");
         return Ok(());
     }
-    replace(&agent, &release, &running.file)?;
+    replace(&agent, &release, &version, &running.file)?;
     println!("Replaced rexview {current} with {version}.");
     Ok(())
 }
 
 /// Downloads this machine's archive of `release`, checks it, and puts its rexview in
-/// place of `file`.
-fn replace(agent: &ureq::Agent, release: &Release, file: &Path) -> Result<()> {
+/// place of `file` once it runs and says it is `version`.
+fn replace(agent: &ureq::Agent, release: &Release, version: &Version, file: &Path) -> Result<()> {
     let name = archive_name()?;
     let url = |name: &str| {
         release
@@ -197,12 +197,18 @@ fn replace(agent: &ureq::Agent, release: &Release, file: &Path) -> Result<()> {
     )?;
     // Closed first, since a file still open for writing can't run.
     let staged = staged.into_temp_path();
-    let runs = Command::new(&staged)
+    let said = Command::new(&staged)
         .arg("--version")
         .output()
-        .is_ok_and(|output| output.status.success());
-    if !runs {
+        .ok()
+        .filter(|output| output.status.success())
+        .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_owned());
+    let Some(said) = said else {
         bail!("The new rexview doesn't run here, so rexview stays as it is.");
+    };
+    // A release must hold the rexview it names, which a mistake in publishing could break.
+    if said != format!("rexview {version}") {
+        bail!("The release of {version} holds {said}, so rexview stays as it is.");
     }
     staged
         .persist(file)

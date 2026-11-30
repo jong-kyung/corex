@@ -71,6 +71,14 @@ cp "$scratch/rexview" "$staged"
 chmod 755 "$staged"
 version="$("$staged" --version 2>&1)" ||
   fail "The rexview in $asset doesn't run here, so the installed one stays: $version"
+# A release must hold the rexview it names, which a mistake in publishing could break.
+requested="${REXVIEW_VERSION:-}"
+case "$version" in
+  "rexview "*) ;;
+  *) fail "$asset holds no rexview, but $version, so the installed one stays." ;;
+esac
+[ -z "$requested" ] || [ "$version" = "rexview ${requested#v}" ] ||
+  fail "$asset holds $version, not rexview ${requested#v}, so the installed one stays."
 mv -f "$staged" "$directory/rexview"
 echo "Installed $version in $directory"
 
