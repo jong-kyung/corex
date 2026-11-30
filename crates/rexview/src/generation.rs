@@ -64,7 +64,7 @@ impl Generator {
             (None, Some(base)) => base,
             (None, None) => unreachable!("made without a previous walkthrough"),
         };
-        let timeout = prompt::timeout(state, self.settings.agent.minimum_timeout());
+        let timeout = prompt::timeout(state, &request, self.settings.agent.minimum_timeout());
         let settings = self.settings.clone();
         let (root, files) = (state.root.clone(), state.files.clone());
         let (sender, updates) = mpsc::unbounded_channel();

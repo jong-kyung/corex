@@ -52,6 +52,9 @@ Use these instructions to customize language, tone, and review detail. If they c
         ),
         _ => String::new(),
     };
+    // Each of the review's hunks has an alias, so they are counted once, as the digest
+    // read them.
+    let guidance = sizing_guidance(state.files.len(), aliases.len());
     let prompt = format!(
         "You are authoring rexview's narrative walkthrough JSON.
 
@@ -63,7 +66,7 @@ If source.description is present, treat it as author-written PR intent and orien
 Repository change digest:
 {digest}
 ",
-        sizing_guidance(state),
+        guidance,
         previous.map(previous_input).unwrap_or_default()
     );
     Request { prompt, aliases }
@@ -98,30 +101,16 @@ Re-author it for the current digest. Keep stops that are still accurate, revise 
     )
 }
 
-/// How long an agent may take: longer for bigger diffs, within five minutes, and never
-/// below the agent's own `minimum`.
-pub fn timeout(state: &ReviewState, minimum: Duration) -> Duration {
-    let (files, hunks) = size(state);
+/// How long an agent may take on `request` for `state`: longer for bigger diffs, within
+/// five minutes, and never below the agent's own `minimum`.
+pub fn timeout(state: &ReviewState, request: &Request, minimum: Duration) -> Duration {
+    let (files, hunks) = (state.files.len(), request.aliases.len());
     let extra_files = u32::try_from(files.saturating_sub(INCLUDED_FILES)).unwrap_or(u32::MAX);
     let extra_hunks = u32::try_from(hunks.saturating_sub(INCLUDED_HUNKS)).unwrap_or(u32::MAX);
     let estimate = BASE_TIMEOUT
         .saturating_add(TIMEOUT_PER_EXTRA_FILE.saturating_mul(extra_files))
         .saturating_add(TIMEOUT_PER_EXTRA_HUNK.saturating_mul(extra_hunks));
     estimate.max(minimum).min(MAX_TIMEOUT)
-}
-
-/// The files and walkthrough hunks of a review.
-pub fn size(state: &ReviewState) -> (usize, usize) {
-    let hunks = state
-        .files
-        .iter()
-        .flat_map(|file| {
-            file.sections
-                .iter()
-                .map(move |section| section_hunks(file, section).len())
-        })
-        .sum();
-    (state.files.len(), hunks)
 }
 
 /// The JSON schema of the agent's answer. Every key is required and no other is allowed,
@@ -337,8 +326,7 @@ fn excerpt(patch: &str, max: usize) -> String {
     if max <= 1 { kept } else { format!("{kept}…") }
 }
 
-fn sizing_guidance(state: &ReviewState) -> String {
-    let (files, hunks) = size(state);
+fn sizing_guidance(files: usize, hunks: usize) -> String {
     let focused_small = hunks <= 12 || (files <= 4 && hunks <= 16);
     let stops = if hunks <= 4 {
         "Use at most 2 main-path stops"
@@ -552,26 +540,44 @@ mod tests {
     fn gives_big_reviews_more_time() {
         let small = state(vec![file("a.rs", &hunk(1, "a"))]);
         assert_eq!(
-            timeout(&small, Duration::from_secs(90)),
+            timeout(
+                &small,
+                &request(&small, None, None, None),
+                Duration::from_secs(90)
+            ),
             Duration::from_secs(90)
         );
         assert_eq!(
-            timeout(&small, Duration::from_secs(180)),
+            timeout(
+                &small,
+                &request(&small, None, None, None),
+                Duration::from_secs(180)
+            ),
             Duration::from_secs(180)
         );
         let files: Vec<ChangedFile> = (0..20)
             .map(|n| file(&format!("f{n}.rs"), &hunk(1, "a")))
             .collect();
         // 12 extra files and 8 extra hunks.
+        let twenty = state(files);
         assert_eq!(
-            timeout(&state(files), Duration::from_secs(90)),
+            timeout(
+                &twenty,
+                &request(&twenty, None, None, None),
+                Duration::from_secs(90)
+            ),
             Duration::from_secs(90 + 12 + 16)
         );
         let files: Vec<ChangedFile> = (0..200)
             .map(|n| file(&format!("f{n}.rs"), &hunk(1, "a")))
             .collect();
+        let many = state(files);
         assert_eq!(
-            timeout(&state(files), Duration::from_secs(90)),
+            timeout(
+                &many,
+                &request(&many, None, None, None),
+                Duration::from_secs(90)
+            ),
             Duration::from_secs(300)
         );
     }
