@@ -1974,3 +1974,51 @@ fn a_change_made_while_the_review_is_read_again_shows_without_a_key() {
     session.send(b"q");
     assert!(session.wait_exit().success());
 }
+
+#[test]
+fn a_stopped_agent_stops_what_it_started() {
+    let repo = review();
+    // An agent that works in a process of its own without exec, as a wrapper may.
+    let claude = fake_claude(
+        r#"d=$(dirname "$0")
+n=$(( $(cat "$d/count" 2>/dev/null || echo 0) + 1 ))
+echo $n > "$d/count"
+sleep 30 & echo $! > "$d/worker-$n"; wait"#,
+    );
+    let mut session = start_generating(&repo, &claude, None);
+    session.wait_for("Writing a walkthrough");
+    let first = claude.path().join("worker-1");
+    let started = Instant::now();
+    while !first.exists() {
+        assert!(
+            started.elapsed() < TIMEOUT,
+            "the agent never started its work"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    // A refresh with another diff stops the agent writing about the old one, while
+    // rexview goes on.
+    repo.write(
+        "src/app.rs",
+        replace_line(&lines(200), 3, "fn renamed() {}"),
+    );
+    session.wait_for("Local changes detected");
+    session.send(b"r");
+    let second = claude.path().join("worker-2");
+    while !second.exists() {
+        assert!(
+            started.elapsed() < TIMEOUT,
+            "the second agent never started"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let pid = std::fs::read_to_string(first).unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    let alive = std::process::Command::new("kill")
+        .args(["-0", pid.trim()])
+        .status()
+        .unwrap();
+    assert!(!alive.success(), "the stopped agent's work runs on");
+    session.send(b"q");
+    assert!(session.wait_exit().success());
+}

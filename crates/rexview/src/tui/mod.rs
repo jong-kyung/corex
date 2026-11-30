@@ -391,7 +391,7 @@ async fn review(
 ) -> Result<()> {
     let mut keys = EventStream::new();
     while !app.quit {
-        while let Some(update) = session.generation.as_ref().and_then(Generation::poll) {
+        while let Some(update) = session.generation.as_mut().and_then(Generation::poll) {
             if matches!(update, Update::Done(_)) {
                 session.generation = None;
             }
@@ -499,7 +499,7 @@ async fn review(
                 asked.id,
             ));
         }
-        if let Some((id, answer)) = session.asking.as_ref().and_then(Asking::poll) {
+        if let Some((id, answer)) = session.asking.as_mut().and_then(Asking::poll) {
             session.asking = None;
             app.answer(id, answer);
         }
@@ -579,7 +579,7 @@ async fn review(
                 Err(mpsc::TryRecvError::Empty) => {}
             }
         }
-        // shortcut: agents still run on threads the loop polls; they move to tasks next.
+        // An agent's time at work shows as it passes, so the loop redraws on a clock then.
         let agent_working = session.generation.is_some() || session.asking.is_some();
         tokio::select! {
             key = keys.next() => match key {
