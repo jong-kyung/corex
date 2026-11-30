@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/*"]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.1.0-beta.1"
 edition = "2024"
 license = "MIT"
 repository = "https://github.com/jong-kyung/rexview"
@@ -16,7 +16,7 @@ base64 = "0.23.1"
 anyhow = "1.0.105"
 clap = { version = "4.6.10", features = ["derive"] }
 # The version goes to crates.io with rexview, which takes the rexview-core of its release.
-rexview-core = { path = "crates/rexview-core", version = "=0.1.0" }
+rexview-core = { path = "crates/rexview-core", version = "=0.1.0-beta.1" }
 insta = "1.49.0"
 libc = "0.2.191"
 portable-pty = "0.9.0"
