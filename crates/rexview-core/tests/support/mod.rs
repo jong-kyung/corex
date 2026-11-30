@@ -10,9 +10,23 @@ use rexview_core::repo::ReviewState;
 use tempfile::TempDir;
 
 /// Isolates Git from the user's config and fixes identities and dates so SHAs are stable.
+/// Git takes the variables that name a repository over `-C`, so they go: a test run
+/// from a Git hook, which sets GIT_INDEX_FILE, would otherwise write to the real one.
 fn isolate_git() {
     static ONCE: Once = Once::new();
     ONCE.call_once(|| {
+        for key in [
+            "GIT_DIR",
+            "GIT_WORK_TREE",
+            "GIT_INDEX_FILE",
+            "GIT_OBJECT_DIRECTORY",
+            "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+            "GIT_COMMON_DIR",
+            "GIT_NAMESPACE",
+        ] {
+            // SAFETY: as below, before any Git runs and with the other tests held back.
+            unsafe { std::env::remove_var(key) };
+        }
         let vars = [
             ("GIT_CONFIG_GLOBAL", "/dev/null"),
             ("GIT_CONFIG_NOSYSTEM", "1"),

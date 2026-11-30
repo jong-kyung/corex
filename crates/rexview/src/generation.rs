@@ -45,9 +45,10 @@ impl Generator {
     /// The cached walkthrough of `state`, when an agent has written one for the same
     /// prompt and settings.
     pub fn cached(&self, state: &ReviewState) -> Option<Walkthrough> {
-        let path = self.cache_path(state)?;
-        let answer = std::fs::read_to_string(path).ok()?;
+        self.cache.as_ref()?;
         let request = self.request(state, None);
+        let path = self.cache_path(state, &request)?;
+        let answer = std::fs::read_to_string(path).ok()?;
         let input = parse_answer(&answer).ok()?;
         walkthrough::normalize_with_aliases(&input, &state.files, &request.aliases).ok()
     }
@@ -55,8 +56,15 @@ impl Generator {
     /// Starts an agent on `state`. A `previous` walkthrough is handed to it to update,
     /// and the answer replaces the cached one either way.
     pub fn start(&self, state: &ReviewState, previous: Option<&Walkthrough>) -> Generation {
-        let request = self.request(state, previous);
-        let cache = self.cache_path(state);
+        // The request without a previous walkthrough names the answer in the cache, and
+        // is the request itself when there is none, so it is made once.
+        let base = (previous.is_none() || self.cache.is_some()).then(|| self.request(state, None));
+        let cache = base.as_ref().and_then(|base| self.cache_path(state, base));
+        let request = match (previous, base) {
+            (Some(previous), _) => self.request(state, Some(previous)),
+            (None, Some(base)) => base,
+            (None, None) => unreachable!("made without a previous walkthrough"),
+        };
         let timeout = prompt::timeout(state, self.settings.agent.minimum_timeout());
         let settings = self.settings.clone();
         let (root, files) = (state.root.clone(), state.files.clone());
@@ -103,21 +111,22 @@ impl Generator {
     /// Names the answer by everything that shapes it, and by every file's whole diff,
     /// which the prompt only shows cut to a budget. The previous walkthrough is left out,
     /// so regenerating replaces the answer for the review rather than adding one.
-    fn cache_path(&self, state: &ReviewState) -> Option<PathBuf> {
+    fn cache_path(&self, state: &ReviewState, base: &prompt::Request) -> Option<PathBuf> {
+        let cache = self.cache.as_ref()?;
         let mut parts = vec![
             CACHE_VERSION.to_owned(),
             self.settings.agent.name().to_owned(),
             self.settings.model.clone().unwrap_or_default(),
             self.settings.effort.clone().unwrap_or_default(),
             prompt::response_schema().to_string(),
-            self.request(state, None).prompt,
+            base.prompt.clone(),
         ];
         for file in &state.files {
             parts.push(file.path.clone());
             parts.push(viewed::fingerprint(file));
         }
         let key = viewed::hash(&parts);
-        Some(self.cache.as_ref()?.join(format!("{key}.json")))
+        Some(cache.join(format!("{key}.json")))
     }
 }
 
@@ -224,10 +233,14 @@ mod tests {
         // differs only past the excerpt.
         let patch = |last: &str| format!("@@ -1,2 +1,2 @@\n-{}\n+{last}\n", "x".repeat(9_000));
         let (before, after) = (state(&patch("one")), state(&patch("two")));
-        assert_eq!(
-            generator.request(&before, None).prompt,
-            generator.request(&after, None).prompt
+        let (first, second) = (
+            generator.request(&before, None),
+            generator.request(&after, None),
         );
-        assert_ne!(generator.cache_path(&before), generator.cache_path(&after));
+        assert_eq!(first.prompt, second.prompt);
+        assert_ne!(
+            generator.cache_path(&before, &first),
+            generator.cache_path(&after, &second)
+        );
     }
 }
