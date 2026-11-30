@@ -1031,6 +1031,17 @@ mod tests {
     async fn a_push_url_counts_as_a_remote() {
         let directory = tempfile::TempDir::new().unwrap();
         let root = directory.path();
+        // Git takes the variables that name a repository over -C, for the test's Git and
+        // the remote's check alike, so a run from a Git hook would reach the real one.
+        for key in [
+            "GIT_DIR",
+            "GIT_WORK_TREE",
+            "GIT_INDEX_FILE",
+            "GIT_COMMON_DIR",
+        ] {
+            // SAFETY: std's spawning reads the environment under the same lock.
+            unsafe { std::env::remove_var(key) };
+        }
         let git = |args: &[&str]| {
             assert!(
                 Command::new("git")

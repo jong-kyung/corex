@@ -100,6 +100,9 @@ impl Session {
         // A build never looks for a newer rexview, and the tests that copy one look at a
         // stand-in for GitHub, whatever the developer's own setting.
         command.env_remove("REXVIEW_NO_UPDATE_CHECK");
+        // rexview takes VISUAL over EDITOR, so a developer's own would replace the editor a
+        // test gives it.
+        command.env_remove("VISUAL");
         // Walkthroughs are cached under the config home unless a test shares a cache.
         command.env("XDG_CACHE_HOME", config_home.path().join("cache"));
         for (name, value) in env {
