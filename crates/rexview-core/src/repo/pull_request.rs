@@ -1,7 +1,7 @@
 //! GitHub pull requests, read with `gh api` as Codiff reads them, so their sections and
 //! hunk ids match Codiff's.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::io::{Read, Write};
 use std::os::unix::process::CommandExt;
 use std::path::Path;
@@ -85,7 +85,7 @@ pub fn read(root: &Path, reference: &PullRequestRef) -> Result<(Vec<ChangedFile>
         .unwrap_or_default()
         .to_owned();
     check_remote(root, reference, &head_sha)?;
-    let patches = split_diff(&diff);
+    let patches = Chunks::new(split_diff(&diff));
     let mut files: Vec<ChangedFile> = pages
         .as_array()
         .into_iter()
@@ -487,11 +487,36 @@ pub fn set_viewed(root: &Path, pull_request: &PullRequest, path: &str, viewed: b
     Ok(())
 }
 
-fn changed_file(
-    reference: &PullRequestRef,
-    file: &Value,
-    patches: &[(Option<String>, String)],
-) -> Option<ChangedFile> {
+/// The chunks of a pull request's diff, found by the path each names or by its first
+/// line. A path with two chunks, as a type change has, keeps the last, as Codiff does:
+/// keeping both would add a hunk, which would shift the hunk ids that walkthroughs
+/// written in Codiff refer to.
+struct Chunks {
+    chunks: Vec<String>,
+    by_path: HashMap<String, usize>,
+    by_header: HashMap<String, usize>,
+}
+
+impl Chunks {
+    fn new(chunks: Vec<(Option<String>, String)>) -> Self {
+        let mut index = Self {
+            chunks: Vec::with_capacity(chunks.len()),
+            by_path: HashMap::new(),
+            by_header: HashMap::new(),
+        };
+        for (at, (path, chunk)) in chunks.into_iter().enumerate() {
+            let header = chunk.lines().next().unwrap_or_default().to_owned();
+            if let Some(path) = path {
+                index.by_path.insert(path, at);
+            }
+            index.by_header.insert(header, at);
+            index.chunks.push(chunk);
+        }
+        index
+    }
+}
+
+fn changed_file(reference: &PullRequestRef, file: &Value, patches: &Chunks) -> Option<ChangedFile> {
     let path = file["filename"].as_str()?.to_owned();
     let old_path = file["previous_filename"].as_str().map(str::to_owned);
     let status = match file["status"].as_str().unwrap_or_default() {
@@ -500,14 +525,8 @@ fn changed_file(
         "renamed" => FileStatus::Renamed,
         _ => FileStatus::Modified,
     };
-    // The whole diff's chunk for the file, or else the files list's own patch. A type
-    // change, such as a file becoming a symlink, has two chunks for one path, and the
-    // last is kept, as Codiff keeps it: keeping both would add a hunk, which would
-    // shift the hunk ids that walkthroughs written in Codiff refer to.
-    let named = patches
-        .iter()
-        .rev()
-        .find(|(chunk_path, _)| chunk_path.as_deref() == Some(path.as_str()));
+    // The whole diff's chunk for the file, or else the files list's own patch.
+    let named = patches.by_path.get(&path).copied();
     // A chunk without hunks, for a binary or a mode change, names its file only in its
     // header, and a rename to a quoted name names it quoted. Codiff misses such a chunk
     // and shows a binary file, but either way the section has one synthetic hunk, so
@@ -523,17 +542,15 @@ fn changed_file(
             quote_path(&new, non_ascii)
         )
     });
-    let by_header = || {
-        patches.iter().rev().find(|(_, chunk)| {
-            chunk
-                .lines()
-                .next()
-                .is_some_and(|line| headers.iter().any(|header| header == line))
-        })
-    };
+    let by_header = headers
+        .iter()
+        .filter_map(|header| patches.by_header.get(header).copied())
+        .max();
+    // The later of the two, since a chunk that names no path, such as a binary file
+    // replacing a link, can come after one that does.
     let patch = named
-        .or_else(by_header)
-        .map(|(_, chunk)| chunk.clone())
+        .max(by_header)
+        .map(|at| patches.chunks[at].clone())
         .unwrap_or_else(|| patch_from_file(file, &path, old_path.as_deref().unwrap_or(&path)));
     let binary = patch.is_empty() || BINARY_PATCH.is_match(&patch);
     let section = Section {
@@ -573,11 +590,20 @@ fn split_diff(diff: &str) -> Vec<(Option<String>, String)> {
         let end = starts.get(index + 1).copied().unwrap_or(diff.len());
         // Only the line breaks between chunks go, since spaces at the end are content.
         let chunk = diff[start..end].trim_end_matches('\n');
+        // Paths come from the header alone, which ends where the changes begin, since a
+        // changed line can read like a header too.
+        let header = chunk.lines().take_while(|line| {
+            !line.starts_with("@@")
+                && !line.starts_with("Binary files ")
+                && *line != "GIT binary patch"
+        });
+        let header: Vec<&str> = header.collect();
+        // A quoted path names no file here, and the header's first line finds it.
         let line = |prefix: &str| {
-            chunk
-                .lines()
+            header
+                .iter()
                 .find_map(|line| line.strip_prefix(prefix))
-                .map(str::to_owned)
+                .map(|path| (*path).to_owned())
         };
         let new_path = line("+++ b/");
         let old_path = line("--- a/");
@@ -839,7 +865,7 @@ mod tests {
             number: 7,
         };
         let file = serde_json::json!({ "filename": "a.rs", "status": "modified", "patch": "@@ -1 +1 @@\n-a\n+b" });
-        let changed = changed_file(&reference, &file, &[]).unwrap();
+        let changed = changed_file(&reference, &file, &Chunks::new(Vec::new())).unwrap();
         assert_eq!(changed.sections[0].id, "a.rs:pull-request:7");
         assert_eq!(
             changed.sections[0].patch,
@@ -848,7 +874,7 @@ mod tests {
 
         let binary = serde_json::json!({ "filename": "logo.png", "status": "added" });
         let patches = [(Some("logo.png".to_owned()), "diff --git a/logo.png b/logo.png\nindex 0000000..1234567\nBinary files /dev/null and b/logo.png differ\n".to_owned())];
-        let changed = changed_file(&reference, &binary, &patches).unwrap();
+        let changed = changed_file(&reference, &binary, &Chunks::new(patches.to_vec())).unwrap();
         assert!(changed.sections[0].binary && changed.sections[0].identity.is_some());
     }
 
@@ -862,7 +888,7 @@ mod tests {
         // A binary change has no +++ or --- lines, and the files list has no patch for it.
         let diff = "diff --git a/logo.png b/logo.png\nindex 1111111..2222222 100644\nBinary files a/logo.png and b/logo.png differ\n";
         let file = serde_json::json!({ "filename": "logo.png", "status": "modified" });
-        let section = &changed_file(&reference, &file, &split_diff(diff))
+        let section = &changed_file(&reference, &file, &Chunks::new(split_diff(diff)))
             .unwrap()
             .sections[0];
         assert!(section.binary);
@@ -884,7 +910,7 @@ mod tests {
         };
         let diff = "diff --git a/run.sh b/run.sh\nold mode 100644\nnew mode 100755\n";
         let file = serde_json::json!({ "filename": "run.sh", "status": "modified" });
-        let changed = changed_file(&reference, &file, &split_diff(diff)).unwrap();
+        let changed = changed_file(&reference, &file, &Chunks::new(split_diff(diff))).unwrap();
         let section = &changed.sections[0];
         assert!(
             !section.binary && section.patch.contains("new mode 100755"),
@@ -923,7 +949,7 @@ mod tests {
         ] {
             let diff = format!("{header}\nold mode 100644\nnew mode 100755\n");
             let file = serde_json::json!({ "filename": name, "status": "modified" });
-            let section = &changed_file(&reference, &file, &split_diff(&diff))
+            let section = &changed_file(&reference, &file, &Chunks::new(split_diff(&diff)))
                 .unwrap()
                 .sections[0];
             assert!(!section.binary, "{header}");
@@ -940,7 +966,7 @@ mod tests {
         let diff = "diff --git a/old b/\"quote\\\"new\"\nsimilarity index 100%\nrename from old\nrename to \"quote\\\"new\"\n";
         let diff = diff.replace("b/\"quote", "\"b/quote");
         let file = serde_json::json!({ "filename": "quote\"new", "previous_filename": "old", "status": "renamed" });
-        let section = &changed_file(&reference, &file, &split_diff(&diff))
+        let section = &changed_file(&reference, &file, &Chunks::new(split_diff(&diff)))
             .unwrap()
             .sections[0];
         assert!(!section.binary, "{diff}");
@@ -966,7 +992,7 @@ mod tests {
         let diff = "diff --git a/link b/link\ndeleted file mode 100644\n--- a/link\n+++ /dev/null\n@@ -1 +0,0 @@\n-text\n\
             diff --git a/link b/link\nnew file mode 120000\n--- /dev/null\n+++ b/link\n@@ -0,0 +1 @@\n+target\n";
         let file = serde_json::json!({ "filename": "link", "status": "modified" });
-        let patch = &changed_file(&reference, &file, &split_diff(diff))
+        let patch = &changed_file(&reference, &file, &Chunks::new(split_diff(diff)))
             .unwrap()
             .sections[0]
             .patch;
@@ -1175,5 +1201,35 @@ mod tests {
             !alive.success(),
             "the request the wrapper started still runs"
         );
+    }
+
+    #[test]
+    fn a_changed_line_that_looks_like_a_header_names_no_file() {
+        // A quoted path's chunk adds a line that reads like another file's header.
+        let diff = "diff --git \"a/sp ace\\\"q.rs\" \"b/sp ace\\\"q.rs\"\n\
+            --- \"a/sp ace\\\"q.rs\"\n+++ \"b/sp ace\\\"q.rs\"\n@@ -1 +1,2 @@\n x\n+++ b/other.rs\n\
+            diff --git a/other.rs b/other.rs\n--- a/other.rs\n+++ b/other.rs\n@@ -1 +1 @@\n-a\n+b\n";
+        let paths: Vec<Option<String>> =
+            split_diff(diff).into_iter().map(|(path, _)| path).collect();
+        // The quoted path names no file, so the header's first line finds its chunk.
+        assert_eq!(paths, [None, Some("other.rs".to_owned())]);
+    }
+
+    #[test]
+    fn a_quoted_link_replaced_by_a_binary_file_keeps_its_last_chunk() {
+        let reference = PullRequestRef {
+            owner: "o".into(),
+            repo: "r".into(),
+            number: 7,
+        };
+        // The link's deletion names its path, and the binary file after it doesn't.
+        let header = "diff --git \"a/quo\\\"te\" \"b/quo\\\"te\"\n";
+        let diff = format!(
+            "{header}deleted file mode 120000\n--- \"a/quo\\\"te\"\n+++ /dev/null\n@@ -1 +0,0 @@\n-target\n\
+             {header}new file mode 100644\nindex 0000000..1234567\nBinary files /dev/null and \"b/quo\\\"te\" differ\n"
+        );
+        let file = serde_json::json!({ "filename": "quo\"te", "status": "modified" });
+        let changed = changed_file(&reference, &file, &Chunks::new(split_diff(&diff))).unwrap();
+        assert!(changed.sections[0].binary, "{:?}", changed.sections[0]);
     }
 }
