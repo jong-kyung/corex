@@ -5,13 +5,16 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 
 use rexview_core::repo::pull_request::{PullRequest, set_viewed};
+use rexview_core::source::PullRequestRef;
 use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
 
 use crate::tui::viewed::{Change, FileMarks};
 
+/// A mark to save, with the pull request's head it was made on.
 struct Job {
     root: PathBuf,
-    pull_request: PullRequest,
+    reference: PullRequestRef,
+    head_sha: String,
     change: Change,
 }
 
@@ -76,9 +79,14 @@ impl ViewedSync {
         tokio::spawn(async move {
             while let Some(job) = queue.recv().await {
                 let change = job.change;
-                let result = set_viewed(&job.root, &job.pull_request, &change.path, change.viewed)
-                    .await
-                    .map_err(|error| format!("{error:#}"));
+                let set = set_viewed(
+                    &job.root,
+                    &job.reference,
+                    &job.head_sha,
+                    &change.path,
+                    change.viewed,
+                );
+                let result = set.await.map_err(|error| format!("{error:#}"));
                 if results.send(Saved { change, result }).is_err() {
                     break;
                 }
@@ -92,11 +100,12 @@ impl ViewedSync {
         }
     }
 
-    pub fn send(&mut self, root: PathBuf, pull_request: PullRequest, change: Change) {
+    pub fn send(&mut self, root: PathBuf, pull_request: &PullRequest, change: Change) {
         self.ledger.sent(&change);
         let _ = self.jobs.send(Job {
             root,
-            pull_request,
+            reference: pull_request.reference.clone(),
+            head_sha: pull_request.head_sha.clone(),
             change,
         });
     }

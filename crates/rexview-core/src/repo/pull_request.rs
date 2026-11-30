@@ -480,15 +480,16 @@ async fn has_pending_review(root: &Path, reference: &PullRequestRef) -> Result<b
 /// a reviewer can't mark changes they haven't seen.
 pub async fn set_viewed(
     root: &Path,
-    pull_request: &PullRequest,
+    reference: &PullRequestRef,
+    head_sha: &str,
     path: &str,
     viewed: bool,
 ) -> Result<()> {
-    let metadata = read_metadata(root, &pull_request.reference).await?;
+    let metadata = read_metadata(root, reference).await?;
     let node_id = metadata["node_id"]
         .as_str()
         .context("GitHub did not return the pull request ID.")?;
-    if viewed && metadata["head"]["sha"].as_str() != Some(pull_request.head_sha.as_str()) {
+    if viewed && metadata["head"]["sha"].as_str() != Some(head_sha) {
         bail!("The pull request has new changes. Refresh before marking files as Viewed.");
     }
     let (mutation, input) = match viewed {

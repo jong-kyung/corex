@@ -522,7 +522,7 @@ async fn review(
         if let Some(pull_request) = &app.state.pull_request {
             for change in app.viewed_sync.drain(..) {
                 let root = app.state.root.clone();
-                session.viewed_sync.send(root, pull_request.clone(), change);
+                session.viewed_sync.send(root, pull_request, change);
                 session.marks_sent += 1;
             }
         }
