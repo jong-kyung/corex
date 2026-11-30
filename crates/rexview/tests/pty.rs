@@ -1891,3 +1891,33 @@ fn a_pull_request_whose_comments_cant_be_read_fails_at_once() {
     );
     std::fs::remove_file(gh.path().join("stall-threads")).unwrap();
 }
+
+#[test]
+fn keys_typed_in_the_editor_reach_the_editor() {
+    let repo = review();
+    repo.git(&["remote", "add", "origin", "git@github.com:owner/repo.git"]);
+    let gh = fake_gh();
+    let state_home = TempDir::new().unwrap();
+    // An editor that takes the line the reviewer types in the terminal.
+    let editor_dir = TempDir::new().unwrap();
+    let editor = editor_dir.path().join("editor");
+    std::fs::write(
+        &editor,
+        "#!/bin/sh\nstty sane < /dev/tty\necho 'Type the comment:' > /dev/tty\nread line < /dev/tty\nprintf '%s' \"$line\" > \"$1\"\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&editor, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let env = [("EDITOR", editor.to_str().unwrap())];
+    let mut session = open_pull_request(&repo, &gh, &state_home, &env);
+    session.wait_for("fn pr() {}");
+    session.send(b"jc");
+    session.wait_for("Comment on src/app.rs:1");
+    session.send(b"First\r");
+    session.wait_for("\u{270e} draft: First");
+    session.send(b"jE");
+    session.wait_for_output("Type the comment:");
+    session.send(b"Typed in the editor\r");
+    session.wait_for("\u{270e} draft: Typed in the editor");
+    session.send(b"q");
+    assert!(session.wait_exit().success());
+}
