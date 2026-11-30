@@ -526,8 +526,7 @@ fn changed_file(reference: &PullRequestRef, file: &Value, patches: &Chunks) -> O
         _ => FileStatus::Modified,
     };
     // The whole diff's chunk for the file, or else the files list's own patch.
-    let named = patches.by_path.get(&path);
-    let chunk = |at: &usize| patches.chunks[*at].clone();
+    let named = patches.by_path.get(&path).copied();
     // A chunk without hunks, for a binary or a mode change, names its file only in its
     // header, and a rename to a quoted name names it quoted. Codiff misses such a chunk
     // and shows a binary file, but either way the section has one synthetic hunk, so
@@ -543,14 +542,15 @@ fn changed_file(reference: &PullRequestRef, file: &Value, patches: &Chunks) -> O
             quote_path(&new, non_ascii)
         )
     });
-    let by_header = || {
-        headers
-            .iter()
-            .find_map(|header| patches.by_header.get(header))
-    };
+    let by_header = headers
+        .iter()
+        .filter_map(|header| patches.by_header.get(header).copied())
+        .max();
+    // The later of the two, since a chunk that names no path, such as a binary file
+    // replacing a link, can come after one that does.
     let patch = named
-        .or_else(by_header)
-        .map(chunk)
+        .max(by_header)
+        .map(|at| patches.chunks[at].clone())
         .unwrap_or_else(|| patch_from_file(file, &path, old_path.as_deref().unwrap_or(&path)));
     let binary = patch.is_empty() || BINARY_PATCH.is_match(&patch);
     let section = Section {
@@ -598,70 +598,22 @@ fn split_diff(diff: &str) -> Vec<(Option<String>, String)> {
                 && *line != "GIT binary patch"
         });
         let header: Vec<&str> = header.collect();
-        let line = |prefix: &str, side: &str| {
-            header.iter().find_map(|line| {
-                let rest = line.strip_prefix(prefix)?;
-                let path = unquote(rest);
-                match side {
-                    "" => Some(path),
-                    side => path.strip_prefix(side).map(str::to_owned),
-                }
-            })
+        // A quoted path names no file here, and the header's first line finds it.
+        let line = |prefix: &str| {
+            header
+                .iter()
+                .find_map(|line| line.strip_prefix(prefix))
+                .map(|path| (*path).to_owned())
         };
-        let new_path =
-            line("+++ ", "b/").or_else(|| line("+++ ", "").filter(|path| path == "/dev/null"));
-        let old_path = line("--- ", "a/");
+        let new_path = line("+++ b/");
+        let old_path = line("--- a/");
         let path = new_path
             .filter(|path| path != "/dev/null")
-            .or_else(|| line("rename to ", ""))
+            .or_else(|| line("rename to "))
             .or(old_path);
         chunks.push((path, format!("{chunk}\n")));
     }
     chunks
-}
-
-/// A path as Git writes it in a diff header, unquoted: see [`quote_path`].
-fn unquote(text: &str) -> String {
-    let Some(inner) = text
-        .strip_prefix('"')
-        .and_then(|text| text.strip_suffix('"'))
-    else {
-        return text.to_owned();
-    };
-    let mut bytes = Vec::new();
-    let mut rest = inner.bytes().peekable();
-    while let Some(byte) = rest.next() {
-        if byte != b'\\' {
-            bytes.push(byte);
-            continue;
-        }
-        let escaped = match rest.next() {
-            Some(b'a') => 0x07,
-            Some(b'b') => 0x08,
-            Some(b't') => b'\t',
-            Some(b'n') => b'\n',
-            Some(b'v') => 0x0b,
-            Some(b'f') => 0x0c,
-            Some(b'r') => b'\r',
-            Some(digit @ b'0'..=b'7') => {
-                let mut value = u32::from(digit - b'0');
-                for _ in 0..2 {
-                    match rest.peek() {
-                        Some(digit @ b'0'..=b'7') => {
-                            value = value * 8 + u32::from(digit - b'0');
-                            rest.next();
-                        }
-                        _ => break,
-                    }
-                }
-                value as u8
-            }
-            Some(other) => other,
-            None => b'\\',
-        };
-        bytes.push(escaped);
-    }
-    String::from_utf8_lossy(&bytes).into_owned()
 }
 
 /// `path` as Git writes it in a diff header: in double quotes with C escapes when it
@@ -1259,9 +1211,25 @@ mod tests {
             diff --git a/other.rs b/other.rs\n--- a/other.rs\n+++ b/other.rs\n@@ -1 +1 @@\n-a\n+b\n";
         let paths: Vec<Option<String>> =
             split_diff(diff).into_iter().map(|(path, _)| path).collect();
-        assert_eq!(
-            paths,
-            [Some("sp ace\"q.rs".to_owned()), Some("other.rs".to_owned())]
+        // The quoted path names no file, so the header's first line finds its chunk.
+        assert_eq!(paths, [None, Some("other.rs".to_owned())]);
+    }
+
+    #[test]
+    fn a_quoted_link_replaced_by_a_binary_file_keeps_its_last_chunk() {
+        let reference = PullRequestRef {
+            owner: "o".into(),
+            repo: "r".into(),
+            number: 7,
+        };
+        // The link's deletion names its path, and the binary file after it doesn't.
+        let header = "diff --git \"a/quo\\\"te\" \"b/quo\\\"te\"\n";
+        let diff = format!(
+            "{header}deleted file mode 120000\n--- \"a/quo\\\"te\"\n+++ /dev/null\n@@ -1 +0,0 @@\n-target\n\
+             {header}new file mode 100644\nindex 0000000..1234567\nBinary files /dev/null and \"b/quo\\\"te\" differ\n"
         );
+        let file = serde_json::json!({ "filename": "quo\"te", "status": "modified" });
+        let changed = changed_file(&reference, &file, &Chunks::new(split_diff(&diff))).unwrap();
+        assert!(changed.sections[0].binary, "{:?}", changed.sections[0]);
     }
 }
