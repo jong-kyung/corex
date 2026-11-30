@@ -133,6 +133,21 @@ pub fn install() -> Result<()> {
         );
     }
     let action = beside(&init, ACTION);
+    let settings = beside(&init, SETTINGS);
+    // Writing to a link whose file is gone would replace the link with a file.
+    for path in [&init, &settings, &action] {
+        if let Ok(target) = std::fs::read_link(path)
+            && !path.exists()
+        {
+            bail!(
+                "{} is a link to {}, which doesn't exist. Restore the file or remove the link, then run rexview install again.",
+                path.display(),
+                target.display()
+            );
+        }
+    }
+    let mut text = read(&init)?;
+    let has_settings = !read(&settings)?.is_empty();
     if !ours(&read(&action)?, ACTION_MARK) {
         bail!(
             "{} isn't rexview's, so rexview install leaves it and stops. Move it, then run rexview install again.",
@@ -151,15 +166,13 @@ pub fn install() -> Result<()> {
     write(&action, &code)?;
     println!("wrote {}", action.display());
 
-    let settings = beside(&init, SETTINGS);
-    if read(&settings)?.is_empty() {
+    if !has_settings {
         write(&settings, SETTINGS_LUA)?;
         println!("wrote {} with your settings", settings.display());
     } else {
         println!("kept your settings in {}", settings.display());
     }
 
-    let mut text = read(&init)?;
     if !text.lines().any(is_require) {
         if !text.is_empty() && !text.ends_with('\n') {
             text.push('\n');

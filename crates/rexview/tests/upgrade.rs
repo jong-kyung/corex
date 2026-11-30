@@ -229,3 +229,33 @@ fn upgrade_leaves_rexview_when_the_checksums_name_no_archive_for_it() {
         format!("rexview {}\n", env!("CARGO_PKG_VERSION"))
     );
 }
+
+#[test]
+fn upgrade_takes_only_the_version_asked_for() {
+    let server = Server::start();
+    serve_release(&server, "8.0.0", false, None);
+    let at = |file: &str| format!("{}/downloads/8.0.0/{file}", server.url);
+    let release = serde_json::json!({
+        "tag_name": "v8.0.0",
+        "assets": [
+            { "name": http::archive_name(), "browser_download_url": at(&http::archive_name()) },
+            { "name": "rexview-checksum.txt", "browser_download_url": at("rexview-checksum.txt") },
+        ],
+    });
+    server.serve("/releases/tags/v7.0.0", release.to_string());
+    let dir = TempDir::new().unwrap();
+    let rexview = copy_rexview(dir.path(), "bin/rexview");
+    for args in [&["7.0.0", "--check"][..], &["7.0.0"]] {
+        let output = upgrade(&rexview, &server, args);
+        assert!(!output.status.success(), "{args:?}: {output:?}");
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains("Asked for rexview 7.0.0"),
+            "{output:?}"
+        );
+    }
+    let version = Command::new(&rexview).arg("--version").output().unwrap();
+    assert_eq!(
+        stdout(&version),
+        format!("rexview {}\n", env!("CARGO_PKG_VERSION"))
+    );
+}
