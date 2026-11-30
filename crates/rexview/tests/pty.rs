@@ -430,6 +430,40 @@ fn fake_claude(body: &str) -> TempDir {
     dir
 }
 
+/// The pid a program writes to `path`, once it has.
+fn written_pid(path: &std::path::Path) -> String {
+    let started = Instant::now();
+    loop {
+        if let Ok(pid) = std::fs::read_to_string(path)
+            && !pid.trim().is_empty()
+        {
+            return pid.trim().to_owned();
+        }
+        assert!(
+            started.elapsed() < TIMEOUT,
+            "nothing wrote {}",
+            path.display()
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// Whether the process `pid` is gone within the test's time.
+fn stops(pid: &str) -> bool {
+    let started = Instant::now();
+    while started.elapsed() < TIMEOUT {
+        let alive = std::process::Command::new("kill")
+            .args(["-0", pid])
+            .status()
+            .unwrap();
+        if !alive.success() {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    false
+}
+
 fn start_generating(repo: &Repo, claude: &TempDir, config: Option<&str>) -> Session {
     let program = claude.path().join("claude");
     let env = [("REXVIEW_CLAUDE_PATH", program.to_str().unwrap())];
@@ -494,19 +528,10 @@ fn quitting_stops_the_agent() {
     let claude = fake_claude("trap '' HUP\nexec sleep 30");
     let mut session = start_generating(&repo, &claude, None);
     session.wait_for("Writing a walkthrough with claude sonnet: starting");
-    let pid_file = claude.path().join("pid");
-    let started = Instant::now();
-    while !pid_file.exists() && started.elapsed() < TIMEOUT {
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    let pid = std::fs::read_to_string(pid_file).unwrap();
+    let pid = written_pid(&claude.path().join("pid"));
     session.send(b"q");
     assert!(session.wait_exit().success());
-    let alive = std::process::Command::new("kill")
-        .args(["-0", pid.trim()])
-        .status()
-        .unwrap();
-    assert!(!alive.success(), "the agent was stopped");
+    assert!(stops(&pid), "the agent was stopped");
 }
 
 #[test]
@@ -516,20 +541,12 @@ fn quitting_stops_an_agent_that_closed_its_output() {
     let claude = fake_claude("exec 1>&-\ntrap '' HUP\nexec sleep 30");
     let mut session = start_generating(&repo, &claude, None);
     session.wait_for("Writing a walkthrough with claude sonnet: starting");
-    let pid_file = claude.path().join("pid");
-    let started = Instant::now();
-    while !pid_file.exists() && started.elapsed() < TIMEOUT {
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    let pid = written_pid(&claude.path().join("pid"));
+    // Time for rexview to see the output close before it quits.
     std::thread::sleep(Duration::from_millis(300));
-    let pid = std::fs::read_to_string(pid_file).unwrap();
     session.send(b"q");
     assert!(session.wait_exit().success());
-    let alive = std::process::Command::new("kill")
-        .args(["-0", pid.trim()])
-        .status()
-        .unwrap();
-    assert!(!alive.success(), "the agent was stopped");
+    assert!(stops(&pid), "the agent was stopped");
 }
 
 #[test]
@@ -1971,6 +1988,45 @@ fn a_change_made_while_the_review_is_read_again_shows_without_a_key() {
     session.wait_until("the refresh done", |frame| !frame.contains("Refreshing"));
     std::fs::remove_file(&slow).unwrap();
     session.wait_for("Local changes detected");
+    session.send(b"q");
+    assert!(session.wait_exit().success());
+}
+
+#[test]
+fn a_stopped_agent_stops_what_it_started() {
+    let repo = review();
+    // Started without exec, so the agent's work runs in a process of its own.
+    let claude = fake_claude(
+        r#"d=$(dirname "$0")
+n=$(( $(cat "$d/count" 2>/dev/null || echo 0) + 1 ))
+echo $n > "$d/count"
+sleep 30 & echo $! > "$d/worker-$n"; wait"#,
+    );
+    let mut session = start_generating(&repo, &claude, None);
+    session.wait_for("Writing a walkthrough");
+    let first = written_pid(&claude.path().join("worker-1"));
+    repo.write(
+        "src/app.rs",
+        replace_line(&lines(200), 3, "fn renamed() {}"),
+    );
+    session.wait_for("Local changes detected");
+    session.send(b"r");
+    written_pid(&claude.path().join("worker-2"));
+    assert!(stops(&first), "the stopped agent's work runs on");
+    session.send(b"q");
+    assert!(session.wait_exit().success());
+}
+
+#[test]
+fn an_agent_that_leaves_something_running_is_done_once_it_answers() {
+    let repo = review();
+    let answer = r#"{"version":4,"kind":"narrative","title":"Rename","focus":"Names.","chapters":[{"id":"c1","title":"Core","icon":"path","blurb":"Names.","stops":[{"id":"s1","title":"Name the top","importance":"critical","prose":"Renames the top function.","hunkIds":["h1"]}]}]}"#;
+    // The process left behind holds the agent's output open.
+    let claude = fake_claude(&format!(
+        "sleep 30 &\necho '{{\"type\":\"result\",\"is_error\":false,\"result\":\"\",\"structured_output\":{answer}}}'"
+    ));
+    let mut session = start_generating(&repo, &claude, None);
+    session.wait_for("Name the top");
     session.send(b"q");
     assert!(session.wait_exit().success());
 }

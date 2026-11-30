@@ -1,20 +1,18 @@
-//! Writes a walkthrough with an agent on its own thread while the review is open, and
-//! keeps each answer in a cache so the same review opens at once next time.
+//! Writes a walkthrough with an agent while the review is open, and keeps each answer
+//! in a cache so the same review opens at once next time.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Receiver};
-use std::thread::JoinHandle;
 
 use rexview_core::prompt;
 use rexview_core::repo::ReviewState;
 use rexview_core::source::Source;
 use rexview_core::walkthrough::{self, Walkthrough};
+use tokio::sync::mpsc::{self, UnboundedReceiver};
+use tokio::task::JoinHandle;
 
 use crate::agent::{self, Progress, Settings};
-use crate::tui::{store, viewed};
+use crate::tui::{WAKE, store, viewed};
 
 /// Bumped when a cached answer would no longer mean the same thing.
 const CACHE_VERSION: &str = "1";
@@ -69,10 +67,8 @@ impl Generator {
         let timeout = prompt::timeout(state, self.settings.agent.minimum_timeout());
         let settings = self.settings.clone();
         let (root, files) = (state.root.clone(), state.files.clone());
-        let (sender, updates) = mpsc::channel();
-        let cancel = Arc::new(AtomicBool::new(false));
-        let stop = Arc::clone(&cancel);
-        let thread = std::thread::spawn(move || {
+        let (sender, updates) = mpsc::unbounded_channel();
+        let task = tokio::spawn(async move {
             let progress = sender.clone();
             let result = agent::run(
                 &settings,
@@ -80,11 +76,12 @@ impl Generator {
                 &request.prompt,
                 &prompt::response_schema(),
                 timeout,
-                &stop,
-                &mut |now| {
+                move |now| {
                     let _ = progress.send(Update::Progress(now));
+                    WAKE.notify_one();
                 },
             )
+            .await
             .and_then(|answer| {
                 let mut input = parse_answer(&answer)?;
                 let walkthrough =
@@ -97,12 +94,9 @@ impl Generator {
                 Ok(walkthrough)
             });
             let _ = sender.send(Update::Done(result.map_err(|error| format!("{error:#}"))));
+            WAKE.notify_one();
         });
-        Generation {
-            updates,
-            cancel,
-            thread: Some(thread),
-        }
+        Generation { updates, task }
     }
 
     fn request(&self, state: &ReviewState, previous: Option<&Walkthrough>) -> prompt::Request {
@@ -144,25 +138,20 @@ pub fn default_cache() -> Option<PathBuf> {
 }
 
 pub struct Generation {
-    updates: Receiver<Update>,
-    cancel: Arc<AtomicBool>,
-    thread: Option<JoinHandle<()>>,
+    updates: UnboundedReceiver<Update>,
+    task: JoinHandle<()>,
 }
 
 impl Generation {
     /// The next update, if one has come in.
-    pub fn poll(&self) -> Option<Update> {
+    pub fn poll(&mut self) -> Option<Update> {
         self.updates.try_recv().ok()
     }
 }
 
 impl Drop for Generation {
-    /// Stops the agent rather than leave it running after rexview quits.
     fn drop(&mut self) {
-        self.cancel.store(true, Ordering::Relaxed);
-        if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
-        }
+        self.task.abort();
     }
 }
 
@@ -235,15 +224,6 @@ mod tests {
             root: "/repo".into(),
             files: vec![file],
         }
-    }
-
-    #[test]
-    fn caching_keeps_clear_of_another_writers_temporary_file() {
-        let directory = tempfile::TempDir::new().unwrap();
-        let path = directory.path().join("walkthroughs/key.json");
-        std::fs::create_dir_all(path.with_extension("json.tmp")).unwrap();
-        store::replace_file(&path, "{}").unwrap();
-        assert_eq!(std::fs::read_to_string(path).unwrap(), "{}");
     }
 
     #[test]

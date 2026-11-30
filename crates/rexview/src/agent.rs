@@ -1,16 +1,16 @@
 //! Runs Codex, Claude Code, or Pi headless to answer one prompt with JSON, with tools
 //! off, or Codex in a read-only sandbox, so the answer comes from the prompt.
 
-use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc;
-use std::time::{Duration, Instant};
+use std::process::Stdio;
+use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
+use rexview_core::process;
 use serde::Deserialize;
 use serde_json::Value;
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::process::Command;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Deserialize, clap::ValueEnum)]
 #[serde(rename_all = "lowercase")]
@@ -78,16 +78,15 @@ pub enum Progress {
     Writing,
 }
 
-/// Runs the agent in `root` until it answers, `timeout` passes, or `cancel` is set,
-/// and returns the answer's JSON text.
-pub fn run(
+/// Runs the agent in `root` until it answers or `timeout` passes, and returns the
+/// answer's JSON text.
+pub async fn run(
     settings: &Settings,
     root: &Path,
     prompt: &str,
     schema: &Value,
     timeout: Duration,
-    cancel: &AtomicBool,
-    progress: &mut dyn FnMut(Progress),
+    mut progress: impl FnMut(Progress) + Send,
 ) -> Result<String> {
     let label = settings.agent.label();
     let mut command = Command::new(program(settings.agent));
@@ -149,96 +148,66 @@ pub fn run(
             )
         }
     };
-    let mut child = command
+    command
         .current_dir(root)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|error| match error.kind() {
+        .stderr(Stdio::piped());
+    let (mut child, group) = process::spawn(&mut command).map_err(|error| match error.kind() {
             std::io::ErrorKind::NotFound => anyhow!(
                 "{label} CLI was not found. Install it and check that `{} --version` works, or set {} to its path.",
                 settings.agent.name(),
                 path_variable(settings.agent)
             ),
             _ => anyhow!("could not start {label}: {error}"),
-        })?;
-
-    let mut stdin = child.stdin.take().expect("piped");
-    // A large prompt fills the pipe before the agent reads it, so write it aside.
-    std::thread::spawn(move || {
-        let _ = stdin.write_all(input.as_bytes());
-    });
-    let mut errors = child.stderr.take().expect("piped");
-    let (stderr_sender, stderr) = mpsc::channel();
-    std::thread::spawn(move || {
-        let mut text = String::new();
-        let _ = errors.read_to_string(&mut text);
-        let _ = stderr_sender.send(text);
-    });
-    let (lines, received) = mpsc::channel();
-    let stdout = BufReader::new(child.stdout.take().expect("piped"));
-    std::thread::spawn(move || {
-        for line in stdout.lines() {
-            let Ok(line) = line else { break };
-            if lines.send(line).is_err() {
-                break;
-            }
-        }
-    });
-
-    let mut child = KillOnDrop(child);
-    let deadline = Instant::now() + timeout;
-    let mut output = String::new();
-    let mut stream = ClaudeStream::default();
-    let mut codex = CodexStream::default();
-    let mut last = Progress::Waiting;
-    // The end of the output isn't the end of the agent, nor the other way around, so the
-    // deadline and cancelling hold until both have come.
-    let (mut status, mut open) = (None, true);
-    let status = loop {
-        if cancel.load(Ordering::Relaxed) {
-            bail!("{label} was stopped.");
-        }
-        let Some(left) = deadline.checked_duration_since(Instant::now()) else {
-            bail!("{label} timed out after {} seconds.", timeout.as_secs());
-        };
-        if status.is_none() {
-            status = child.0.try_wait()?;
-        }
-        match (status, open) {
-            (Some(status), false) => break status,
-            (None, false) => {
-                std::thread::sleep(left.min(Duration::from_millis(50)));
-                continue;
-            }
-            _ => {}
-        }
-        match received.recv_timeout(left.min(Duration::from_millis(100))) {
-            Ok(line) => {
-                let now = match settings.agent {
-                    Agent::Codex => codex.push(&line),
-                    Agent::Claude => stream.push(&line),
-                    Agent::Pi => None,
-                };
-                if let Some(now) = now
-                    && now != last
-                {
-                    last = now;
-                    progress(now);
-                }
-                output.push_str(&line);
-                output.push('\n');
-            }
-            // An agent that exited but whose output another process still holds is done.
-            Err(mpsc::RecvTimeoutError::Timeout) if let Some(status) = status => break status,
-            Err(mpsc::RecvTimeoutError::Timeout) => {}
-            Err(mpsc::RecvTimeoutError::Disconnected) => open = false,
+    })?;
+    let stdin = child.stdin.take();
+    let (stdout, stderr) = (child.stdout.take(), child.stderr.take());
+    // A large prompt fills the pipe before the agent reads it, so it is written alongside.
+    let write = async {
+        if let Some(mut stdin) = stdin {
+            let _ = stdin.write_all(input.as_bytes()).await;
         }
     };
-    let stderr = stderr
-        .recv_timeout(Duration::from_millis(200))
-        .unwrap_or_default();
+    let errors = async {
+        let mut text = String::new();
+        if let Some(mut stderr) = stderr {
+            let _ = stderr.read_to_string(&mut text).await;
+        }
+        text
+    };
+    let lines = async {
+        let (mut claude, mut codex) = (ClaudeStream::default(), CodexStream::default());
+        let mut output = String::new();
+        let mut last = Progress::Waiting;
+        let Some(stdout) = stdout else {
+            return (output, claude, codex);
+        };
+        let mut lines = BufReader::new(stdout).lines();
+        while let Ok(Some(line)) = lines.next_line().await {
+            let now = match settings.agent {
+                Agent::Codex => codex.push(&line),
+                Agent::Claude => claude.push(&line),
+                Agent::Pi => None,
+            };
+            if let Some(now) = now
+                && now != last
+            {
+                last = now;
+                progress(now);
+            }
+            output.push_str(&line);
+            output.push('\n');
+        }
+        (output, claude, codex)
+    };
+    let wait = group.wait(&mut child);
+    let ran =
+        tokio::time::timeout(timeout, async { tokio::join!(wait, write, lines, errors) }).await;
+    let Ok((status, (), (output, claude, codex), stderr)) = ran else {
+        bail!("{label} timed out after {} seconds.", timeout.as_secs());
+    };
+    let status = status.with_context(|| format!("could not wait for {label}"))?;
     if !status.success() {
         let detail = one_line(if stderr.trim().is_empty() {
             &output
@@ -252,7 +221,7 @@ pub fn run(
             Ok(answer) if !answer.trim().is_empty() => Ok(answer),
             _ => codex.answer(),
         },
-        Agent::Claude => stream.answer(),
+        Agent::Claude => claude.answer(),
         Agent::Pi => pi_answer(&output),
     }
 }
@@ -292,17 +261,6 @@ fn path_variable(agent: Agent) -> &'static str {
         Agent::Codex => "REXVIEW_CODEX_PATH",
         Agent::Claude => "REXVIEW_CLAUDE_PATH",
         Agent::Pi => "REXVIEW_PI_PATH",
-    }
-}
-
-/// Stops the agent when generation is cancelled or fails early.
-struct KillOnDrop(Child);
-
-impl Drop for KillOnDrop {
-    fn drop(&mut self) {
-        // A reaped agent has a known status, which makes these no-ops.
-        let _ = self.0.kill();
-        let _ = self.0.wait();
     }
 }
 

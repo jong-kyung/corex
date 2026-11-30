@@ -1,17 +1,15 @@
 //! One-off questions to an agent about a line of the review, as Codiff's Ask does for a
 //! review note. Local reviews keep no comments, so only the last answer is kept.
 
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Receiver};
-use std::thread::JoinHandle;
-
 use rexview_core::prompt::source_input;
 use rexview_core::repo::{ChangedFile, LoadState, ReviewState, SectionKind};
 use rexview_core::source::Source;
 use serde_json::{Value, json};
+use tokio::sync::oneshot;
+use tokio::task::JoinHandle;
 
 use crate::agent::{self, Settings};
+use crate::tui::WAKE;
 
 const MAX_PATCH_CHARS: usize = 24_000;
 const MAX_OTHER_FILES: usize = 40;
@@ -182,13 +180,11 @@ fn truncate(text: &str) -> String {
     }
 }
 
-/// An agent answering one question on its own thread.
 pub struct Asking {
     /// The question it answers, which its answer carries back.
     id: u64,
-    answer: Receiver<Result<String, String>>,
-    cancel: Arc<AtomicBool>,
-    thread: Option<JoinHandle<()>>,
+    answer: oneshot::Receiver<Result<String, String>>,
+    task: JoinHandle<()>,
 }
 
 impl Asking {
@@ -204,44 +200,27 @@ impl Asking {
         let prompt = prompt(state, source, target, question, label);
         let (settings, root) = (settings.clone(), state.root.clone());
         let timeout = settings.agent.minimum_timeout();
-        let (sender, answer) = mpsc::channel();
-        let cancel = Arc::new(AtomicBool::new(false));
-        let stop = Arc::clone(&cancel);
-        let thread = std::thread::spawn(move || {
-            let result = agent::run(
-                &settings,
-                &root,
-                &prompt,
-                &schema(),
-                timeout,
-                &stop,
-                &mut |_| {},
-            )
-            .map(|answer| reply(&answer, label))
-            .map_err(|error| format!("{error:#}"));
+        let (sender, answer) = oneshot::channel();
+        let task = tokio::spawn(async move {
+            let result = agent::run(&settings, &root, &prompt, &schema(), timeout, |_| {})
+                .await
+                .map(|answer| reply(&answer, label))
+                .map_err(|error| format!("{error:#}"));
             let _ = sender.send(result);
+            WAKE.notify_one();
         });
-        Self {
-            id,
-            answer,
-            cancel,
-            thread: Some(thread),
-        }
+        Self { id, answer, task }
     }
 
     /// The question's id with its reply, or why there is none, once it has come.
-    pub fn poll(&self) -> Option<(u64, Result<String, String>)> {
+    pub fn poll(&mut self) -> Option<(u64, Result<String, String>)> {
         self.answer.try_recv().ok().map(|answer| (self.id, answer))
     }
 }
 
 impl Drop for Asking {
-    /// Stops the agent when the question is replaced or rexview quits.
     fn drop(&mut self) {
-        self.cancel.store(true, Ordering::Relaxed);
-        if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
-        }
+        self.task.abort();
     }
 }
 

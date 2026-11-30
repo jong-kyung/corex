@@ -16,6 +16,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
 
 use crate::git::git;
+use crate::process;
 use crate::source::{PullRequestRef, github_repository};
 
 /// Git and GitHub mark a binary file with this line in its patch.
@@ -798,25 +799,6 @@ async fn gh(root: &Path, args: &[&str], input: Option<&[u8]>) -> Result<Vec<u8>>
     run_gh(&program, root, args, input, GH_TIMEOUT).await
 }
 
-/// The process group a gh call started, stopped when the call is dropped, as when
-/// another part of a review fails first, since dropping gh stops only gh itself.
-struct Group(Option<libc::pid_t>);
-
-impl Group {
-    fn stop(&self) {
-        if let Some(group) = self.0 {
-            // SAFETY: kill only sends a signal, to the group this call started.
-            unsafe { libc::kill(-group, libc::SIGKILL) };
-        }
-    }
-}
-
-impl Drop for Group {
-    fn drop(&mut self) {
-        self.stop();
-    }
-}
-
 /// Runs `program api` with `args`, stopping it after `timeout`.
 async fn run_gh(
     program: &str,
@@ -825,35 +807,24 @@ async fn run_gh(
     input: Option<&[u8]>,
     timeout: Duration,
 ) -> Result<Vec<u8>> {
-    let mut child = Command::new(program)
+    let mut command = Command::new(program);
+    command
         .args(["api", "--hostname", "github.com"])
         .args(args)
         .current_dir(root)
-        // A group of its own, so stopping it stops what a wrapper around gh started too.
-        .process_group(0)
         .stdin(if input.is_some() {
             Stdio::piped()
         } else {
             Stdio::null()
         })
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true)
-        .spawn()
-        .map_err(|error| match error.kind() {
+        .stderr(Stdio::piped());
+    let (mut child, group) = process::spawn(&mut command).map_err(|error| match error.kind() {
             std::io::ErrorKind::NotFound => anyhow!(
                 "GitHub support requires gh. Install gh, authenticate it, and check that `gh --version` works, or set REXVIEW_GH_PATH to its path."
             ),
             _ => anyhow!("could not run gh: {error}"),
-        })?;
-    // Never 0, which would signal rexview's own group.
-    let group = Group(
-        child
-            .id()
-            .and_then(|id| libc::pid_t::try_from(id).ok())
-            .filter(|group| *group > 0),
-    );
-    let stop_group = || group.stop();
+    })?;
     let (stdin, stdout, stderr) = (child.stdin.take(), child.stdout.take(), child.stderr.take());
     let write = async {
         if let (Some(input), Some(mut stdin)) = (input, stdin) {
@@ -867,20 +838,14 @@ async fn run_gh(
         }
         (out, err)
     };
-    // Once gh is done, what it left running goes too, so a process still holding its
-    // output can't keep the reading open.
-    let wait = async {
-        let status = child.wait().await;
-        stop_group();
-        status
-    };
+    let wait = group.wait(&mut child);
     let ran = tokio::time::timeout(timeout, async {
         let (status, (), output) = tokio::join!(wait, write, read);
         (status, output)
     })
     .await;
     let Ok((status, (stdout, stderr))) = ran else {
-        stop_group();
+        group.stop();
         // Reaped, so nothing of it is left.
         let _ = child.wait().await;
         bail!(
