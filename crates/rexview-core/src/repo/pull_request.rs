@@ -67,37 +67,34 @@ pub async fn read(
         reference.owner, reference.repo, reference.number
     );
     let files_path = format!("{base}/files?per_page=100");
-    // Every part at once, as Codiff reads them, the remote checked once the head is known.
     let metadata = async {
         let metadata = read_metadata(root, reference).await?;
-        let head_sha = metadata["head"]["sha"].as_str().unwrap_or_default();
-        check_remote(root, reference, head_sha).await?;
-        Ok::<_, anyhow::Error>(metadata)
+        let head_sha = metadata["head"]["sha"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned();
+        check_remote(root, reference, &head_sha).await?;
+        Ok((metadata, head_sha))
     };
+    // Viewing a pull request works even when GitHub can't say what was viewed.
+    let viewed = async { Ok(read_viewed(root, reference).await.ok()) };
     let files_args = ["--paginate", "--slurp", files_path.as_str()];
     let diff_args = [
         "-H",
         "Accept: application/vnd.github.v3.diff",
         base.as_str(),
     ];
-    let (metadata, pages, diff, viewed, comments) = tokio::join!(
+    // The first failure stops the other readings, as Promise.all lets go of them in Codiff.
+    let ((metadata, head_sha), pages, diff, viewed, comments) = tokio::try_join!(
         metadata,
         gh(root, &files_args, None),
         gh(root, &diff_args, None),
-        read_viewed(root, reference),
+        viewed,
         read_comments(root, reference),
-    );
-    let metadata = metadata?;
-    let pages: Value = serde_json::from_slice(&pages?)
+    )?;
+    let pages: Value = serde_json::from_slice(&pages)
         .context("gh returned pull request files that aren't JSON")?;
-    let diff = diff?;
     let diff = String::from_utf8_lossy(&diff);
-    let comments = comments?;
-
-    let head_sha = metadata["head"]["sha"]
-        .as_str()
-        .unwrap_or_default()
-        .to_owned();
     let patches = Chunks::new(split_diff(&diff));
     let mut files: Vec<ChangedFile> = pages
         .as_array()
@@ -120,9 +117,7 @@ pub async fn read(
         reference: reference.clone(),
         title: metadata["title"].as_str().unwrap_or_default().to_owned(),
         description,
-        // Viewing a pull request works even when GitHub can't say what was viewed.
         viewed: viewed
-            .ok()
             .filter(|(head, _)| *head == head_sha)
             .map(|(_, paths)| paths),
         head_sha,
@@ -156,13 +151,13 @@ async fn read_comments(root: &Path, reference: &PullRequestRef) -> Result<Vec<Re
         "repos/{}/{}/pulls/{}/comments?per_page=100",
         reference.owner, reference.repo, reference.number
     );
+    let args = ["--paginate", "--slurp", path.as_str()];
+    let (pages, resolved) =
+        tokio::join!(gh(root, &args, None), resolved_comment_ids(root, reference),);
     let pages: Value =
-        serde_json::from_slice(&gh(root, &["--paginate", "--slurp", &path], None).await?)
-            .context("gh returned review comments that aren't JSON")?;
+        serde_json::from_slice(&pages?).context("gh returned review comments that aren't JSON")?;
     // Without the resolved threads, every comment shows, which is better than none.
-    let resolved = resolved_comment_ids(root, reference)
-        .await
-        .unwrap_or_default();
+    let resolved = resolved.unwrap_or_default();
     Ok(unresolved_comments(&pages, &resolved))
 }
 
