@@ -1463,3 +1463,30 @@ fn quitting_says_when_github_refused_one_of_several_viewed_marks() {
     let said = output[restored..].contains("Could not sync Viewed for src/app.rs");
     assert!(said, "{:?}", &output[restored..]);
 }
+
+#[test]
+fn quitting_says_when_a_retried_comment_fails_again() {
+    let repo = review();
+    repo.git(&["remote", "add", "origin", "git@github.com:owner/repo.git"]);
+    let gh = fake_gh();
+    std::fs::write(gh.path().join("fail"), "").unwrap();
+    let state_home = TempDir::new().unwrap();
+    let mut session = open_pull_request(&repo, &gh, &state_home, &[]);
+    session.wait_for("fn pr() {}");
+    session.send(b"jc");
+    session.wait_for("Comment on src/app.rs:1");
+    session.send(b"Why?\r");
+    session.wait_for("\u{270e} draft: Why?");
+    session.send(b"jP");
+    session.wait_for("Validation Failed");
+    // The retry fails the same way, after the reviewer quit.
+    std::fs::write(gh.path().join("slow"), "").unwrap();
+    session.send(b"P");
+    session.wait_for("Sending to GitHub");
+    session.send(b"q");
+    assert!(session.wait_exit().success());
+    let output = String::from_utf8_lossy(&session.output_after_exit()).into_owned();
+    let restored = output.rfind("\x1b[?1049l").unwrap();
+    let said = output[restored..].contains("Could not send to GitHub");
+    assert!(said, "{:?}", &output[restored..]);
+}

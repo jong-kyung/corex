@@ -235,25 +235,30 @@ impl Session {
     }
 
     /// Takes GitHub's answer to what was sent, waiting for it when `wait` is set.
-    fn take_sent(&mut self, app: &mut App, wait: bool) {
-        let Some((_, _, receiver)) = &self.sending else {
-            return;
-        };
+    /// Returns why it failed, when it did, which a failure before may have said too.
+    fn take_sent(&mut self, app: &mut App, wait: bool) -> Option<String> {
+        let (_, _, receiver) = self.sending.as_ref()?;
         let result = match wait {
             true => receiver
                 .recv()
                 .unwrap_or_else(|_| Err("Sending stopped.".to_owned())),
             false => match receiver.try_recv() {
                 Ok(result) => result,
-                Err(mpsc::TryRecvError::Empty) => return,
+                Err(mpsc::TryRecvError::Empty) => return None,
                 Err(mpsc::TryRecvError::Disconnected) => Err("Sending stopped.".to_owned()),
             },
         };
         let (send, drafts, _) = self.sending.take().expect("sending");
         app.sending = false;
         match result {
-            Ok(()) => app.sent(send, &drafts),
-            Err(error) => app.send_failed(send, error),
+            Ok(()) => {
+                app.sent(send, &drafts);
+                None
+            }
+            Err(error) => {
+                app.send_failed(send, error.clone());
+                Some(error)
+            }
         }
     }
 
@@ -490,18 +495,14 @@ fn event_loop(
     // A mark GitHub refuses after the reviewer quit is still undone, so it isn't saved.
     let mut failed = session.settle_viewed(&mut app);
     // Drafts GitHub took are cleared before quitting, so they aren't sent again.
-    let send_error = app.send_error.clone();
-    session.take_sent(&mut app, true);
-    // Quitting stops the agent, which the terminal hears about as an interruption.
-    if session.generation.is_some() {
-        report("idle", "Walkthrough stopped");
-    }
-    if app.send_error != send_error
-        && let Some(error) = app.send_error
-    {
+    if let Some(error) = session.take_sent(&mut app, true) {
         failed.push(format!(
             "Could not send to GitHub: {error}. Your drafts are still saved."
         ));
+    }
+    // Quitting stops the agent, which the terminal hears about as an interruption.
+    if session.generation.is_some() {
+        report("idle", "Walkthrough stopped");
     }
     Ok(failed)
 }
