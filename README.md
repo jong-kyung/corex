@@ -96,7 +96,11 @@ Press `a` to ask the agent about the line under the cursor, or click a line of c
 
 ### Marking files viewed
 
-Press `v` to mark what the cursor is on as viewed. In the file tree that is the file, and in a walkthrough it is a card, or every card of a stop when the cursor is on the stop's title or text. Clicking the header of a file or card marks it too. A viewed file or card collapses to one line, and `v` on it again brings it back.
+Press `v` to mark what the cursor is on as viewed. In the file tree that is the file, and in a walkthrough it is a card. Clicking the `[ ] Viewed` checkbox at the right end of a file's or card's header marks it too. A viewed file or card folds to its header, and unmarking it brings it back.
+
+Press `z`, or click the rest of a header, to fold or unfold a file or card without marking it. A fold lasts until rexview quits or the file changes, and marking a file or card lets its fold go.
+
+While you read a file or card, its header stays at the top of the diff. The cursor moves over the headers, the code, and the comments, and steps over the rest, such as a walkthrough's prose, which the mouse wheel scrolls through.
 
 rexview remembers the marks for each repository. A mark lapses when the file's changes change, so a file you have read stays read only while it is the same.
 

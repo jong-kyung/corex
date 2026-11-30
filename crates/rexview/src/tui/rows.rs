@@ -9,7 +9,7 @@ use rexview_core::summary::LineCount;
 use super::comments::CommentRef;
 use super::highlight::{Highlighter, LineColors, changed_words};
 use super::text::{sanitize, width};
-use super::viewed::Marks;
+use super::viewed::{Folds, Marks};
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -38,14 +38,15 @@ pub enum Row {
     SupportTitle,
     /// One wrapped line of a stop's prose.
     Prose(String),
-    /// A file's hunks within a walkthrough stop, with their line counts. A viewed card
-    /// is collapsed to this header.
+    /// A file's hunks within a walkthrough stop, with their line counts. A folded card
+    /// is only this header.
     Card {
         file: usize,
         section: usize,
         count: LineCount,
         hunks: Vec<String>,
         viewed: bool,
+        folded: bool,
     },
     /// Lines between two hunks of a card that include hunks of other stops.
     Skipped(u32),
@@ -185,14 +186,20 @@ pub struct Rows {
     pub wrap_width: u16,
 }
 
-/// The rows of the file tree view. A viewed file is collapsed to its header.
-pub fn build(files: &[ChangedFile], code: &Code, style: DiffStyle, marks: &Marks) -> Rows {
+/// The rows of the file tree view. A folded file is only its header.
+pub fn build(
+    files: &[ChangedFile],
+    code: &Code,
+    style: DiffStyle,
+    marks: &Marks,
+    folds: &Folds,
+) -> Rows {
     let mut out = Rows::default();
     let mut largest = 0;
     for (index, file) in files.iter().enumerate() {
         out.item_starts.push(out.rows.len());
         out.rows.push(Row::File(index));
-        if marks.files.get(index) == Some(&true) {
+        if folds.folded(&file.path, &[], marks.files.get(index) == Some(&true)) {
             out.rows.push(Row::Spacer);
             continue;
         }

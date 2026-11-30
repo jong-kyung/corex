@@ -44,6 +44,8 @@ pub struct Palette {
     pub deleted_line: Color,
     pub added_word: Color,
     pub deleted_word: Color,
+    /// The band behind file and card headers.
+    pub header: Color,
 }
 
 impl Palette {
@@ -57,6 +59,7 @@ impl Palette {
                 deleted_line: rgb(0x2d1214),
                 added_word: rgb(0x1e5a37),
                 deleted_word: rgb(0x6e1e24),
+                header: rgb(0x2a2a2a),
             },
             Mode::Light => Self {
                 added_sign: rgb(0x1a7f37),
@@ -65,6 +68,7 @@ impl Palette {
                 deleted_line: rgb(0xffebe9),
                 added_word: rgb(0xabf2bc),
                 deleted_word: rgb(0xffc1c0),
+                header: rgb(0xeeeeee),
             },
         }
     }

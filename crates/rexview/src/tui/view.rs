@@ -23,6 +23,8 @@ use super::text::{fit, shown, width, wrap, wrap_indented};
 use super::tree::Entry;
 
 const SIDEBAR_WIDTH: u16 = 34;
+/// The cells a header's checkbox takes at its right end, with the space after it.
+pub const CHECKBOX_CELLS: u16 = 11;
 const ADDED: Color = Color::Green;
 const DELETED: Color = Color::Red;
 
@@ -391,76 +393,85 @@ fn draw_diff(frame: &mut Frame, app: &App, area: Rect) {
         return;
     }
     let width = usize::from(area.width);
-    let number_width = app.rows.number_width;
-    let lines: Vec<Line> = app.rows.rows[app.scroll..]
+    let mut lines: Vec<Line> = app.rows.rows[app.scroll..]
         .iter()
         .take(usize::from(area.height))
-        .map(|row| match row {
-            Row::File(index) => file_header(app, *index, width),
-            Row::Section(kind) => {
-                let label = match kind {
-                    SectionKind::Commit => "Committed",
-                    SectionKind::PullRequest => "Pull request",
-                    SectionKind::Staged => "Staged",
-                    SectionKind::Unstaged => "Unstaged",
-                };
-                Line::from(format!("  {label}")).italic().dim()
-            }
-            Row::Gap(count) => {
-                let unit = if *count == 1 { "line" } else { "lines" };
-                Line::from(fit(&format!("  ⋯ {count} unmodified {unit}"), width)).dim()
-            }
-            Row::Line(line) => unified_line(line, &app.palette, number_width, width, app.scroll_x),
-            Row::Pair(left, right) => {
-                let half = width.saturating_sub(1) / 2;
-                let mut spans = split_side(
-                    left.as_ref(),
-                    &app.palette,
-                    number_width,
-                    half,
-                    true,
-                    app.scroll_x,
-                );
-                spans.push(Span::raw("│").dim());
-                spans.extend(split_side(
-                    right.as_ref(),
-                    &app.palette,
-                    number_width,
-                    width - half - 1,
-                    false,
-                    app.scroll_x,
-                ));
-                Line::from(spans)
-            }
-            Row::Note(text) => Line::from(fit(&format!("  {text}"), width)).italic().dim(),
-            Row::Spacer => Line::from(""),
-            Row::StopTitle(index) => stop_title(app, *index, width),
-            Row::SupportTitle => Line::from(fit(" Support", width)).bold(),
-            Row::Prose(text) => prose(text),
-            Row::Card {
-                file,
-                section,
-                count,
-                viewed,
-                ..
-            } => card_header(app, *file, *section, *count, *viewed, width),
-            Row::Comment {
-                reference, text, ..
-            } => {
-                let line = Line::from(fit(&format!("  ┃ {text}"), width));
-                match reference {
-                    CommentRef::Draft(_) => line.yellow(),
-                    CommentRef::Thread(_) => line.italic(),
-                }
-            }
-            Row::Skipped(count) => {
-                let unit = if *count == 1 { "line" } else { "lines" };
-                Line::from(fit(&format!("  ⋯ {count} {unit} outside this stop"), width)).dim()
-            }
-        })
+        .map(|row| row_line(app, row, width))
         .collect();
+    if let (Some(header), Some(top)) = (app.sticky(), lines.first_mut()) {
+        *top = row_line(app, &app.rows.rows[header], width);
+    }
     frame.render_widget(Paragraph::new(lines), area);
     draw_cursor(frame, app, area);
+}
+
+/// One diff row drawn `width` cells wide.
+fn row_line(app: &App, row: &Row, width: usize) -> Line<'static> {
+    let number_width = app.rows.number_width;
+    match row {
+        Row::File(index) => file_header(app, *index, width),
+        Row::Section(kind) => {
+            let label = match kind {
+                SectionKind::Commit => "Committed",
+                SectionKind::PullRequest => "Pull request",
+                SectionKind::Staged => "Staged",
+                SectionKind::Unstaged => "Unstaged",
+            };
+            Line::from(format!("  {label}")).italic().dim()
+        }
+        Row::Gap(count) => {
+            let unit = if *count == 1 { "line" } else { "lines" };
+            Line::from(fit(&format!("  ⋯ {count} unmodified {unit}"), width)).dim()
+        }
+        Row::Line(line) => unified_line(line, &app.palette, number_width, width, app.scroll_x),
+        Row::Pair(left, right) => {
+            let half = width.saturating_sub(1) / 2;
+            let mut spans = split_side(
+                left.as_ref(),
+                &app.palette,
+                number_width,
+                half,
+                true,
+                app.scroll_x,
+            );
+            spans.push(Span::raw("│").dim());
+            spans.extend(split_side(
+                right.as_ref(),
+                &app.palette,
+                number_width,
+                width - half - 1,
+                false,
+                app.scroll_x,
+            ));
+            Line::from(spans)
+        }
+        Row::Note(text) => Line::from(fit(&format!("  {text}"), width)).italic().dim(),
+        Row::Spacer => Line::from(""),
+        Row::StopTitle(index) => stop_title(app, *index, width),
+        Row::SupportTitle => Line::from(fit(" Support", width)).bold(),
+        Row::Prose(text) => prose(text),
+        Row::Card {
+            file,
+            section,
+            count,
+            viewed,
+            folded,
+            ..
+        } => card_header(app, *file, *section, *count, (*viewed, *folded), width),
+        Row::Comment {
+            reference, text, ..
+        } => {
+            let line = Line::from(fit(&format!("  ┃ {text}"), width));
+            match reference {
+                CommentRef::Draft(_) => line.yellow(),
+                CommentRef::Thread(_) => line.italic(),
+            }
+        }
+        Row::Skipped(count) => {
+            let unit = if *count == 1 { "line" } else { "lines" };
+            Line::from(fit(&format!("  ⋯ {count} {unit} outside this stop"), width)).dim()
+        }
+    }
 }
 
 /// Marks the cursor's row: the line numbers on its side are reversed, and a row without
@@ -470,7 +481,8 @@ fn draw_cursor(frame: &mut Frame, app: &App, area: Rect) {
     if let Some(anchor) = app.selection {
         let numbers = app.rows.number_width as u16;
         let (first, last) = (anchor.min(app.cursor), anchor.max(app.cursor));
-        for row in first.max(app.scroll)..=last {
+        let top = app.scroll + usize::from(app.sticky().is_some());
+        for row in first.max(top)..=last {
             let Some(offset) = row
                 .checked_sub(app.scroll)
                 .filter(|offset| *offset < usize::from(area.height))
@@ -564,7 +576,7 @@ fn card_header(
     file: usize,
     section: usize,
     count: LineCount,
-    viewed: bool,
+    (viewed, folded): (bool, bool),
     width: usize,
 ) -> Line<'static> {
     let changed = &app.state.files[file];
@@ -578,29 +590,37 @@ fn card_header(
         };
         title.push_str(&format!(" · {label}"));
     }
-    header(&title, count, viewed, width)
+    header(&title, count, (viewed, folded), width, &app.palette)
 }
 
-/// A file or card header. A viewed one is collapsed, dimmed, and says so.
-fn header(title: &str, count: LineCount, viewed: bool, width: usize) -> Line<'static> {
-    let (arrow, mark) = if viewed {
-        ("▸", "✓ viewed ")
+/// A file or card header on a band across the diff, with an arrow that says whether it
+/// is folded and a checkbox at the right end that says whether it is viewed. A viewed
+/// one is dimmed.
+fn header(
+    title: &str,
+    count: LineCount,
+    (viewed, folded): (bool, bool),
+    width: usize,
+    palette: &Palette,
+) -> Line<'static> {
+    let arrow = if folded { "▸" } else { "▾" };
+    let checkbox = if viewed {
+        "[✓] Viewed "
     } else {
-        ("▾", "")
+        "[ ] Viewed "
     };
     let count = counts(count);
-    let room = width.saturating_sub(count.width() + 1 + mark.len());
+    let room = width.saturating_sub(count.width() + 2 + usize::from(CHECKBOX_CELLS));
+    let title = Span::raw(fit(&format!("{arrow} {title}"), room));
     let mut line = Line::from(vec![
-        Span::raw(fit(&format!("{arrow} {title}"), room)),
+        if viewed { title } else { title.bold() },
         Span::raw(" "),
-        Span::raw(mark),
     ]);
     line.spans.extend(count.spans);
-    if viewed {
-        line.dim()
-    } else {
-        line.bold().underlined()
-    }
+    line.spans.push(Span::raw(" "));
+    line.spans.push(Span::raw(checkbox));
+    let line = line.bg(palette.header);
+    if viewed { line.dim() } else { line }
 }
 
 /// `label` cut to leave room for line counts at the right edge.
@@ -705,7 +725,15 @@ fn file_header(app: &App, index: usize, width: usize) -> Line<'static> {
     if let (Some(old_path), FileStatus::Renamed) = (&file.old_path, file.status) {
         title.push_str(&format!(" ← {old_path}"));
     }
-    header(&title, app.counts[index], app.marks.files[index], width)
+    let viewed = app.marks.files[index];
+    let folded = app.folds.folded(&file.path, &[], viewed);
+    header(
+        &title,
+        app.counts[index],
+        (viewed, folded),
+        width,
+        &app.palette,
+    )
 }
 
 fn number(value: Option<u32>, width: usize) -> String {

@@ -27,6 +27,7 @@ pub enum Action {
     PreviousChapter,
     ToggleView,
     ToggleViewed,
+    ToggleCollapse,
     Regenerate,
     Refresh,
     Ask,
@@ -47,7 +48,7 @@ pub enum Action {
 }
 
 impl Action {
-    pub const ALL: [Action; 35] = [
+    pub const ALL: [Action; 36] = [
         Action::MoveDown,
         Action::MoveUp,
         Action::ScrollLeft,
@@ -66,6 +67,7 @@ impl Action {
         Action::PreviousChapter,
         Action::ToggleView,
         Action::ToggleViewed,
+        Action::ToggleCollapse,
         Action::Regenerate,
         Action::Refresh,
         Action::Ask,
@@ -117,6 +119,11 @@ impl Action {
                 "toggle_viewed",
                 &["v"],
                 "mark the selected file or stop as viewed",
+            ),
+            Action::ToggleCollapse => (
+                "toggle_collapse",
+                &["z"],
+                "collapse or expand the file or card",
             ),
             Action::Regenerate => ("regenerate", &["R"], "write the walkthrough again"),
             Action::Refresh => ("refresh", &["r"], "read the changes again"),

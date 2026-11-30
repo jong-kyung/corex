@@ -279,18 +279,6 @@ impl Viewed {
     /// Marks or unmarks some hunks of a file.
     pub fn toggle_hunks(&mut self, file: &ChangedFile, fingerprint: &str, ids: &[String]) {
         let viewed = !self.hunks(file, fingerprint, ids);
-        self.set_hunks(file, fingerprint, ids, viewed);
-    }
-
-    /// Marks some hunks of a file as `viewed` or not, whatever their marks are now, which
-    /// another rexview's saved marks may have changed since the caller looked.
-    pub fn set_hunks(
-        &mut self,
-        file: &ChangedFile,
-        fingerprint: &str,
-        ids: &[String],
-        viewed: bool,
-    ) {
         self.mark(Mark::Hunks {
             file: file_key(file),
             all: hunk_ids(file).iter().map(|id| hunk_key(id)).collect(),
@@ -358,6 +346,42 @@ impl Marks {
 
     pub fn hunks(&self, ids: &[String]) -> bool {
         !ids.is_empty() && ids.iter().all(|id| self.hunks.contains(id))
+    }
+}
+
+/// The files and cards the reviewer folded or unfolded against their viewed marks, by
+/// path and a card's hunks, which are none for a whole file. A viewed file or card is
+/// folded and others aren't, until the reviewer says otherwise. As in Codiff, folds live
+/// only as long as rexview, marking a file or card lets its fold go, and so does a change
+/// to the file.
+#[derive(Debug, Clone, Default)]
+pub struct Folds(HashSet<(String, Vec<String>)>);
+
+impl Folds {
+    pub fn folded(&self, path: &str, hunks: &[String], viewed: bool) -> bool {
+        let flipped = self
+            .0
+            .iter()
+            .any(|(at, ids)| at == path && ids.as_slice() == hunks);
+        viewed != flipped
+    }
+
+    pub fn toggle(&mut self, path: &str, hunks: &[String]) {
+        let key = (path.to_owned(), hunks.to_vec());
+        if !self.0.remove(&key) {
+            self.0.insert(key);
+        }
+    }
+
+    /// Lets a fold go, so the file or card folds as its viewed mark says.
+    pub fn clear(&mut self, path: &str, hunks: &[String]) {
+        self.0
+            .retain(|(at, ids)| !(at == path && ids.as_slice() == hunks));
+    }
+
+    /// Keeps the folds of the files `keep` accepts by path.
+    pub fn retain(&mut self, keep: impl Fn(&str) -> bool) {
+        self.0.retain(|(path, _)| keep(path));
     }
 }
 
