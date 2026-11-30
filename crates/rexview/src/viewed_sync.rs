@@ -10,7 +10,6 @@ use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
 
 use crate::tui::viewed::{Change, FileMarks};
 
-/// A mark to save, with the pull request's head it was made on.
 struct Job {
     root: PathBuf,
     reference: PullRequestRef,

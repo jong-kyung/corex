@@ -52,8 +52,6 @@ Use these instructions to customize language, tone, and review detail. If they c
         ),
         _ => String::new(),
     };
-    // Each of the review's hunks has an alias, so they are counted once, as the digest
-    // read them.
     let guidance = sizing_guidance(state.files.len(), aliases.len());
     let prompt = format!(
         "You are authoring rexview's narrative walkthrough JSON.
@@ -538,48 +536,25 @@ mod tests {
 
     #[test]
     fn gives_big_reviews_more_time() {
+        let time = |state: &ReviewState, minimum| {
+            timeout(
+                state,
+                &request(state, None, None, None),
+                Duration::from_secs(minimum),
+            )
+        };
         let small = state(vec![file("a.rs", &hunk(1, "a"))]);
-        assert_eq!(
-            timeout(
-                &small,
-                &request(&small, None, None, None),
-                Duration::from_secs(90)
-            ),
-            Duration::from_secs(90)
-        );
-        assert_eq!(
-            timeout(
-                &small,
-                &request(&small, None, None, None),
-                Duration::from_secs(180)
-            ),
-            Duration::from_secs(180)
-        );
+        assert_eq!(time(&small, 90), Duration::from_secs(90));
+        assert_eq!(time(&small, 180), Duration::from_secs(180));
         let files: Vec<ChangedFile> = (0..20)
             .map(|n| file(&format!("f{n}.rs"), &hunk(1, "a")))
             .collect();
         // 12 extra files and 8 extra hunks.
-        let twenty = state(files);
-        assert_eq!(
-            timeout(
-                &twenty,
-                &request(&twenty, None, None, None),
-                Duration::from_secs(90)
-            ),
-            Duration::from_secs(90 + 12 + 16)
-        );
+        assert_eq!(time(&state(files), 90), Duration::from_secs(90 + 12 + 16));
         let files: Vec<ChangedFile> = (0..200)
             .map(|n| file(&format!("f{n}.rs"), &hunk(1, "a")))
             .collect();
-        let many = state(files);
-        assert_eq!(
-            timeout(
-                &many,
-                &request(&many, None, None, None),
-                Duration::from_secs(90)
-            ),
-            Duration::from_secs(300)
-        );
+        assert_eq!(time(&state(files), 90), Duration::from_secs(300));
     }
 
     #[test]

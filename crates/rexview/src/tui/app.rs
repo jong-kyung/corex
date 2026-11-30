@@ -155,7 +155,6 @@ pub struct App {
     pub viewed: Viewed,
     /// Each file's fingerprint, which viewed marks are checked against.
     fingerprints: Vec<String>,
-    /// Each file's walkthrough hunk ids, which its card marks are checked against.
     hunk_ids: Vec<Vec<String>>,
     pub marks: Marks,
     pub folds: Folds,
@@ -1246,17 +1245,21 @@ impl App {
         self.refresh_marks(&before);
     }
 
+    fn marks(&self) -> Marks {
+        Marks::new(
+            &self.viewed,
+            &self.state.files,
+            &self.fingerprints,
+            &self.hunk_ids,
+        )
+    }
+
     /// Recomputes the marks after the reviewer changed them from `before`, and queues
     /// each file whose whole-file mark flipped for GitHub when this is a pull request,
     /// with its own marks before and after, so a failure can bring back card marks too.
     fn refresh_marks(&mut self, before: &Viewed) {
         let was = std::mem::take(&mut self.marks.files);
-        self.marks = Marks::new(
-            &self.viewed,
-            &self.state.files,
-            &self.fingerprints,
-            &self.hunk_ids,
-        );
+        self.marks = self.marks();
         if self.state.pull_request.is_some() {
             for ((file, was), now) in self.state.files.iter().zip(was).zip(&self.marks.files) {
                 if was != *now {
@@ -1293,12 +1296,7 @@ impl App {
     pub fn restore_viewed(&mut self, path: &str, marks: &FileMarks, error: String) {
         if let Some(index) = self.state.files.iter().position(|file| file.path == path) {
             self.viewed.put_file_marks(&self.state.files[index], marks);
-            self.marks = Marks::new(
-                &self.viewed,
-                &self.state.files,
-                &self.fingerprints,
-                &self.hunk_ids,
-            );
+            self.marks = self.marks();
             self.rebuild();
         }
         self.viewed_error = Some(format!(
