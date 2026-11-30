@@ -436,8 +436,12 @@ fn event_loop(
             app.changed = true;
         }
         // A refresh builds the review anew, which would drop text being written or a choice
-        // being made, so it waits for them.
-        let typing = app.composer.is_some() || app.chooser.is_some();
+        // being made, here or in Rex's palette, so it waits for them.
+        let typing = app.composer.is_some()
+            || app.chooser.is_some()
+            || app.input.is_some()
+            || app.pick.is_some()
+            || session.palette.is_some();
         if app.refresh && !typing {
             app.refresh = false;
             session.refresh(&mut app);

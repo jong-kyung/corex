@@ -1532,3 +1532,55 @@ fn a_comment_being_written_outlives_the_refresh_a_sent_one_asks_for() {
     session.send(b"q");
     assert!(session.wait_exit().success());
 }
+
+#[test]
+fn a_comment_being_written_in_rex_palette_outlives_the_refresh_a_sent_one_asks_for() {
+    let repo = review();
+    repo.git(&["remote", "add", "origin", "git@github.com:owner/repo.git"]);
+    let gh = fake_gh();
+    std::fs::write(gh.path().join("slow"), "").unwrap();
+    // The palette answers the first question at once, and the second once `go` exists.
+    let (rex, program) = fake_program(
+        "rex",
+        r#"d=$(dirname "$0")
+n=$(($(cat "$d/n" 2>/dev/null || echo 0) + 1)); echo "$n" > "$d/n"
+if [ "$n" -ge 2 ]; then
+  while [ ! -e "$d/go" ]; do sleep 0.05; done
+  echo '{"text":"Second"}'
+else
+  echo '{"text":"First"}'
+fi"#,
+    );
+    let state_home = TempDir::new().unwrap();
+    let env = [
+        ("REX_BLOCK", "block"),
+        ("REXVIEW_REX_PATH", program.as_str()),
+    ];
+    let mut session = open_pull_request(&repo, &gh, &state_home, &env);
+    session.wait_for("fn pr() {}");
+    session.send(b"jc");
+    session.wait_for("\u{270e} draft: First");
+    session.send(b"jP");
+    session.wait_for("Sending to GitHub");
+    // GitHub has the comment once it is sent, so the refresh sees a changed review.
+    std::fs::write(
+        gh.path().join("comments.json"),
+        r#"[[{"id":1,"user":{"login":"me"},"body":"First","path":"src/app.rs","line":1,"side":"RIGHT"}]]"#,
+    )
+    .unwrap();
+    // A second comment, begun in the palette while the first is on its way.
+    session.send(b"kc");
+    session.wait_for("Comment sent.");
+    // The refresh the sent comment asks for waits for the palette.
+    std::thread::sleep(Duration::from_millis(1500));
+    let screen = session.contents();
+    assert!(
+        !screen.contains("me: First"),
+        "refreshed while writing:\n{screen}"
+    );
+    std::fs::write(rex.path().join("go"), "").unwrap();
+    session.wait_for("\u{270e} draft: Second");
+    session.wait_for("me: First");
+    session.send(b"q");
+    assert!(session.wait_exit().success());
+}
