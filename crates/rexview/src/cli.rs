@@ -1,0 +1,77 @@
+use std::path::PathBuf;
+
+use clap::Parser;
+
+use crate::agent::Agent;
+
+/// Review Git changes with narrative LLM walkthroughs inside Rex.
+#[derive(Debug, Parser)]
+#[command(
+    name = "rexview",
+    version,
+    after_help = "Run `rexview install` to open rexview from Rex with shift+cmd+r, and `rexview uninstall` to remove it. `rexview upgrade` replaces rexview with its latest release, and `rexview implode` removes rexview with everything it keeps."
+)]
+pub struct Cli {
+    /// What to review: a repository path, a commit, a branch, a `base..head` range,
+    /// or a pull request as `pr 75`, `#75`, or a URL. Defaults to local changes.
+    #[arg(value_name = "TARGET")]
+    pub target: Vec<String>,
+
+    /// Start an LLM walkthrough; use HEAD when there are no local changes.
+    #[arg(short, long)]
+    pub walkthrough: bool,
+
+    /// Open a pre-authored narrative walkthrough JSON file.
+    #[arg(long, value_name = "PATH", conflicts_with = "walkthrough")]
+    pub walkthrough_file: Option<PathBuf>,
+
+    /// Override the agent backend for this session.
+    #[arg(long, value_enum)]
+    pub agent: Option<Agent>,
+
+    /// Override the model for the selected agent backend.
+    #[arg(long)]
+    pub model: Option<String>,
+
+    /// Override the effort: Codex's or Claude's reasoning effort, or Pi's thinking level.
+    #[arg(long)]
+    pub effort: Option<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use clap::{CommandFactory, Parser};
+
+    use super::{Agent, Cli};
+
+    fn parse(args: &[&str]) -> Result<Cli, clap::Error> {
+        Cli::try_parse_from(std::iter::once("rexview").chain(args.iter().copied()))
+    }
+
+    #[test]
+    fn help_text() {
+        insta::assert_snapshot!(Cli::command().render_help().to_string());
+    }
+
+    #[test]
+    fn defaults_to_local_changes_without_walkthrough() {
+        let cli = parse(&[]).unwrap();
+        assert!(cli.target.is_empty());
+        assert!(!cli.walkthrough);
+        assert_eq!(cli.agent, None);
+    }
+
+    #[test]
+    fn keeps_multi_word_targets_in_order() {
+        let cli = parse(&["-w", "pr", "75", "--agent", "pi"]).unwrap();
+        assert_eq!(cli.target, ["pr", "75"]);
+        assert!(cli.walkthrough);
+        assert_eq!(cli.agent, Some(Agent::Pi));
+    }
+
+    #[test]
+    fn rejects_conflicting_walkthrough_sources() {
+        assert!(parse(&["-w", "--walkthrough-file", "w.json"]).is_err());
+        assert!(parse(&["--agent", "opencode"]).is_err());
+    }
+}

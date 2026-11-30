@@ -1,50 +1,50 @@
-# corex
+# rexview
 
-corex is a terminal diff viewer for [Rex](https://www.superlogical.com/rex). It shows Git changes as a file tree beside a split or unified diff, and it can ask an LLM agent to write a narrative walkthrough that explains the changes in order, as [Codiff](https://github.com/nkzw-tech/codiff) does.
+rexview is a terminal diff viewer for [Rex](https://www.superlogical.com/rex). It shows Git changes as a file tree beside a split or unified diff, and it can ask an LLM agent to write a narrative walkthrough that explains the changes in order, as [Codiff](https://github.com/nkzw-tech/codiff) does.
 
-corex reads and writes Codiff's version 4 walkthrough format, so a walkthrough written for Codiff opens in corex and the other way around.
+rexview reads and writes Codiff's version 4 walkthrough format, so a walkthrough written for Codiff opens in rexview and the other way around.
 
 The project is in early development.
 
 ## Installation
 
-corex runs on macOS and Linux, on Apple silicon, ARM, and Intel or AMD processors. Install it with Homebrew:
+rexview runs on macOS and Linux, on Apple silicon, ARM, and Intel or AMD processors. Install it with Homebrew:
 
 ```sh
-brew install jong-kyung/tap/corex
+brew install jong-kyung/tap/rexview
 ```
 
-Or with the install script, which puts corex in `~/.local/bin`:
+Or with the install script, which puts rexview in `~/.local/bin`:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/jong-kyung/corex/main/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/jong-kyung/rexview/main/install.sh | sh
 ```
 
-The script checks the download against its checksum. `COREX_INSTALL_DIR` sets another directory, and `COREX_VERSION` installs another release, such as `COREX_VERSION=0.1.0`.
+The script checks the download against its checksum. `REXVIEW_INSTALL_DIR` sets another directory, and `REXVIEW_VERSION` installs another release, such as `REXVIEW_VERSION=0.1.0`.
 
 ### Upgrading
 
-`corex upgrade` replaces corex with its latest release, after checking the download against its checksum. `corex upgrade 0.1.0` installs that release instead, and `corex upgrade --check` only says whether a newer one is out. A corex that Homebrew installed upgrades with `brew upgrade jong-kyung/tap/corex`, which `corex upgrade` points to.
+`rexview upgrade` replaces rexview with its latest release, after checking the download against its checksum. `rexview upgrade 0.1.0` installs that release instead, and `rexview upgrade --check` only says whether a newer one is out. A rexview that Homebrew installed upgrades with `brew upgrade jong-kyung/tap/rexview`, which `rexview upgrade` points to.
 
-Once a day, corex also looks for a newer release while you review, and the bottom line says when one is out. Set `COREX_NO_UPDATE_CHECK=1` to turn that off.
+Once a day, rexview also looks for a newer release while you review, and the bottom line says when one is out. Set `REXVIEW_NO_UPDATE_CHECK=1` to turn that off.
 
-Then run `corex install` to open corex from Rex, as [Opening corex in Rex](#opening-corex-in-rex) describes.
+Then run `rexview install` to open rexview from Rex, as [Opening rexview in Rex](#opening-rexview-in-rex) describes.
 
 ## Usage
 
 ### Choosing what to review
 
-Run corex inside a Git repository. Without arguments it shows the local changes, and an argument picks something else to review.
+Run rexview inside a Git repository. Without arguments it shows the local changes, and an argument picks something else to review.
 
 | Command | What it shows |
 | --- | --- |
-| `corex` | The local changes, staged, unstaged, and untracked |
-| `corex 3f2a1c9` | One commit, against its first parent |
-| `corex main` | The current branch against where it left `main`, with the local changes |
-| `corex main..feature` | The changes from `main` to `feature` |
-| `corex main...feature` | The changes on `feature` since it left `main` |
-| `corex pr 75` | Pull request 75 on GitHub, also written `corex '#75'` or as its URL |
-| `corex ../other-repo` | The local changes of another repository, and any target above can come after the path |
+| `rexview` | The local changes, staged, unstaged, and untracked |
+| `rexview 3f2a1c9` | One commit, against its first parent |
+| `rexview main` | The current branch against where it left `main`, with the local changes |
+| `rexview main..feature` | The changes from `main` to `feature` |
+| `rexview main...feature` | The changes on `feature` since it left `main` |
+| `rexview pr 75` | Pull request 75 on GitHub, also written `rexview '#75'` or as its URL |
+| `rexview ../other-repo` | The local changes of another repository, and any target above can come after the path |
 
 The top bar names what is on screen, and `q` quits.
 
@@ -74,9 +74,9 @@ The mouse wheel scrolls the view and keeps the cursor on screen, and a click mov
 
 ### Walkthroughs
 
-`corex -w` asks an agent to write a walkthrough of what you review. Without a target it covers the local changes, or the last commit when there are none, and it works the same with any other target. The diff shows while the agent works, and the walkthrough replaces it when it is ready. `w` switches back to the file tree.
+`rexview -w` asks an agent to write a walkthrough of what you review. Without a target it covers the local changes, or the last commit when there are none, and it works the same with any other target. The diff shows while the agent works, and the walkthrough replaces it when it is ready. `w` switches back to the file tree.
 
-The agent is Codex by default, as in Codiff, or Claude Code or `pi` when the settings choose one, and the one in use must be installed and logged in. corex looks for `codex` on `PATH`, and then for the copy inside Codex.app or ChatGPT.app. It sends the agent the diff with its tools turned off, or with Codex in a read-only sandbox, so the agent answers from the diff. These options change the agent for one run:
+The agent is Codex by default, as in Codiff, or Claude Code or `pi` when the settings choose one, and the one in use must be installed and logged in. rexview looks for `codex` on `PATH`, and then for the copy inside Codex.app or ChatGPT.app. It sends the agent the diff with its tools turned off, or with Codex in a read-only sandbox, so the agent answers from the diff. These options change the agent for one run:
 
 | Option | What it does |
 | --- | --- |
@@ -84,31 +84,31 @@ The agent is Codex by default, as in Codiff, or Claude Code or `pi` when the set
 | `--model <name>` | Choose the agent's model |
 | `--effort <level>` | Set the reasoning effort of Codex or Claude, or pi's thinking level |
 
-corex keeps every walkthrough it receives, so the same review with the same settings opens at once the next time. Press `R` to have the agent write it again, starting from the walkthrough on screen. While the agent works, corex tells Rex how it is going, so a tab in the background shows when the walkthrough is ready or has failed.
+rexview keeps every walkthrough it receives, so the same review with the same settings opens at once the next time. Press `R` to have the agent write it again, starting from the walkthrough on screen. While the agent works, rexview tells Rex how it is going, so a tab in the background shows when the walkthrough is ready or has failed.
 
-`corex --walkthrough-file <path>` opens a walkthrough that already exists, such as one written for Codiff.
+`rexview --walkthrough-file <path>` opens a walkthrough that already exists, such as one written for Codiff.
 
 ### Asking the agent
 
-Press `a` to ask the agent about the line under the cursor, or click a line of code. Type the question and press Enter. In Rex, corex asks for the question in Rex's command palette. The agent answers from the file's changes and the list of changed files, and the answer opens in a popup. Esc closes it, and `A` shows the last answer again.
+Press `a` to ask the agent about the line under the cursor, or click a line of code. Type the question and press Enter. In Rex, rexview asks for the question in Rex's command palette. The agent answers from the file's changes and the list of changed files, and the answer opens in a popup. Esc closes it, and `A` shows the last answer again.
 
 ### Marking files viewed
 
 Press `v` to mark what the cursor is on as viewed. In the file tree that is the file, and in a walkthrough it is a card, or every card of a stop when the cursor is on the stop's title or text. Clicking the header of a file or card marks it too. A viewed file or card collapses to one line, and `v` on it again brings it back.
 
-corex remembers the marks for each repository. A mark lapses when the file's changes change, so a file you have read stays read only while it is the same.
+rexview remembers the marks for each repository. A mark lapses when the file's changes change, so a file you have read stays read only while it is the same.
 
 ### Refreshing
 
-While you review local changes, alone or on a branch, corex checks the repository every few seconds and says so at the bottom when something has changed. Press `r` to read the changes again. A walkthrough follows the new diff: an agent updates the walkthrough it wrote, and a walkthrough file is read again, so whoever wrote it can update it too.
+While you review local changes, alone or on a branch, rexview checks the repository every few seconds and says so at the bottom when something has changed. Press `r` to read the changes again. A walkthrough follows the new diff: an agent updates the walkthrough it wrote, and a walkthrough file is read again, so whoever wrote it can update it too.
 
 ### Pull requests
 
-`corex pr 75` reads a pull request with the GitHub CLI, `gh`, which must be installed and logged in. A number refers to the GitHub repository of the remote `origin`, or of another remote when `origin` isn't on GitHub. A URL must name a repository that one of the remotes points at. GitLab merge requests aren't supported.
+`rexview pr 75` reads a pull request with the GitHub CLI, `gh`, which must be installed and logged in. A number refers to the GitHub repository of the remote `origin`, or of another remote when `origin` isn't on GitHub. A URL must name a repository that one of the remotes points at. GitLab merge requests aren't supported.
 
-A pull request shows the review comments under the lines they are on, leaving out resolved threads and threads on lines that are gone. Press Enter on a comment to read its whole thread. corex starts from the files you have marked viewed on GitHub, and marking or unmarking a whole file in corex saves it to GitHub too.
+A pull request shows the review comments under the lines they are on, leaving out resolved threads and threads on lines that are gone. Press Enter on a comment to read its whole thread. rexview starts from the files you have marked viewed on GitHub, and marking or unmarking a whole file in rexview saves it to GitHub too.
 
-You can write comments as drafts, which corex keeps until you send them:
+You can write comments as drafts, which rexview keeps until you send them:
 
 | Key | What it does |
 | --- | --- |
@@ -121,42 +121,42 @@ You can write comments as drafts, which corex keeps until you send them:
 | `P` | Send the draft under the cursor as a comment now |
 | `S` | Submit a review with every draft |
 
-In Rex, corex asks for a comment's text in Rex's command palette, which takes it through the system's input method. Otherwise it asks in a box at the bottom of the screen.
+In Rex, rexview asks for a comment's text in Rex's command palette, which takes it through the system's input method. Otherwise it asks in a box at the bottom of the screen.
 
-`S` asks whether the review comments, approves, or requests changes, and then for a summary, which may be empty. Every draft that still fits its line goes with the review. A draft whose line is gone from the pull request shows under its file as outdated, and it stays behind until you edit or delete it. Once GitHub has the comments, corex clears their drafts and reads the pull request again to show them.
+`S` asks whether the review comments, approves, or requests changes, and then for a summary, which may be empty. Every draft that still fits its line goes with the review. A draft whose line is gone from the pull request shows under its file as outdated, and it stays behind until you edit or delete it. Once GitHub has the comments, rexview clears their drafts and reads the pull request again to show them.
 
-## Opening corex in Rex
+## Opening rexview in Rex
 
-`corex install` adds an action to Rex that opens corex over the current window with shift+cmd+r and closes it again with the same key. It asks what to review in the command palette, where nothing means the local changes and the words are read as a shell reads them, so `"/tmp/my repo"` stays one path, and starts in the directory of the focused terminal. When the palette can't ask, it opens the local changes. A corex that fails within a minute, such as outside a repository, keeps its terminal open so the error can be read.
+`rexview install` adds an action to Rex that opens rexview over the current window with shift+cmd+r and closes it again with the same key. It asks what to review in the command palette, where nothing means the local changes and the words are read as a shell reads them, so `"/tmp/my repo"` stays one path, and starts in the directory of the focused terminal. When the palette can't ask, it opens the local changes. A rexview that fails within a minute, such as outside a repository, keeps its terminal open so the error can be read.
 
-The install writes `corex.lua` and `corex_open.lua` beside Rex's `init.lua`, adds `require("corex")` to `init.lua`, and reloads Rex's configuration. `corex.lua` holds the settings, which a second install keeps:
+The install writes `rexview.lua` and `rexview_open.lua` beside Rex's `init.lua`, adds `require("rexview")` to `init.lua`, and reloads Rex's configuration. `rexview.lua` holds the settings, which a second install keeps:
 
 ```lua
 local settings = {
-  -- key = "shift+cmd+r",    -- the key that opens and closes corex, or false for none
+  -- key = "shift+cmd+r",    -- the key that opens and closes rexview, or false for none
   -- placement = "overlay",  -- overlay, tab, split, or zoomed
   -- direction = "right",    -- of a split: right or down
-  -- args = { "-w" },        -- arguments corex always starts with
+  -- args = { "-w" },        -- arguments rexview always starts with
 }
 ```
 
-Run `rex config reload` after changing them. `corex_open.lua` holds the action and the path of corex, so run `corex install` again after moving corex. `rex do corex_toggle target="pr 12" placement=tab` opens a review without asking, and `corex uninstall` removes all of it.
+Run `rex config reload` after changing them. `rexview_open.lua` holds the action and the path of rexview, so run `rexview install` again after moving rexview. `rex do rexview_toggle target="pr 12" placement=tab` opens a review without asking, and `rexview uninstall` removes all of it.
 
-## Removing corex
+## Removing rexview
 
-`corex implode` removes corex and everything it keeps on your machine:
+`rexview implode` removes rexview and everything it keeps on your machine:
 
-- The action in Rex, as `corex uninstall` does
-- The settings in `~/.config/corex`
-- The viewed marks and the pull request drafts not yet sent, in `~/.local/state/corex`
-- The walkthroughs in `~/.cache/corex`
-- corex itself, with the link you ran it by
+- The action in Rex, as `rexview uninstall` does
+- The settings in `~/.config/rexview`
+- The viewed marks and the pull request drafts not yet sent, in `~/.local/state/rexview`
+- The walkthroughs in `~/.cache/rexview`
+- rexview itself, with the link you ran it by
 
-It lists what it will remove and goes ahead once you type `boom`, and `corex implode --yes` goes ahead without asking. A corex that Homebrew installed stays for `brew uninstall jong-kyung/tap/corex` to remove, and so does a build in a Cargo target directory.
+It lists what it will remove and goes ahead once you type `boom`, and `rexview implode --yes` goes ahead without asking. A rexview that Homebrew installed stays for `brew uninstall jong-kyung/tap/rexview` to remove, and so does a build in a Cargo target directory.
 
 ## Settings
 
-corex reads settings from `config.toml` in `$XDG_CONFIG_HOME/corex`, or in `~/.config/corex` when `XDG_CONFIG_HOME` is unset. Every setting is optional, and these are the defaults:
+rexview reads settings from `config.toml` in `$XDG_CONFIG_HOME/rexview`, or in `~/.config/rexview` when `XDG_CONFIG_HOME` is unset. Every setting is optional, and these are the defaults:
 
 ```toml
 diff_style = "split"     # or "unified"
@@ -186,18 +186,18 @@ toggle_diff_style = "ctrl+s"
 help = ""
 ```
 
-A key is a character or a key name such as `enter`, `tab`, `down`, `pagedown`, or `f5`, with optional `ctrl`, `alt`, `shift`, or `cmd` modifiers joined by `+`. A capital letter means Shift. Press `?` in corex to see every action and its keys, all of which can be rebound. A few keys stay fixed: Ctrl-C always quits, the question box takes Enter to ask, Esc to cancel, and Backspace to erase, and any key other than `move_down` and `move_up` closes a popup.
+A key is a character or a key name such as `enter`, `tab`, `down`, `pagedown`, or `f5`, with optional `ctrl`, `alt`, `shift`, or `cmd` modifiers joined by `+`. A capital letter means Shift. Press `?` in rexview to see every action and its keys, all of which can be rebound. A few keys stay fixed: Ctrl-C always quits, the question box takes Enter to ask, Esc to cancel, and Backspace to erase, and any key other than `move_down` and `move_up` closes a popup.
 
 ### Files and environment variables
 
-corex keeps these files:
+rexview keeps these files:
 
-- Walkthroughs in `$XDG_CACHE_HOME/corex/walkthroughs`, or `~/.cache/corex/walkthroughs`, and the last look for a release in `upgrade.json` beside them
-- Viewed marks in `$XDG_STATE_HOME/corex/viewed.json`, or `~/.local/state/corex/viewed.json`
-- Pull request drafts in `$XDG_STATE_HOME/corex/drafts.json`, or `~/.local/state/corex/drafts.json`
+- Walkthroughs in `$XDG_CACHE_HOME/rexview/walkthroughs`, or `~/.cache/rexview/walkthroughs`, and the last look for a release in `upgrade.json` beside them
+- Viewed marks in `$XDG_STATE_HOME/rexview/viewed.json`, or `~/.local/state/rexview/viewed.json`
+- Pull request drafts in `$XDG_STATE_HOME/rexview/drafts.json`, or `~/.local/state/rexview/drafts.json`
 
-These variables point corex at other programs: `COREX_CODEX_PATH` for `codex`, `COREX_CLAUDE_PATH` for `claude`, `COREX_PI_PATH` for `pi`, and `COREX_GH_PATH` for `gh`.
+These variables point rexview at other programs: `REXVIEW_CODEX_PATH` for `codex`, `REXVIEW_CLAUDE_PATH` for `claude`, `REXVIEW_PI_PATH` for `pi`, and `REXVIEW_GH_PATH` for `gh`.
 
 ## License
 
-corex is under the [MIT License](LICENSE). It includes portions of [Codiff](https://github.com/nkzw-tech/codiff), which is also under the MIT License, and the license file carries Codiff's notice too.
+rexview is under the [MIT License](LICENSE). It includes portions of [Codiff](https://github.com/nkzw-tech/codiff), which is also under the MIT License, and the license file carries Codiff's notice too.

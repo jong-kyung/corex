@@ -1,37 +1,37 @@
 #!/bin/sh
-# Installs corex from its GitHub releases:
+# Installs rexview from its GitHub releases:
 #
-#   curl -fsSL https://raw.githubusercontent.com/jong-kyung/corex/main/install.sh | sh
+#   curl -fsSL https://raw.githubusercontent.com/jong-kyung/rexview/main/install.sh | sh
 #
-# COREX_VERSION picks a release, such as 0.1.0, instead of the latest one.
-# COREX_INSTALL_DIR picks the directory, instead of ~/.local/bin.
-# COREX_DOWNLOAD_URL picks where releases come from, for a mirror or a test.
+# REXVIEW_VERSION picks a release, such as 0.1.0, instead of the latest one.
+# REXVIEW_INSTALL_DIR picks the directory, instead of ~/.local/bin.
+# REXVIEW_DOWNLOAD_URL picks where releases come from, for a mirror or a test.
 set -eu
 
-repository="https://github.com/jong-kyung/corex"
-directory="${COREX_INSTALL_DIR:-$HOME/.local/bin}"
+repository="https://github.com/jong-kyung/rexview"
+directory="${REXVIEW_INSTALL_DIR:-$HOME/.local/bin}"
 
 fail() {
-  echo "corex: $*" >&2
+  echo "rexview: $*" >&2
   exit 1
 }
 
 case "$(uname -s)" in
   Darwin) system="apple-darwin" ;;
   Linux) system="unknown-linux-musl" ;;
-  *) fail "corex runs on macOS and Linux, not $(uname -s)." ;;
+  *) fail "rexview runs on macOS and Linux, not $(uname -s)." ;;
 esac
 case "$(uname -m)" in
   arm64 | aarch64) machine="aarch64" ;;
   x86_64 | amd64) machine="x86_64" ;;
-  *) fail "corex has no build for $(uname -m)." ;;
+  *) fail "rexview has no build for $(uname -m)." ;;
 esac
-asset="corex-$machine-$system.tar.gz"
+asset="rexview-$machine-$system.tar.gz"
 
-if [ -n "${COREX_DOWNLOAD_URL:-}" ]; then
-  base="$COREX_DOWNLOAD_URL"
-elif [ -n "${COREX_VERSION:-}" ]; then
-  base="$repository/releases/download/v${COREX_VERSION#v}"
+if [ -n "${REXVIEW_DOWNLOAD_URL:-}" ]; then
+  base="$REXVIEW_DOWNLOAD_URL"
+elif [ -n "${REXVIEW_VERSION:-}" ]; then
+  base="$repository/releases/download/v${REXVIEW_VERSION#v}"
 else
   base="$repository/releases/latest/download"
 fi
@@ -57,14 +57,14 @@ expected="$(cut -d ' ' -f 1 <"$scratch/$asset.sha256")"
 
 tar -xzf "$scratch/$asset" -C "$scratch"
 mkdir -p "$directory"
-# Moved into place, so a corex that is running keeps its file until it quits.
-cp "$scratch/corex" "$directory/corex.new"
-chmod 755 "$directory/corex.new"
-mv -f "$directory/corex.new" "$directory/corex"
-echo "Installed $("$directory/corex" --version) in $directory"
+# Moved into place, so a rexview that is running keeps its file until it quits.
+cp "$scratch/rexview" "$directory/rexview.new"
+chmod 755 "$directory/rexview.new"
+mv -f "$directory/rexview.new" "$directory/rexview"
+echo "Installed $("$directory/rexview" --version) in $directory"
 
 case ":$PATH:" in
   *":$directory:"*) ;;
   *) echo "$directory isn't on PATH. Add it to your shell's profile, such as with: export PATH=\"$directory:\$PATH\"" ;;
 esac
-echo "Run \`corex install\` to open corex from Rex with shift+cmd+r."
+echo "Run \`rexview install\` to open rexview from Rex with shift+cmd+r."

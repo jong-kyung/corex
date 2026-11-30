@@ -86,7 +86,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # corex runs where Rex does, and its PTY tests need a Unix terminal.
+        # rexview runs where Rex does, and its PTY tests need a Unix terminal.
         runner:
           - macos-latest
           - macos-15-intel

@@ -1,0 +1,1150 @@
+//! Draws the review: a top bar, the file sidebar, the diff, and a key hint line.
+
+use ratatui::Frame;
+use ratatui::layout::{Constraint, Layout, Position, Rect};
+use ratatui::style::{Color, Modifier, Style, Stylize};
+use ratatui::text::{Line, Span};
+use ratatui::widgets::{Block, Borders, Clear, Paragraph};
+use rexview_core::hunks::LineKind;
+use rexview_core::repo::{FileStatus, SectionKind};
+use rexview_core::summary::LineCount;
+use rexview_core::walkthrough::Importance;
+
+use super::app::{App, Focus, Status, View};
+use super::comments::CommentRef;
+use super::keys::Action;
+use super::narrative::{self, Outline};
+use crate::agent::Progress;
+use unicode_width::UnicodeWidthChar;
+
+use super::highlight::Palette;
+use super::rows::{CodeLine, DiffStyle, Row};
+use super::text::{fit, shown, width, wrap, wrap_indented};
+use super::tree::Entry;
+
+const SIDEBAR_WIDTH: u16 = 34;
+const ADDED: Color = Color::Green;
+const DELETED: Color = Color::Red;
+
+pub fn draw(frame: &mut Frame, app: &mut App) {
+    let walkthrough = app.view == View::Walkthrough;
+    let [top, stepper, body, bottom] = Layout::vertical([
+        Constraint::Length(1),
+        Constraint::Length(u16::from(walkthrough)),
+        Constraint::Fill(1),
+        Constraint::Length(1),
+    ])
+    .areas(frame.area());
+    let sidebar_width = SIDEBAR_WIDTH.min(body.width / 3);
+    let [sidebar, main] =
+        Layout::horizontal([Constraint::Length(sidebar_width), Constraint::Fill(1)]).areas(body);
+    let [diff, next] = Layout::vertical([
+        Constraint::Fill(1),
+        Constraint::Length(u16::from(walkthrough)),
+    ])
+    .areas(main);
+
+    app.rewrap(diff.width);
+    draw_top_bar(frame, app, top);
+    if walkthrough {
+        draw_stepper(frame, app, stepper);
+        draw_next(frame, app, next);
+    }
+    draw_sidebar(frame, app, sidebar);
+    app.diff_area = diff;
+    // A resize or a style switch can shrink how far the code may scroll.
+    app.scroll_x = app.scroll_x.min(app.max_scroll_x());
+    app.scroll = app.scroll.min(
+        app.rows
+            .rows
+            .len()
+            .saturating_sub(usize::from(diff.height).max(1)),
+    );
+    app.reveal_cursor();
+    draw_diff(frame, app, diff);
+    draw_hints(frame, app, bottom);
+    if app.show_help {
+        draw_help(frame, app);
+    }
+    if app.composer.is_some() {
+        draw_composer(frame, app, bottom);
+    }
+    if let Some(chooser) = &app.chooser {
+        let options: Vec<String> = chooser
+            .options
+            .iter()
+            .map(|(key, _, label)| format!("{key} {label}"))
+            .collect();
+        let area = Rect {
+            y: bottom.y.saturating_sub(3),
+            height: 3,
+            ..bottom
+        };
+        frame.render_widget(Clear, area);
+        frame.render_widget(
+            Paragraph::new(format!(" {} · esc cancels", options.join(" · ")))
+                .block(Block::bordered().title(format!(" {} ", chooser.title))),
+            area,
+        );
+    }
+    if app.show_answer {
+        draw_answer(frame, app);
+    }
+    if app.popup.is_some() {
+        draw_comment(frame, app);
+    }
+}
+
+/// The question being written, in a box over the bottom of the screen.
+fn draw_composer(frame: &mut Frame, app: &App, bottom: Rect) {
+    let Some(composer) = &app.composer else {
+        return;
+    };
+    // Above the bottom bar, which keeps showing notices, such as why Rex couldn't ask.
+    let area = Rect {
+        y: bottom.y.saturating_sub(3),
+        height: 3,
+        ..bottom
+    };
+    let title = format!(" {} · enter · esc cancels ", composer.title);
+    let room = usize::from(area.width.saturating_sub(3));
+    let text = keep_end(&composer.text, room);
+    frame.render_widget(Clear, area);
+    frame.render_widget(
+        Paragraph::new(text.clone()).block(Block::bordered().title(title)),
+        area,
+    );
+    let cursor = area.x + 1 + u16::try_from(width(&text)).unwrap_or(u16::MAX);
+    frame.set_cursor_position(Position::new(
+        cursor.min(area.right().saturating_sub(2)),
+        area.y + 1,
+    ));
+}
+
+/// The last question and its answer, or how long the agent has been at it.
+fn draw_answer(frame: &mut Frame, app: &mut App) {
+    let Some(asked) = &app.asked else {
+        return;
+    };
+    let area = frame.area();
+    let popup_width = area.width.saturating_sub(4).min(84);
+    let text_width = usize::from(popup_width.saturating_sub(4)).max(1);
+    let mut lines: Vec<Line> = wrap(&asked.question, text_width)
+        .into_iter()
+        .map(|line| Line::from(format!(" {line}")).bold())
+        .collect();
+    lines.push(Line::default());
+    let answer: Vec<Line> = match &asked.answer {
+        None => vec![
+            Line::from(format!(
+                " Waiting for {}, {}s",
+                app.agent,
+                asked.started.elapsed().as_secs()
+            ))
+            .yellow(),
+        ],
+        Some(Ok(reply)) => wrap_indented(reply, text_width)
+            .into_iter()
+            .map(|line| Line::from(format!(" {line}")))
+            .collect(),
+        Some(Err(error)) => wrap(error, text_width)
+            .into_iter()
+            .map(|line| Line::from(format!(" {line}")).red())
+            .collect(),
+    };
+    lines.extend(answer);
+
+    let title = format!(" {} · {} ", app.agent, asked.target.label());
+    draw_popup(frame, title, lines, &mut app.answer_scroll);
+}
+
+/// A comment or a thread in full.
+fn draw_comment(frame: &mut Frame, app: &mut App) {
+    let Some((title, body)) = &app.popup else {
+        return;
+    };
+    let text_width = usize::from(
+        frame
+            .area()
+            .width
+            .saturating_sub(4)
+            .min(84)
+            .saturating_sub(4),
+    )
+    .max(1);
+    let lines: Vec<Line> = wrap_indented(body, text_width)
+        .into_iter()
+        .map(|line| Line::from(format!(" {line}")))
+        .collect();
+    let title = format!(" {title} ");
+    draw_popup(frame, title, lines, &mut app.popup_scroll);
+}
+
+/// `lines` in a box in the middle of the screen, scrolled by `scroll`.
+fn draw_popup(frame: &mut Frame, title: String, lines: Vec<Line<'static>>, scroll: &mut usize) {
+    let area = frame.area();
+    let popup_width = area.width.saturating_sub(4).min(84);
+    let height = (lines.len() as u16 + 2).min(area.height);
+    let visible = usize::from(height.saturating_sub(2));
+    *scroll = (*scroll).min(lines.len().saturating_sub(visible));
+    let [_, middle, _] = Layout::vertical([
+        Constraint::Fill(1),
+        Constraint::Length(height),
+        Constraint::Fill(1),
+    ])
+    .areas(area);
+    let [_, popup, _] = Layout::horizontal([
+        Constraint::Fill(1),
+        Constraint::Length(popup_width),
+        Constraint::Fill(1),
+    ])
+    .areas(middle);
+    frame.render_widget(Clear, popup);
+    frame.render_widget(
+        Paragraph::new(lines)
+            .block(Block::bordered().title(title))
+            .scroll((*scroll as u16, 0)),
+        popup,
+    );
+}
+
+fn draw_top_bar(frame: &mut Frame, app: &App, area: Rect) {
+    let root = app.state.root.to_string_lossy();
+    let home = std::env::var("HOME").unwrap_or_default();
+    let root = match root.strip_prefix(&home) {
+        Some(rest) if !home.is_empty() => format!("~{rest}"),
+        _ => root.into_owned(),
+    };
+    let mut style = match app.style {
+        DiffStyle::Split => "split",
+        DiffStyle::Unified => "unified",
+    }
+    .to_owned();
+    if app.scroll_x > 0 {
+        style.push_str(&format!(" →{}", app.scroll_x));
+    }
+    if app.walkthrough.is_some() {
+        let view = if app.view == View::Walkthrough {
+            "walkthrough"
+        } else {
+            "tree"
+        };
+        style = format!("{view} · {style}");
+    }
+    // The label shows in full when it can, and a long path gives up its start first. A
+    // label too long even then, such as a pull request's title, ends in an ellipsis.
+    let room = usize::from(area.width).saturating_sub(width(&style) + 2);
+    let label = format!("  ·  {}", app.label);
+    let left = format!(
+        " {}{label}",
+        // Room for the leading space and one before the style.
+        keep_end(&root, room.saturating_sub(width(&label) + 2))
+    );
+    let left = match width(&left) < room {
+        true => fit(&left, room),
+        false => format!("{}… ", fit(&left, room.saturating_sub(2))),
+    };
+    let line = Line::from(vec![Span::raw(left), Span::raw(format!("{style}  ")).dim()]);
+    frame.render_widget(Paragraph::new(line).reversed(), area);
+}
+
+/// `text` cut to at most `cells` terminal cells, without the padding [`fit`] adds, so
+/// what follows it on the line still shows.
+fn clip(text: &str, cells: usize) -> String {
+    fit(text, cells.min(width(text)))
+}
+
+/// `text` cut to its last `cells` terminal cells, starting with `…` when it was cut.
+fn keep_end(text: &str, cells: usize) -> String {
+    if width(text) <= cells {
+        return text.to_owned();
+    }
+    let mut kept: Vec<char> = Vec::new();
+    let mut used = 1;
+    for character in text.chars().rev() {
+        let wide = character.width().unwrap_or(0);
+        if used + wide > cells {
+            break;
+        }
+        kept.push(character);
+        used += wide;
+    }
+    std::iter::once('…').chain(kept.into_iter().rev()).collect()
+}
+
+fn draw_sidebar(frame: &mut Frame, app: &mut App, area: Rect) {
+    let block = Block::new()
+        .borders(Borders::RIGHT)
+        .border_style(Style::new().dim());
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    let [list, totals] =
+        Layout::vertical([Constraint::Fill(1), Constraint::Length(5)]).areas(inner);
+    app.files_area = list;
+
+    let width = usize::from(list.width);
+    if app.view == View::Walkthrough && app.outline_width != list.width {
+        if let Some(walkthrough) = &app.walkthrough {
+            app.outline =
+                narrative::outline(&app.state.files, walkthrough, width.saturating_sub(1));
+        }
+        app.outline_width = list.width;
+    }
+
+    // Bring the selected item into view after it changes.
+    let height = usize::from(list.height).max(1);
+    let (entries, selected_entry) = match app.view {
+        View::Tree => (
+            app.tree.len(),
+            app.tree.iter().position(|entry| matches!(entry, Entry::File { index, .. } if *index == app.selected)),
+        ),
+        View::Walkthrough => (
+            app.outline.len(),
+            app.outline.iter().position(|line| {
+                matches!(line, Outline::Stop { item, .. } | Outline::Support { item } if *item == app.selected)
+            }),
+        ),
+    };
+    if let Some(entry) = selected_entry
+        && app.reveal_selection
+    {
+        app.tree_scroll = app
+            .tree_scroll
+            .clamp(entry.saturating_sub(height - 1), entry);
+    }
+    app.reveal_selection = false;
+    app.tree_scroll = app.tree_scroll.min(entries.saturating_sub(height));
+
+    let highlight = |line: Line<'static>, selected: bool| match (selected, app.focus) {
+        (true, Focus::Files) => line.reversed(),
+        (true, Focus::Diff) => line.bold(),
+        _ => line,
+    };
+    let lines: Vec<Line> = match app.view {
+        View::Tree => app
+            .tree
+            .iter()
+            .skip(app.tree_scroll)
+            .take(height)
+            .map(|entry| match entry {
+                Entry::Directory { name, depth } => {
+                    Line::from(fit(&format!("{}{name}", "  ".repeat(*depth)), width)).dim()
+                }
+                Entry::File { index, name, depth } => {
+                    let file = &app.state.files[*index];
+                    let viewed = app.marks.files[*index];
+                    let status = if viewed {
+                        "✓".dim()
+                    } else {
+                        status_letter(file.status)
+                    };
+                    let label = format!("{}{status} {name}", "  ".repeat(*depth));
+                    let line = with_counts(&label, app.counts[*index], width);
+                    highlight(
+                        if viewed { line.dim() } else { line },
+                        *index == app.selected,
+                    )
+                }
+            })
+            .collect(),
+        View::Walkthrough => app
+            .outline
+            .iter()
+            .skip(app.tree_scroll)
+            .take(height)
+            .map(|line| match line {
+                Outline::Heading(text) => Line::from(fit(text, width)).bold().dim(),
+                Outline::Text(text) => Line::from(fit(text, width)),
+                Outline::Stop { item, title } => {
+                    let label = format!("{}{} {title}", visited_mark(app, *item), item + 1);
+                    highlight(Line::from(fit(&label, width)), *item == app.selected)
+                }
+                Outline::File { name, count, .. } => {
+                    with_counts(&format!("    {name}"), *count, width).dim()
+                }
+                Outline::Support { item } => {
+                    let label = format!(
+                        "{}{} Supporting changes",
+                        visited_mark(app, *item),
+                        item + 1
+                    );
+                    highlight(Line::from(fit(&label, width)), *item == app.selected)
+                }
+            })
+            .collect(),
+    };
+    frame.render_widget(Paragraph::new(lines), list);
+
+    let names = ["Prod", "Tests", "Other", "Total"];
+    let mut summary = vec![Line::from("")];
+    for (name, count) in names.iter().zip(app.totals) {
+        let mut line = Line::from(format!("{name:<6}")).dim();
+        line.spans.extend(counts(count).spans);
+        summary.push(line);
+    }
+    frame.render_widget(Paragraph::new(summary), totals);
+}
+
+fn draw_diff(frame: &mut Frame, app: &App, area: Rect) {
+    if app.state.files.is_empty() {
+        frame.render_widget(Paragraph::new("  No changes to review.").dim(), area);
+        return;
+    }
+    let width = usize::from(area.width);
+    let number_width = app.rows.number_width;
+    let lines: Vec<Line> = app.rows.rows[app.scroll..]
+        .iter()
+        .take(usize::from(area.height))
+        .map(|row| match row {
+            Row::File(index) => file_header(app, *index, width),
+            Row::Section(kind) => {
+                let label = match kind {
+                    SectionKind::Commit => "Committed",
+                    SectionKind::PullRequest => "Pull request",
+                    SectionKind::Staged => "Staged",
+                    SectionKind::Unstaged => "Unstaged",
+                };
+                Line::from(format!("  {label}")).italic().dim()
+            }
+            Row::Gap(count) => {
+                let unit = if *count == 1 { "line" } else { "lines" };
+                Line::from(fit(&format!("  ⋯ {count} unmodified {unit}"), width)).dim()
+            }
+            Row::Line(line) => unified_line(line, &app.palette, number_width, width, app.scroll_x),
+            Row::Pair(left, right) => {
+                let half = width.saturating_sub(1) / 2;
+                let mut spans = split_side(
+                    left.as_ref(),
+                    &app.palette,
+                    number_width,
+                    half,
+                    true,
+                    app.scroll_x,
+                );
+                spans.push(Span::raw("│").dim());
+                spans.extend(split_side(
+                    right.as_ref(),
+                    &app.palette,
+                    number_width,
+                    width - half - 1,
+                    false,
+                    app.scroll_x,
+                ));
+                Line::from(spans)
+            }
+            Row::Note(text) => Line::from(fit(&format!("  {text}"), width)).italic().dim(),
+            Row::Spacer => Line::from(""),
+            Row::StopTitle(index) => stop_title(app, *index, width),
+            Row::SupportTitle => Line::from(fit(" Support", width)).bold(),
+            Row::Prose(text) => prose(text),
+            Row::Card {
+                file,
+                section,
+                count,
+                viewed,
+                ..
+            } => card_header(app, *file, *section, *count, *viewed, width),
+            Row::Comment {
+                reference, text, ..
+            } => {
+                let line = Line::from(fit(&format!("  ┃ {text}"), width));
+                match reference {
+                    CommentRef::Draft(_) => line.yellow(),
+                    CommentRef::Thread(_) => line.italic(),
+                }
+            }
+            Row::Skipped(count) => {
+                let unit = if *count == 1 { "line" } else { "lines" };
+                Line::from(fit(&format!("  ⋯ {count} {unit} outside this stop"), width)).dim()
+            }
+        })
+        .collect();
+    frame.render_widget(Paragraph::new(lines), area);
+    draw_cursor(frame, app, area);
+}
+
+/// Marks the cursor's row: the line numbers on its side are reversed, and a row without
+/// them shows a bar in its first cell, or reverses that cell when it holds text.
+fn draw_cursor(frame: &mut Frame, app: &App, area: Rect) {
+    // The rows of a range being selected show like the cursor's.
+    if let Some(anchor) = app.selection {
+        let numbers = app.rows.number_width as u16;
+        let (first, last) = (anchor.min(app.cursor), anchor.max(app.cursor));
+        for row in first.max(app.scroll)..=last {
+            let Some(offset) = row
+                .checked_sub(app.scroll)
+                .filter(|offset| *offset < usize::from(area.height))
+            else {
+                break;
+            };
+            let y = area.y + offset as u16;
+            let (from, cells) = match app.rows.rows.get(row) {
+                Some(Row::Line(_)) => (area.x, 2 * numbers + 1),
+                Some(Row::Pair(..)) if app.cursor_old => (area.x, numbers),
+                Some(Row::Pair(..)) => (area.x + area.width.saturating_sub(1) / 2 + 1, numbers),
+                _ => continue,
+            };
+            let buffer = frame.buffer_mut();
+            for x in from..from.saturating_add(cells).min(area.right()) {
+                buffer[(x, y)].modifier.insert(Modifier::REVERSED);
+            }
+        }
+    }
+    let Some(offset) = app
+        .cursor
+        .checked_sub(app.scroll)
+        .filter(|offset| *offset < usize::from(area.height))
+    else {
+        return;
+    };
+    let y = area.y + offset as u16;
+    let numbers = app.rows.number_width as u16;
+    let (from, cells) = match app.rows.rows.get(app.cursor) {
+        Some(Row::Line(_)) => (area.x, 2 * numbers + 1),
+        Some(Row::Pair(..)) if app.cursor_old => (area.x, numbers),
+        Some(Row::Pair(..)) => (area.x + area.width.saturating_sub(1) / 2 + 1, numbers),
+        _ => {
+            let cell = &mut frame.buffer_mut()[(area.x, y)];
+            if cell.symbol() == " " {
+                cell.set_symbol("▌");
+            } else {
+                cell.modifier.insert(Modifier::REVERSED);
+            }
+            return;
+        }
+    };
+    let buffer = frame.buffer_mut();
+    for x in from..from.saturating_add(cells).min(area.right()) {
+        buffer[(x, y)].modifier.insert(Modifier::REVERSED);
+    }
+}
+
+/// A stop's number and title, with a badge for critical or context stops.
+fn stop_title(app: &App, index: usize, width: usize) -> Line<'static> {
+    let Some((_, stop)) = app
+        .walkthrough
+        .as_ref()
+        .and_then(|walkthrough| narrative::stops(walkthrough).get(index).copied())
+    else {
+        return Line::from("");
+    };
+    let title = stop
+        .group
+        .title
+        .clone()
+        .unwrap_or_else(|| stop.group.id.clone());
+    let badge = match stop.importance {
+        Importance::Critical => Some(Span::raw("CRITICAL").fg(DELETED).bold()),
+        Importance::Context => Some(Span::raw("CONTEXT").dim()),
+        Importance::Normal => None,
+    };
+    let room = width.saturating_sub(badge.as_ref().map_or(0, |badge| badge.width() + 1));
+    let mut line = Line::from(Span::raw(fit(&format!(" {}  {title}", index + 1), room)).bold());
+    line.spans.extend(badge);
+    line
+}
+
+/// A line of prose, with `code` in backticks set apart.
+fn prose(text: &str) -> Line<'static> {
+    let mut spans = vec![Span::raw("   ")];
+    for (index, part) in text.split('`').enumerate() {
+        let span = Span::raw(part.to_owned());
+        spans.push(if index % 2 == 1 {
+            span.fg(Color::Cyan)
+        } else {
+            span
+        });
+    }
+    Line::from(spans)
+}
+
+/// The header of a file's hunks within a stop, naming the section when the file has more.
+fn card_header(
+    app: &App,
+    file: usize,
+    section: usize,
+    count: LineCount,
+    viewed: bool,
+    width: usize,
+) -> Line<'static> {
+    let changed = &app.state.files[file];
+    let mut title = changed.path.clone();
+    if changed.sections.len() > 1 {
+        let label = match changed.sections[section].kind {
+            SectionKind::Commit => "committed",
+            SectionKind::PullRequest => "pull request",
+            SectionKind::Staged => "staged",
+            SectionKind::Unstaged => "unstaged",
+        };
+        title.push_str(&format!(" · {label}"));
+    }
+    header(&title, count, viewed, width)
+}
+
+/// A file or card header. A viewed one is collapsed, dimmed, and says so.
+fn header(title: &str, count: LineCount, viewed: bool, width: usize) -> Line<'static> {
+    let (arrow, mark) = if viewed {
+        ("▸", "✓ viewed ")
+    } else {
+        ("▾", "")
+    };
+    let count = counts(count);
+    let room = width.saturating_sub(count.width() + 1 + mark.len());
+    let mut line = Line::from(vec![
+        Span::raw(fit(&format!("{arrow} {title}"), room)),
+        Span::raw(" "),
+        Span::raw(mark),
+    ]);
+    line.spans.extend(count.spans);
+    if viewed {
+        line.dim()
+    } else {
+        line.bold().underlined()
+    }
+}
+
+/// `label` cut to leave room for line counts at the right edge.
+fn with_counts(label: &str, count: LineCount, width: usize) -> Line<'static> {
+    let count = counts(count);
+    let room = width.saturating_sub(count.width() + 1);
+    let mut line = Line::from(vec![Span::raw(fit(label, room)), Span::raw(" ")]);
+    line.spans.extend(count.spans);
+    line
+}
+
+/// A check for walkthrough items already shown, except the selected one.
+fn visited_mark(app: &App, item: usize) -> &'static str {
+    match app.visited.get(item) {
+        Some(true) if item != app.selected => "✓ ",
+        _ => "  ",
+    }
+}
+
+/// The chapters with a node per stop, then the support section. The current node is
+/// highlighted and shown ones are checked. When the line is too long it scrolls to keep
+/// the current node in view.
+fn draw_stepper(frame: &mut Frame, app: &App, area: Rect) {
+    let Some(walkthrough) = &app.walkthrough else {
+        return;
+    };
+    let mut spans: Vec<Span<'static>> = vec![Span::raw(" ")];
+    let mut current_at = 0;
+    let node = |item: usize, spans: &mut Vec<Span<'static>>, current_at: &mut usize| {
+        if item == app.selected {
+            *current_at = spans.iter().map(Span::width).sum();
+            spans.push(Span::raw(format!(" {} ", item + 1)).reversed().bold());
+        } else if app.visited.get(item) == Some(&true) {
+            spans.push(Span::raw(" ✓ ").fg(ADDED));
+        } else {
+            spans.push(Span::raw(format!(" {} ", item + 1)).dim());
+        }
+    };
+    let mut item = 0;
+    for (index, chapter) in walkthrough.chapters.iter().enumerate() {
+        if index > 0 {
+            spans.push(Span::raw(" ─ ").dim());
+        }
+        spans.push(Span::raw(format!("{} ", chapter.title.to_uppercase())).bold());
+        for _ in &chapter.stops {
+            node(item, &mut spans, &mut current_at);
+            item += 1;
+        }
+    }
+    if !walkthrough.support.is_empty() {
+        spans.push(Span::raw(" ─ ").dim());
+        spans.push(Span::raw("SUPPORT ").bold());
+        node(item, &mut spans, &mut current_at);
+    }
+    let total: usize = spans.iter().map(Span::width).sum();
+    let skip = match total > usize::from(area.width) {
+        true => current_at
+            .saturating_sub(usize::from(area.width) / 2)
+            .min(total - usize::from(area.width)),
+        false => 0,
+    };
+    frame.render_widget(
+        Paragraph::new(Line::from(spans)).scroll((0, skip as u16)),
+        area,
+    );
+}
+
+/// What comes after the selected walkthrough item.
+fn draw_next(frame: &mut Frame, app: &App, area: Rect) {
+    let Some(walkthrough) = &app.walkthrough else {
+        return;
+    };
+    let stops = narrative::stops(walkthrough);
+    let next = app.selected + 1;
+    let (text, file) = match stops.get(next) {
+        Some((_, stop)) => {
+            let title = stop
+                .group
+                .title
+                .clone()
+                .unwrap_or_else(|| stop.group.id.clone());
+            let file = app.first_files.get(next).cloned().unwrap_or_default();
+            (format!(" Next: {title}"), file)
+        }
+        None if next == stops.len() && !walkthrough.support.is_empty() => {
+            (" Next: Support".to_owned(), String::new())
+        }
+        None => (" End of the walkthrough".to_owned(), String::new()),
+    };
+    let width = usize::from(area.width);
+    let room = width.saturating_sub(super::text::width(&file) + 2);
+    let line = Line::from(vec![
+        Span::raw(fit(&text, room)).bold(),
+        Span::raw(file).dim(),
+    ]);
+    frame.render_widget(Paragraph::new(line), area);
+}
+
+fn file_header(app: &App, index: usize, width: usize) -> Line<'static> {
+    let file = &app.state.files[index];
+    let mut title = file.path.clone();
+    if let (Some(old_path), FileStatus::Renamed) = (&file.old_path, file.status) {
+        title.push_str(&format!(" ← {old_path}"));
+    }
+    header(&title, app.counts[index], app.marks.files[index], width)
+}
+
+fn number(value: Option<u32>, width: usize) -> String {
+    value.map_or_else(|| " ".repeat(width), |value| format!("{value:>width$}"))
+}
+
+/// The sign and code of a line in exactly `width` cells. Syntax colors sit on the
+/// line's background, changed words on a stronger one, and the code is shifted left
+/// by `scroll_x` cells. `old_side` picks a context line's old-side colors. The work
+/// stops at the right edge, so a very long line costs only what fits on screen.
+fn code_spans(
+    code: &CodeLine,
+    old_side: bool,
+    palette: &Palette,
+    width: usize,
+    scroll_x: usize,
+) -> Vec<Span<'static>> {
+    let (sign, sign_color, line, word) = match code.line.kind {
+        LineKind::Added => (
+            '+',
+            Some(palette.added_sign),
+            Some(palette.added_line),
+            Some(palette.added_word),
+        ),
+        LineKind::Deleted => (
+            '-',
+            Some(palette.deleted_sign),
+            Some(palette.deleted_line),
+            Some(palette.deleted_word),
+        ),
+        LineKind::Context => (' ', None, None, None),
+    };
+    let colors = match (&code.old_colors, old_side) {
+        (Some(old), true) => old,
+        _ => &code.colors,
+    };
+    let base = line.map_or(Style::new(), |color| Style::new().bg(color));
+    let mut spans: Vec<Span<'static>> = Vec::new();
+    let mut push = |character: char, style: Style| match spans.last_mut() {
+        Some(span) if span.style == style => span.content.to_mut().push(character),
+        _ => spans.push(Span::styled(character.to_string(), style)),
+    };
+    let mut used = 0;
+    if width > 0 {
+        push(sign, sign_color.map_or(base, |color| base.fg(color)));
+        used = 1;
+    }
+
+    // Both range lists are sorted, so each advances once across the line.
+    let (mut color_at, mut changed_at) = (0, 0);
+    let mut skipped = 0;
+    let text = code.line.text.strip_suffix('\r').unwrap_or(&code.line.text);
+    'line: for (at, character) in text.char_indices() {
+        while colors
+            .get(color_at)
+            .is_some_and(|(range, _)| range.end <= at)
+        {
+            color_at += 1;
+        }
+        while code
+            .changed
+            .get(changed_at)
+            .is_some_and(|range| range.end <= at)
+        {
+            changed_at += 1;
+        }
+        let mut style = base;
+        if let Some((range, color)) = colors.get(color_at)
+            && range.contains(&at)
+        {
+            style = style.fg(*color);
+        }
+        if let Some(color) = word
+            && code
+                .changed
+                .get(changed_at)
+                .is_some_and(|range| range.contains(&at))
+        {
+            style = style.bg(color);
+        }
+        let (shown, count) = shown(character);
+        for shown in &shown[..count] {
+            let cells_wide = shown.width().unwrap_or(0);
+            if skipped < scroll_x {
+                skipped += cells_wide;
+                // A wide character cut in half leaves a space for its visible half.
+                if skipped > scroll_x && used < width {
+                    push(' ', style);
+                    used += 1;
+                }
+                continue;
+            }
+            if used + cells_wide > width {
+                break 'line;
+            }
+            push(*shown, style);
+            used += cells_wide;
+        }
+    }
+    for _ in used..width {
+        push(' ', base);
+    }
+    spans
+}
+
+fn unified_line(
+    code: &CodeLine,
+    palette: &Palette,
+    number_width: usize,
+    width: usize,
+    scroll_x: usize,
+) -> Line<'static> {
+    let gutter = format!(
+        "{} {} ",
+        number(code.line.old, number_width),
+        number(code.line.new, number_width)
+    );
+    let room = width.saturating_sub(gutter.len());
+    let mut spans = vec![Span::raw(gutter).dim()];
+    spans.extend(code_spans(code, false, palette, room, scroll_x));
+    Line::from(spans)
+}
+
+/// One half of a split row. The old side shows old line numbers, the new side new ones.
+fn split_side(
+    code: Option<&CodeLine>,
+    palette: &Palette,
+    number_width: usize,
+    width: usize,
+    old: bool,
+    scroll_x: usize,
+) -> Vec<Span<'static>> {
+    let Some(code) = code else {
+        return vec![Span::raw(" ".repeat(width))];
+    };
+    let gutter = format!(
+        "{} ",
+        number(
+            if old { code.line.old } else { code.line.new },
+            number_width
+        )
+    );
+    let room = width.saturating_sub(gutter.len());
+    let mut spans = vec![Span::raw(gutter).dim()];
+    spans.extend(code_spans(code, old, palette, room, scroll_x));
+    spans
+}
+
+fn counts(count: LineCount) -> Line<'static> {
+    Line::from(vec![
+        Span::raw(format!("+{}", count.added)).fg(ADDED),
+        Span::raw(" "),
+        Span::raw(format!("-{}", count.deleted)).fg(DELETED),
+    ])
+}
+
+fn status_letter(status: FileStatus) -> Span<'static> {
+    match status {
+        FileStatus::Added => "A".fg(ADDED),
+        FileStatus::Untracked => "U".fg(ADDED),
+        FileStatus::Deleted => "D".fg(DELETED),
+        FileStatus::Renamed => "R".fg(Color::Yellow),
+        FileStatus::Conflicted => "!".fg(Color::Magenta),
+        FileStatus::Modified => "M".fg(Color::Yellow),
+    }
+}
+
+fn draw_hints(frame: &mut Frame, app: &App, area: Rect) {
+    let hints: &[(&[Action], &str)] = match (app.focus, app.view) {
+        (Focus::Diff, View::Walkthrough) => &[
+            (&[Action::MoveDown, Action::MoveUp], "move"),
+            (&[Action::NextFile, Action::PreviousFile], "stop"),
+            (&[Action::NextChapter, Action::PreviousChapter], "chapter"),
+            (&[Action::NextHunk, Action::PreviousHunk], "hunk"),
+            (&[Action::ToggleView], "tree"),
+            (&[Action::ToggleFocus], "stops"),
+            (&[Action::Help], "help"),
+            (&[Action::Quit], "quit"),
+        ],
+        (Focus::Diff, View::Tree) if app.walkthrough.is_some() => &[
+            (&[Action::MoveDown, Action::MoveUp], "move"),
+            (&[Action::NextFile, Action::PreviousFile], "file"),
+            (&[Action::NextHunk, Action::PreviousHunk], "hunk"),
+            (&[Action::ToggleView], "walkthrough"),
+            (&[Action::ToggleFocus], "files"),
+            (&[Action::Help], "help"),
+            (&[Action::Quit], "quit"),
+        ],
+        (Focus::Diff, View::Tree) => &[
+            (&[Action::MoveDown, Action::MoveUp], "move"),
+            (&[Action::ScrollLeft, Action::ScrollRight], "pan"),
+            (&[Action::NextFile, Action::PreviousFile], "file"),
+            (&[Action::NextHunk, Action::PreviousHunk], "hunk"),
+            (&[Action::ToggleDiffStyle], "split"),
+            (&[Action::ToggleFocus], "files"),
+            (&[Action::Help], "help"),
+            (&[Action::Quit], "quit"),
+        ],
+        (Focus::Files, _) => &[
+            (&[Action::MoveDown, Action::MoveUp], "select"),
+            (&[Action::Select], "diff"),
+            (&[Action::ToggleDiffStyle], "split"),
+            (&[Action::ToggleFocus], "diff"),
+            (&[Action::Help], "help"),
+            (&[Action::Quit], "quit"),
+        ],
+    };
+    // The change notice comes first because it asks for a key, then a refresh error and
+    // the agent's status, and the hints take what room is left.
+    let width = usize::from(area.width);
+    let mut line = Line::default();
+    if app.changed {
+        let key = app.keymap.labels(Action::Refresh).first().cloned();
+        let notice = match key {
+            Some(key) => format!(" Local changes detected: {key} refreshes "),
+            None => " Local changes detected ".to_owned(),
+        };
+        let room = width.saturating_sub(line.width());
+        line.push_span(Span::raw(clip(&notice, room)).yellow());
+    }
+    if let Some(asked) = app.asked.as_ref().filter(|asked| asked.answer.is_none()) {
+        let seconds = asked.started.elapsed().as_secs();
+        let status = format!(" Asking {}: {seconds}s ", app.agent);
+        let room = width.saturating_sub(line.width());
+        line.push_span(Span::raw(clip(&status, room)).yellow());
+    }
+    if app.sending {
+        let room = width.saturating_sub(line.width());
+        line.push_span(Span::raw(clip(" Sending to GitHub ", room)).yellow());
+    }
+    if let Some(error) = &app.send_error {
+        let room = width.saturating_sub(line.width());
+        line.push_span(Span::raw(clip(&format!(" {error} "), room)).red());
+    }
+    if let Some(notice) = &app.notice {
+        let room = width.saturating_sub(line.width());
+        line.push_span(Span::raw(clip(&format!(" {notice} "), room)).yellow());
+    }
+    if let Some(error) = &app.viewed_error {
+        let room = width.saturating_sub(line.width());
+        line.push_span(Span::raw(clip(&format!(" {error} "), room)).red());
+    }
+    if let Some(error) = &app.refresh_error {
+        let room = width.saturating_sub(line.width());
+        line.push_span(Span::raw(clip(&format!(" {error} "), room)).red());
+    }
+    // Drafts and viewed marks that can't be saved stay only until rexview quits.
+    for problem in [&app.drafts.problem, &app.viewed.problem]
+        .into_iter()
+        .flatten()
+    {
+        let room = width.saturating_sub(line.width());
+        line.push_span(Span::raw(clip(&format!(" {problem} "), room)).red());
+    }
+    match &app.status {
+        Some(Status::Generating {
+            agent,
+            progress,
+            started,
+        }) => {
+            let doing = match progress {
+                Progress::Waiting => "starting",
+                Progress::Thinking => "thinking",
+                Progress::Writing => "writing",
+            };
+            let seconds = started.elapsed().as_secs();
+            let status = format!(" Writing a walkthrough with {agent}: {doing}, {seconds}s ");
+            line.push_span(Span::raw(clip(&status, width.saturating_sub(line.width()))).yellow());
+        }
+        Some(Status::Failed(error)) => {
+            line.push_span(
+                Span::raw(clip(
+                    &format!(" {error} "),
+                    width.saturating_sub(line.width()),
+                ))
+                .red(),
+            );
+        }
+        None => {}
+    }
+    if let Some(upgrade) = &app.upgrade {
+        let room = width.saturating_sub(line.width());
+        line.push_span(Span::raw(clip(&format!(" {upgrade} "), room)).cyan());
+    }
+    // Each hint shows the first key of its actions, and drops out when one is unbound.
+    let mut text = String::new();
+    // Writing the walkthrough again goes before help, while no agent is at work.
+    let regenerate: &[(&[Action], &str)] = &[
+        (&[Action::Ask], "ask"),
+        (&[Action::Regenerate], "regenerate"),
+    ];
+    let regenerate = match (app.focus == Focus::Diff, app.may_regenerate()) {
+        (true, true) => regenerate,
+        (true, false) => &regenerate[..1],
+        (false, _) => &[],
+    };
+    let (before, after) = hints.split_at(hints.len().saturating_sub(2));
+    for (actions, name) in before.iter().chain(regenerate).chain(after) {
+        let keys: Option<Vec<&str>> = actions
+            .iter()
+            .map(|action| app.keymap.labels(*action).first().map(String::as_str))
+            .collect();
+        if let Some(keys) = keys {
+            text.push_str(&format!(" {} {name} ", keys.join("/")));
+        }
+    }
+    let room = width.saturating_sub(line.width());
+    line.push_span(Span::raw(fit(&text, room)).dim());
+    frame.render_widget(Paragraph::new(line), area);
+}
+
+fn draw_help(frame: &mut Frame, app: &mut App) {
+    let keymap = &app.keymap;
+    let mut lines: Vec<Line> = Action::ALL
+        .iter()
+        .map(|action| {
+            let keys = keymap.labels(*action).join(", ");
+            let keys = if keys.is_empty() {
+                "(unbound)".to_owned()
+            } else {
+                keys
+            };
+            Line::from(vec![
+                Span::raw(format!(" {} ", fit(&keys, 20))).bold(),
+                Span::raw(action.description()),
+            ])
+        })
+        .collect();
+    lines.push(Line::from(vec![
+        Span::raw(format!(" {} ", fit("ctrl+c", 20))).bold(),
+        Span::raw("quit, always"),
+    ]));
+
+    let area = frame.area();
+    let height = (lines.len() as u16 + 2).min(area.height);
+    let visible = usize::from(height.saturating_sub(2));
+    app.help_scroll = app.help_scroll.min(lines.len().saturating_sub(visible));
+    let title = if visible < lines.len() {
+        let keys: Vec<&str> = [Action::MoveDown, Action::MoveUp]
+            .iter()
+            .filter_map(|action| keymap.labels(*action).first().map(String::as_str))
+            .collect();
+        format!(" Keys · {} to scroll ", keys.join("/"))
+    } else {
+        " Keys ".to_owned()
+    };
+    let [_, middle, _] = Layout::vertical([
+        Constraint::Fill(1),
+        Constraint::Length(height),
+        Constraint::Fill(1),
+    ])
+    .areas(area);
+    let [_, popup, _] = Layout::horizontal([
+        Constraint::Fill(1),
+        Constraint::Length(64),
+        Constraint::Fill(1),
+    ])
+    .areas(middle);
+    frame.render_widget(Clear, popup);
+    let help = Paragraph::new(lines)
+        .block(Block::bordered().title(title))
+        .scroll((app.help_scroll as u16, 0));
+    frame.render_widget(help, popup);
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Instant;
+
+    use ratatui::style::Color;
+    use rexview_core::hunks::DiffLine;
+
+    use super::*;
+    use crate::tui::highlight::Mode;
+
+    fn code_line(kind: LineKind, text: &str) -> CodeLine {
+        CodeLine {
+            line: DiffLine {
+                kind,
+                old: Some(1),
+                new: Some(1),
+                text: text.to_owned(),
+            },
+            colors: Vec::new(),
+            old_colors: None,
+            changed: Vec::new(),
+        }
+    }
+
+    fn text(spans: &[Span]) -> String {
+        spans.iter().map(|span| span.content.as_ref()).collect()
+    }
+
+    #[test]
+    fn long_lines_cost_only_what_fits() {
+        // A minified line: one color range per two characters.
+        let mut line = code_line(LineKind::Added, &"a;".repeat(10_000));
+        line.colors = (0..10_000)
+            .map(|token| (token * 2..token * 2 + 2, Color::Red))
+            .collect();
+        let palette = Palette::new(Mode::Dark);
+        let started = Instant::now();
+        for _ in 0..20 {
+            assert_eq!(
+                text(&code_spans(&line, false, &palette, 80, 0))
+                    .chars()
+                    .count(),
+                80
+            );
+            assert_eq!(
+                text(&code_spans(&line, false, &palette, 80, 19_950))
+                    .chars()
+                    .count(),
+                80
+            );
+        }
+        assert!(
+            started.elapsed().as_secs_f64() < 1.0,
+            "took {:?}",
+            started.elapsed()
+        );
+    }
+
+    #[test]
+    fn long_paths_give_up_their_start() {
+        assert_eq!(keep_end("/work/rexview", 20), "/work/rexview");
+        assert_eq!(keep_end("/private/var/folders/T/.tmpabc", 10), "…T/.tmpabc");
+    }
+
+    #[test]
+    fn carriage_returns_inside_a_line_stay_visible() {
+        let palette = Palette::new(Mode::Dark);
+        let spans = code_spans(
+            &code_line(LineKind::Context, "a\rb\r"),
+            false,
+            &palette,
+            6,
+            0,
+        );
+        assert_eq!(text(&spans), " a·b  ");
+    }
+}

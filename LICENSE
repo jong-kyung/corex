@@ -22,7 +22,7 @@ SOFTWARE.
 
 --------------------------------------------------------------------------------
 
-corex includes portions of Codiff (https://github.com/nkzw-tech/codiff), such as
+rexview includes portions of Codiff (https://github.com/nkzw-tech/codiff), such as
 its walkthrough format, prompts, response schemas, and hunk ids, which are
 distributed under the following license:
 

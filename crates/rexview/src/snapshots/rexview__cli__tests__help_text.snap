@@ -1,0 +1,21 @@
+---
+source: crates/rexview/src/cli.rs
+expression: "Cli::command().render_help().to_string()"
+---
+Review Git changes with narrative LLM walkthroughs inside Rex
+
+Usage: rexview [OPTIONS] [TARGET]...
+
+Arguments:
+  [TARGET]...  What to review: a repository path, a commit, a branch, a `base..head` range, or a pull request as `pr 75`, `#75`, or a URL. Defaults to local changes
+
+Options:
+  -w, --walkthrough              Start an LLM walkthrough; use HEAD when there are no local changes
+      --walkthrough-file <PATH>  Open a pre-authored narrative walkthrough JSON file
+      --agent <AGENT>            Override the agent backend for this session [possible values: codex, claude, pi]
+      --model <MODEL>            Override the model for the selected agent backend
+      --effort <EFFORT>          Override the effort: Codex's or Claude's reasoning effort, or Pi's thinking level
+  -h, --help                     Print help
+  -V, --version                  Print version
+
+Run `rexview install` to open rexview from Rex with shift+cmd+r, and `rexview uninstall` to remove it. `rexview upgrade` replaces rexview with its latest release, and `rexview implode` removes rexview with everything it keeps.

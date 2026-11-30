@@ -343,47 +343,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "corex"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "base64 0.23.1",
- "clap",
- "corex-core",
- "flate2",
- "insta",
- "portable-pty",
- "ratatui",
- "regex",
- "semver",
- "serde",
- "serde_json",
- "sha2 0.11.2",
- "similar 3.2.1",
- "syntect",
- "tar",
- "tempfile",
- "terminal-colorsaurus",
- "toml",
- "two-face",
- "unicode-width",
- "ureq",
- "vt100",
-]
-
-[[package]]
-name = "corex-core"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "insta",
- "libc",
- "regex",
- "serde_json",
- "tempfile",
-]
-
-[[package]]
 name = "cpufeatures"
 version = "0.2.17"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1578,6 +1537,47 @@ name = "regex-syntax"
 version = "0.8.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d902046e6a28a1e4c3cab97258a0ce11e994903f01c2d97a9447a0b3df85f4f6"
+
+[[package]]
+name = "rexview"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "base64 0.23.1",
+ "clap",
+ "flate2",
+ "insta",
+ "portable-pty",
+ "ratatui",
+ "regex",
+ "rexview-core",
+ "semver",
+ "serde",
+ "serde_json",
+ "sha2 0.11.2",
+ "similar 3.2.1",
+ "syntect",
+ "tar",
+ "tempfile",
+ "terminal-colorsaurus",
+ "toml",
+ "two-face",
+ "unicode-width",
+ "ureq",
+ "vt100",
+]
+
+[[package]]
+name = "rexview-core"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "insta",
+ "libc",
+ "regex",
+ "serde_json",
+ "tempfile",
+]
 
 [[package]]
 name = "ring"
