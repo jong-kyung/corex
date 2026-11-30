@@ -1999,27 +1999,6 @@ fn a_range_whose_first_line_left_its_hunk_shows_once_as_outdated() {
 }
 
 #[test]
-fn a_folded_card_stays_folded_when_its_file_is_marked_in_the_tree() {
-    let mut app = walkthrough_app();
-    render(&mut app, 110, 40);
-    // The first stop's card, src/main.rs, folds without being viewed.
-    press(&mut app, KeyCode::Char('z'));
-    assert!(render(&mut app, 110, 40).contains("▸ src/main.rs"));
-    press(&mut app, KeyCode::Char('w'));
-    for _ in 0..4 {
-        if app.selected != 2 {
-            press(&mut app, KeyCode::Char('n'));
-        }
-    }
-    assert_eq!(app.state.files[app.selected].path, "src/main.rs");
-    press(&mut app, KeyCode::Char('v'));
-    press(&mut app, KeyCode::Char('w'));
-    let screen = render(&mut app, 110, 40);
-    assert!(app.marks.files[2]);
-    assert!(screen.contains("▸ src/main.rs"), "{screen}");
-}
-
-#[test]
 fn the_wheel_reads_prose_taller_than_the_screen() {
     let state = review();
     let prose = "A stop with a lot to say. ".repeat(120);
@@ -2057,4 +2036,42 @@ fn the_wheel_reads_prose_taller_than_the_screen() {
     press(&mut app, KeyCode::Char('z'));
     render(&mut app, 110, 12);
     assert!((app.scroll..app.scroll + usize::from(app.diff_area.height)).contains(&app.cursor));
+}
+
+#[test]
+fn narrowing_keeps_the_cursor_in_its_stop() {
+    let mut app = walkthrough_app();
+    render(&mut app, 110, 40);
+    press(&mut app, KeyCode::Char('n'));
+    assert_eq!(app.selected, 1);
+    // The stop's prose wraps to more rows, where the cursor's old offset now lands.
+    render(&mut app, 45, 40);
+    let (start, end) = (app.rows.item_starts[1], app.rows.item_starts[2]);
+    assert_eq!(app.selected, 1);
+    assert!(
+        (start..end).contains(&app.cursor) && matches!(app.rows.rows[app.cursor], Row::Card { .. }),
+        "row {} of the stop's rows {start}..{end}",
+        app.cursor
+    );
+}
+
+#[test]
+fn a_folded_card_stays_folded_when_its_file_is_marked_in_the_tree() {
+    let mut app = walkthrough_app();
+    render(&mut app, 110, 40);
+    // The first stop's card, src/main.rs, folds without being viewed.
+    press(&mut app, KeyCode::Char('z'));
+    assert!(render(&mut app, 110, 40).contains("▸ src/main.rs"));
+    press(&mut app, KeyCode::Char('w'));
+    for _ in 0..4 {
+        if app.selected != 2 {
+            press(&mut app, KeyCode::Char('n'));
+        }
+    }
+    assert_eq!(app.state.files[app.selected].path, "src/main.rs");
+    press(&mut app, KeyCode::Char('v'));
+    press(&mut app, KeyCode::Char('w'));
+    let screen = render(&mut app, 110, 40);
+    assert!(app.marks.files[2]);
+    assert!(screen.contains("▸ src/main.rs"), "{screen}");
 }

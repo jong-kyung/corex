@@ -676,6 +676,28 @@ impl App {
             .filter(|header| *header != self.scroll)
     }
 
+    /// The row a cursor moved onto new rows rests on: the nearest one at or above `row`
+    /// that takes it within the selected item, or else its first, so it stays in the item
+    /// the sidebar shows.
+    fn settle(&self, row: usize) -> usize {
+        let start = self
+            .rows
+            .item_starts
+            .get(self.selected)
+            .copied()
+            .unwrap_or(0);
+        let end = self
+            .rows
+            .item_starts
+            .get(self.selected + 1)
+            .copied()
+            .unwrap_or(self.rows.rows.len());
+        match self.snap(row, false) {
+            at if (start..end).contains(&at) => at,
+            _ => self.snap(start, true),
+        }
+    }
+
     /// The row nearest `row` that the cursor can rest on, looking forward first or
     /// backward first. Only headers, code, and comments take the cursor, since nothing
     /// can be done on the rest, such as a walkthrough's prose.
@@ -1160,7 +1182,7 @@ impl App {
         // The row a selection began at may hold other text now.
         self.selection = None;
         self.rows = rows;
-        self.cursor = self.snap(self.cursor, false);
+        self.cursor = self.settle(self.cursor);
     }
 
     pub fn set_style(&mut self, style: DiffStyle) {
@@ -1327,7 +1349,7 @@ impl App {
         self.scroll = rebase(&self.rows, &active, self.scroll, self.selected);
         self.cursor = rebase(&self.rows, &active, self.cursor, self.selected);
         self.rows = active;
-        self.cursor = self.snap(self.cursor, false);
+        self.cursor = self.settle(self.cursor);
         self.reveal_cursor();
     }
 
@@ -1348,7 +1370,7 @@ impl App {
         self.scroll_x = 0;
         self.reveal_selection = true;
         // The hidden view's cursor was rebased onto rows that may not take it.
-        self.cursor = self.snap(self.cursor, false);
+        self.cursor = self.settle(self.cursor);
         self.reveal_cursor();
     }
 
