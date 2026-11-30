@@ -206,3 +206,26 @@ fn upgrade_help_says_how_to_use_it() {
         "help asks GitHub nothing"
     );
 }
+
+#[test]
+fn upgrade_leaves_rexview_when_the_checksums_name_no_archive_for_it() {
+    let server = Server::start();
+    serve_release(&server, "9.9.9", true, None);
+    server.serve(
+        "/downloads/9.9.9/rexview-checksum.txt",
+        format!("{}  rexview-other.tar.gz\n", "0".repeat(64)),
+    );
+    let dir = TempDir::new().unwrap();
+    let rexview = copy_rexview(dir.path(), "bin/rexview");
+    let output = upgrade(&rexview, &server, &[]);
+    assert!(!output.status.success(), "{output:?}");
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("have none of"),
+        "{output:?}"
+    );
+    let version = Command::new(&rexview).arg("--version").output().unwrap();
+    assert_eq!(
+        stdout(&version),
+        format!("rexview {}\n", env!("CARGO_PKG_VERSION"))
+    );
+}

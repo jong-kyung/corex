@@ -168,12 +168,17 @@ fn replace(agent: &ureq::Agent, release: &Release, version: &Version, file: &Pat
             .with_context(|| format!("The release has no {name}."))
     };
     let archive = get(agent, &url(&name)?, MAX_ARCHIVE)?;
-    let sums = get(agent, &url(&format!("{name}.sha256"))?, MAX_METADATA)?;
+    // One file has every archive's checksum, a line of the checksum and the name.
+    let sums = get(agent, &url("rexview-checksum.txt")?, MAX_METADATA)?;
     let expected = String::from_utf8_lossy(&sums)
-        .split_whitespace()
-        .next()
-        .unwrap_or_default()
-        .to_lowercase();
+        .lines()
+        .find_map(
+            |line| match line.split_whitespace().collect::<Vec<_>>()[..] {
+                [sum, file] if file == name => Some(sum.to_lowercase()),
+                _ => None,
+            },
+        )
+        .with_context(|| format!("The release's checksums have none of {name}."))?;
     let actual: String = Sha256::digest(&archive)
         .iter()
         .map(|byte| format!("{byte:02x}"))

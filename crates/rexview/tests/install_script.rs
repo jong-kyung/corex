@@ -33,17 +33,20 @@ fn release_of(program: &[u8]) -> TempDir {
             .status()
             .unwrap();
         assert!(packed.success());
-        let sum = Command::new("sh")
-            .arg("-c")
-            .arg(r#"(sha256sum "$1" 2>/dev/null || shasum -a 256 "$1") > "$1.sha256""#)
-            .arg("sh")
-            .arg(&asset)
-            .current_dir(dir.path())
-            .status()
-            .unwrap();
-        assert!(sum.success());
     }
+    let sums = Command::new("sh")
+        .arg("-c")
+        .arg("(sha256sum rexview-*.tar.gz 2>/dev/null || shasum -a 256 rexview-*.tar.gz) > rexview-checksum.txt")
+        .current_dir(dir.path())
+        .status()
+        .unwrap();
+    assert!(sums.success());
     dir
+}
+
+/// Puts `text` in place of the release's checksum file.
+fn write_checksums(release: &Path, text: &str) {
+    std::fs::write(release.join("rexview-checksum.txt"), text).unwrap();
 }
 
 /// Runs install.sh against `release`, with `env` besides.
@@ -80,15 +83,18 @@ fn installs_the_release_for_this_machine_in_local_bin() {
 #[test]
 fn installs_nothing_that_fails_its_checksum() {
     let release = release();
-    for entry in std::fs::read_dir(release.path()).unwrap() {
-        let path = entry.unwrap().path();
-        if path
-            .extension()
-            .is_some_and(|extension| extension == "sha256")
-        {
-            std::fs::write(&path, format!("{} -\n", "0".repeat(64))).unwrap();
-        }
-    }
+    let sums = std::fs::read_to_string(release.path().join("rexview-checksum.txt")).unwrap();
+    let wrong: String = sums
+        .lines()
+        .map(|line| {
+            format!(
+                "{}  {}\n",
+                "0".repeat(64),
+                line.split_whitespace().nth(1).unwrap()
+            )
+        })
+        .collect();
+    write_checksums(release.path(), &wrong);
     let home = TempDir::new().unwrap();
     let output = install(release.path(), home.path(), &[]);
     assert!(!output.status.success());
@@ -149,15 +155,7 @@ fn installs_no_rexview_of_another_version_than_asked_for() {
 fn installs_nothing_when_the_checksum_cant_be_worked_out() {
     let release = release();
     // An empty checksum file, and a sha256sum that fails without a word.
-    for entry in std::fs::read_dir(release.path()).unwrap() {
-        let path = entry.unwrap().path();
-        if path
-            .extension()
-            .is_some_and(|extension| extension == "sha256")
-        {
-            std::fs::write(path, "").unwrap();
-        }
-    }
+    write_checksums(release.path(), "");
     let tools = TempDir::new().unwrap();
     let failing = tools.path().join("sha256sum");
     std::fs::write(&failing, "#!/bin/sh\nexit 1\n").unwrap();
@@ -175,4 +173,24 @@ fn installs_nothing_when_the_checksum_cant_be_worked_out() {
     let output = install(release.path(), home.path(), &[("PATH", &path)]);
     assert!(!output.status.success(), "{output:?}");
     assert!(!home.path().join(".local/bin/rexview").exists());
+}
+
+#[test]
+fn installs_nothing_the_checksum_file_has_no_line_for() {
+    let release = release();
+    let sums = std::fs::read_to_string(release.path().join("rexview-checksum.txt")).unwrap();
+    // Every line but this machine's, whose archive name each other one ends like.
+    let others: String = sums
+        .lines()
+        .map(|line| line.replace(".tar.gz", ".zip") + "\n")
+        .collect();
+    write_checksums(release.path(), &others);
+    let home = TempDir::new().unwrap();
+    let output = install(release.path(), home.path(), &[]);
+    assert!(!output.status.success(), "{output:?}");
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("no checksum"),
+        "{output:?}"
+    );
+    assert!(!home.path().join(".local/bin").exists());
 }

@@ -150,14 +150,11 @@ jobs:
           mkdir pack
           cp "target/$TARGET/release/rexview" LICENSE README.md pack/
           ./pack/rexview --version
-          asset="rexview-$TARGET.tar.gz"
-          tar -czf "$asset" -C pack .
-          (sha256sum "$asset" 2>/dev/null || shasum -a 256 "$asset") > "$asset.sha256"
-          cat "$asset.sha256"
+          tar -czf "rexview-$TARGET.tar.gz" -C pack .
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: rexview-${{ matrix.target }}
-          path: rexview-${{ matrix.target }}.tar.gz*
+          path: rexview-${{ matrix.target }}.tar.gz
           if-no-files-found: error
 
   # Nothing is tagged or published until a reviewer approves this job in the release
@@ -198,6 +195,15 @@ jobs:
           pattern: rexview-*
           path: dist
           merge-multiple: true
+      # One file holds every archive's checksum, which install.sh, rexview upgrade, and
+      # the Homebrew formula read.
+      - name: Write the checksums
+        if: needs.check.outputs.resume != 'true'
+        working-directory: dist
+        run: |
+          set -euo pipefail
+          sha256sum rexview-*.tar.gz > rexview-checksum.txt
+          cat rexview-checksum.txt
 
       # A release made before, by this run's first attempt or by an earlier run, stays,
       # and the formula takes its checksums, which an archive built again wouldn't match.
@@ -226,7 +232,7 @@ jobs:
               ;;
           esac
           rm -rf dist
-          gh release download "v$VERSION" --repo "$GITHUB_REPOSITORY" --pattern '*.sha256' --dir dist
+          gh release download "v$VERSION" --repo "$GITHUB_REPOSITORY" --pattern rexview-checksum.txt --dir dist
 
       # crates.io trusts this workflow in the release environment, so there is no token
       # to keep. rexview-core goes first, since rexview takes it from crates.io, and a

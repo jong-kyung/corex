@@ -49,13 +49,13 @@ trap 'rm -rf "$scratch"' EXIT
 
 echo "Downloading $base/$asset"
 curl -fsSL "$base/$asset" -o "$scratch/$asset" || fail "Could not download $asset."
-curl -fsSL "$base/$asset.sha256" -o "$scratch/$asset.sha256" ||
-  fail "Could not download the checksum of $asset."
-expected="$(cut -d ' ' -f 1 <"$scratch/$asset.sha256")"
+curl -fsSL "$base/rexview-checksum.txt" -o "$scratch/rexview-checksum.txt" ||
+  fail "Could not download the release's checksums."
+expected="$(awk -v name="$asset" '$2 == name { print $1 }' "$scratch/rexview-checksum.txt")"
 actual="$(sha256 "$scratch/$asset")"
 # A pipe hides the hash program's failure, so an empty sum must not match an empty file.
 is_sum() { printf '%s' "$1" | grep -Eqx '[0-9a-f]{64}'; }
-is_sum "$expected" || fail "$asset.sha256 holds no checksum, so nothing was installed."
+is_sum "$expected" || fail "rexview-checksum.txt has no checksum of $asset, so nothing was installed."
 is_sum "$actual" || fail "The checksum of $asset couldn't be worked out, so nothing was installed."
 [ "$actual" = "$expected" ] ||
   fail "$asset doesn't match its checksum, so nothing was installed."

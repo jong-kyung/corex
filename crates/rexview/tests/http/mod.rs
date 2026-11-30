@@ -110,14 +110,14 @@ pub fn serve_release_reporting(
     let name = archive_name();
     let at = |file: &str| format!("/downloads/{version}/{file}");
     server.serve(&at(&name), archive);
-    server.serve(&at(&format!("{name}.sha256")), format!("{sum}  {name}\n"));
+    server.serve(&at("rexview-checksum.txt"), format!("{sum}  {name}\n"));
     let release = serde_json::json!({
         "tag_name": format!("v{version}"),
         "assets": [
             { "name": name, "browser_download_url": format!("{}{}", server.url, at(&name)) },
             {
-                "name": format!("{name}.sha256"),
-                "browser_download_url": format!("{}{}", server.url, at(&format!("{name}.sha256"))),
+                "name": "rexview-checksum.txt",
+                "browser_download_url": format!("{}{}", server.url, at("rexview-checksum.txt")),
             },
         ],
     });
