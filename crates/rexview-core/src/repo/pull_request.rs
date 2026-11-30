@@ -794,6 +794,25 @@ async fn gh(root: &Path, args: &[&str], input: Option<&[u8]>) -> Result<Vec<u8>>
     run_gh(&program, root, args, input, GH_TIMEOUT).await
 }
 
+/// The process group a gh call started, stopped when the call is dropped, as when
+/// another part of a review fails first, since dropping gh stops only gh itself.
+struct Group(Option<libc::pid_t>);
+
+impl Group {
+    fn stop(&self) {
+        if let Some(group) = self.0 {
+            // SAFETY: kill only sends a signal, to the group this call started.
+            unsafe { libc::kill(-group, libc::SIGKILL) };
+        }
+    }
+}
+
+impl Drop for Group {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
 /// Runs `program api` with `args`, stopping it after `timeout`.
 async fn run_gh(
     program: &str,
@@ -824,16 +843,13 @@ async fn run_gh(
             _ => anyhow!("could not run gh: {error}"),
         })?;
     // Never 0, which would signal rexview's own group.
-    let group = child
-        .id()
-        .and_then(|id| libc::pid_t::try_from(id).ok())
-        .filter(|group| *group > 0);
-    let stop_group = || {
-        if let Some(group) = group {
-            // SAFETY: kill only sends a signal, to the group this call started.
-            unsafe { libc::kill(-group, libc::SIGKILL) };
-        }
-    };
+    let group = Group(
+        child
+            .id()
+            .and_then(|id| libc::pid_t::try_from(id).ok())
+            .filter(|group| *group > 0),
+    );
+    let stop_group = || group.stop();
     let (stdin, stdout, stderr) = (child.stdin.take(), child.stdout.take(), child.stderr.take());
     let write = async {
         if let (Some(input), Some(mut stdin)) = (input, stdin) {
@@ -1301,6 +1317,50 @@ mod tests {
             started.elapsed() < Duration::from_secs(2),
             "{:?}",
             started.elapsed()
+        );
+    }
+
+    #[tokio::test]
+    async fn a_reading_dropped_midway_stops_what_gh_started() {
+        let directory = tempfile::tempdir().unwrap();
+        let program = directory.path().join("gh");
+        let pid = directory.path().join("pid");
+        // A wrapper that runs the request without exec, as a script around gh may.
+        std::fs::write(
+            &program,
+            format!(
+                "#!/bin/sh\nsleep 30 &\necho $! > '{}'\nwait\n",
+                pid.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(
+            &program,
+            std::os::unix::fs::PermissionsExt::from_mode(0o755),
+        )
+        .unwrap();
+        // Dropped before gh answers, as when another part of a review fails first.
+        let reading = run_gh(
+            program.to_str().unwrap(),
+            directory.path(),
+            &["repos/o/r/pulls/1"],
+            None,
+            Duration::from_secs(60),
+        );
+        assert!(
+            tokio::time::timeout(Duration::from_millis(500), reading)
+                .await
+                .is_err()
+        );
+        let pid = std::fs::read_to_string(pid).unwrap();
+        std::thread::sleep(Duration::from_millis(200));
+        let alive = Command::new("kill")
+            .args(["-0", pid.trim()])
+            .status()
+            .unwrap();
+        assert!(
+            !alive.success(),
+            "the request the wrapper started still runs"
         );
     }
 }
