@@ -1499,3 +1499,36 @@ fn quitting_says_when_a_retried_comment_fails_again() {
     let said = output[restored..].contains("Could not send to GitHub");
     assert!(said, "{:?}", &output[restored..]);
 }
+
+#[test]
+fn a_comment_being_written_outlives_the_refresh_a_sent_one_asks_for() {
+    let repo = review();
+    repo.git(&["remote", "add", "origin", "git@github.com:owner/repo.git"]);
+    let gh = fake_gh();
+    std::fs::write(gh.path().join("slow"), "").unwrap();
+    let state_home = TempDir::new().unwrap();
+    let mut session = open_pull_request(&repo, &gh, &state_home, &[]);
+    session.wait_for("fn pr() {}");
+    session.send(b"jc");
+    session.wait_for("Comment on src/app.rs:1");
+    session.send(b"First\r");
+    session.wait_for("\u{270e} draft: First");
+    session.send(b"jP");
+    session.wait_for("Sending to GitHub");
+    // GitHub has the comment once it is sent, so the refresh sees a changed review.
+    std::fs::write(
+        gh.path().join("comments.json"),
+        r#"[[{"id":1,"user":{"login":"me"},"body":"First","path":"src/app.rs","line":1,"side":"RIGHT"}]]"#,
+    )
+    .unwrap();
+    // A second comment, begun while the first is on its way.
+    session.send(b"kc");
+    session.wait_for("Comment on src/app.rs:1");
+    session.send(b"Half written");
+    let screen = session.wait_until("the first sent", |frame| frame.contains("Comment sent."));
+    assert!(screen.contains("Half written"), "{screen}");
+    session.send(b"\r");
+    session.wait_for("\u{270e} draft: Half written");
+    session.send(b"q");
+    assert!(session.wait_exit().success());
+}
