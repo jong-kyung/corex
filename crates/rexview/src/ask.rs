@@ -180,7 +180,6 @@ fn truncate(text: &str) -> String {
     }
 }
 
-/// An agent answering one question.
 pub struct Asking {
     /// The question it answers, which its answer carries back.
     id: u64,
@@ -220,8 +219,6 @@ impl Asking {
 }
 
 impl Drop for Asking {
-    /// Stops the agent, and what it started, when the question is replaced or rexview
-    /// quits.
     fn drop(&mut self) {
         self.task.abort();
     }

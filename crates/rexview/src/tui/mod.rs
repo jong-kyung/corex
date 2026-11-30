@@ -579,7 +579,8 @@ async fn review(
                 Err(mpsc::TryRecvError::Empty) => {}
             }
         }
-        // An agent's time at work shows as it passes, so the loop redraws on a clock then.
+        // An agent's time at work shows in seconds as it passes, so the loop redraws each
+        // second then.
         let agent_working = session.generation.is_some() || session.asking.is_some();
         tokio::select! {
             key = keys.next() => match key {
@@ -590,7 +591,7 @@ async fn review(
                 None => app.quit = true,
             },
             () = WAKE.notified() => {}
-            () = tokio::time::sleep(Duration::from_millis(250)), if agent_working => {}
+            () = tokio::time::sleep(Duration::from_secs(1)), if agent_working => {}
         }
     }
     Ok(())

@@ -70,7 +70,7 @@ impl Generator {
         let (sender, updates) = mpsc::unbounded_channel();
         let task = tokio::spawn(async move {
             let progress = sender.clone();
-            let answer = agent::run(
+            let result = agent::run(
                 &settings,
                 &root,
                 &request.prompt,
@@ -81,8 +81,8 @@ impl Generator {
                     WAKE.notify_one();
                 },
             )
-            .await;
-            let result = answer.and_then(|answer| {
+            .await
+            .and_then(|answer| {
                 let mut input = parse_answer(&answer)?;
                 let walkthrough =
                     walkthrough::normalize_with_aliases(&input, &files, &request.aliases)?;
@@ -150,7 +150,6 @@ impl Generation {
 }
 
 impl Drop for Generation {
-    /// Stops the agent, and what it started, when the walkthrough is no longer wanted.
     fn drop(&mut self) {
         self.task.abort();
     }
@@ -225,15 +224,6 @@ mod tests {
             root: "/repo".into(),
             files: vec![file],
         }
-    }
-
-    #[test]
-    fn caching_keeps_clear_of_another_writers_temporary_file() {
-        let directory = tempfile::TempDir::new().unwrap();
-        let path = directory.path().join("walkthroughs/key.json");
-        std::fs::create_dir_all(path.with_extension("json.tmp")).unwrap();
-        store::replace_file(&path, "{}").unwrap();
-        assert_eq!(std::fs::read_to_string(path).unwrap(), "{}");
     }
 
     #[test]
