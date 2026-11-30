@@ -1585,35 +1585,48 @@ fi"#,
     assert!(session.wait_exit().success());
 }
 
-#[test]
-fn a_refresh_that_changes_only_comments_lets_the_agent_finish() {
+/// An agent that answers "Run N" for its Nth run, the first at once and the others once
+/// `go` exists, with gh and the agent set up for pull request 7.
+fn pull_request_agent() -> (Repo, TempDir, TempDir, TempDir) {
     let repo = review();
     repo.git(&["remote", "add", "origin", "git@github.com:owner/repo.git"]);
-    let gh = fake_gh();
     let claude = fake_claude(
         r#"d=$(dirname "$0")
 n=$(( $(cat "$d/count" 2>/dev/null || echo 0) + 1 ))
 echo $n > "$d/count"
-while [ ! -e "$d/go" ]; do sleep 0.05; done
+[ "$n" -gt 1 ] || [ -e "$d/wait" ] && while [ ! -e "$d/go" ]; do sleep 0.05; done
 echo "{\"type\":\"result\",\"is_error\":false,\"result\":\"\",\"structured_output\":{\"version\":4,\"kind\":\"narrative\",\"title\":\"T\",\"focus\":\"F.\",\"chapters\":[{\"id\":\"c\",\"title\":\"Core\",\"icon\":\"path\",\"blurb\":\"B.\",\"stops\":[{\"id\":\"s1\",\"title\":\"Run $n\",\"importance\":\"normal\",\"prose\":\"P.\",\"hunkIds\":[\"h1\"]}]}]}}""#,
     );
-    let state_home = TempDir::new().unwrap();
-    let (gh_program, claude_program) = (gh.path().join("gh"), claude.path().join("claude"));
+    (repo, fake_gh(), claude, TempDir::new().unwrap())
+}
+
+fn start_pull_request_agent(
+    repo: &Repo,
+    gh: &TempDir,
+    claude: &TempDir,
+    state: &TempDir,
+) -> Session {
+    let (gh, claude) = (gh.path().join("gh"), claude.path().join("claude"));
     let env = [
-        ("REXVIEW_GH_PATH", gh_program.to_str().unwrap()),
-        ("REXVIEW_CLAUDE_PATH", claude_program.to_str().unwrap()),
+        ("REXVIEW_GH_PATH", gh.to_str().unwrap()),
+        ("REXVIEW_CLAUDE_PATH", claude.to_str().unwrap()),
     ];
-    let mut session = Session::start_with(&repo, &["-w", "#7"], None, &state_home, &env);
+    Session::start_with(repo, &["-w", "#7"], None, state, &env)
+}
+
+const ONE_COMMENT: &str = r#"[[{"id":1,"user":{"login":"me"},"body":"First","path":"src/app.rs","line":1,"side":"RIGHT"}]]"#;
+
+#[test]
+fn a_refresh_that_changes_only_comments_lets_the_agent_finish() {
+    let (repo, gh, claude, state) = pull_request_agent();
+    std::fs::write(claude.path().join("wait"), "").unwrap();
+    let mut session = start_pull_request_agent(&repo, &gh, &claude, &state);
     session.wait_for("Writing a walkthrough");
     session.send(b"jc");
     session.wait_for("Comment on src/app.rs:1");
     session.send(b"First\r");
     session.wait_for("\u{270e} draft: First");
-    std::fs::write(
-        gh.path().join("comments.json"),
-        r#"[[{"id":1,"user":{"login":"me"},"body":"First","path":"src/app.rs","line":1,"side":"RIGHT"}]]"#,
-    )
-    .unwrap();
+    std::fs::write(gh.path().join("comments.json"), ONE_COMMENT).unwrap();
     session.send(b"jP");
     // The refresh after sending shows the comment GitHub has now, and the diff is the same.
     session.wait_for("me: First");
@@ -1621,6 +1634,45 @@ echo "{\"type\":\"result\",\"is_error\":false,\"result\":\"\",\"structured_outpu
     session.wait_for("Run 1");
     let runs = std::fs::read_to_string(claude.path().join("count")).unwrap();
     assert_eq!(runs.trim(), "1", "the agent wasn't started again");
+    session.send(b"q");
+    assert!(session.wait_exit().success());
+}
+
+#[test]
+fn a_refresh_keeps_an_agent_rewriting_the_walkthrough_on_screen() {
+    let (repo, gh, claude, state) = pull_request_agent();
+    let mut session = start_pull_request_agent(&repo, &gh, &claude, &state);
+    session.wait_for("Run 1");
+    session.send(b"R");
+    session.wait_for("Writing a walkthrough");
+    std::fs::write(gh.path().join("comments.json"), ONE_COMMENT).unwrap();
+    session.send(b"r");
+    let screen = session.wait_for("me: First");
+    assert!(
+        screen.contains("Writing a walkthrough"),
+        "the agent's progress still shows:\n{screen}"
+    );
+    std::fs::write(claude.path().join("go"), "").unwrap();
+    session.wait_for("Run 2");
+    session.send(b"q");
+    assert!(session.wait_exit().success());
+}
+
+#[test]
+fn a_refresh_that_changes_the_pull_requests_title_writes_the_walkthrough_again() {
+    let (repo, gh, claude, state) = pull_request_agent();
+    let mut session = start_pull_request_agent(&repo, &gh, &claude, &state);
+    session.wait_for("Run 1");
+    // The title is part of what the agent is told, though the files are the same.
+    let pull = std::fs::read_to_string(gh.path().join("pull.json")).unwrap();
+    std::fs::write(
+        gh.path().join("pull.json"),
+        pull.replace("Name the top", "Rename the top"),
+    )
+    .unwrap();
+    std::fs::write(claude.path().join("go"), "").unwrap();
+    session.send(b"r");
+    session.wait_for("Run 2");
     session.send(b"q");
     assert!(session.wait_exit().success());
 }
