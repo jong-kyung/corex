@@ -22,7 +22,10 @@ use anyhow::{Context, Result};
 use crossterm::event::EventStream;
 use futures_util::StreamExt;
 use ratatui::DefaultTerminal;
-use ratatui::crossterm::event::{DisableMouseCapture, EnableMouseCapture, Event, KeyEventKind};
+use ratatui::crossterm::event::{
+    DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture, Event,
+    KeyEventKind,
+};
 use ratatui::crossterm::execute;
 use ratatui::crossterm::terminal::{
     self, BeginSynchronizedUpdate, EndSynchronizedUpdate, EnterAlternateScreen,
@@ -93,13 +96,14 @@ pub async fn run(
     // Ask before raw mode starts, so the terminal's answer isn't read as keys.
     let mode = config.theme.mode().unwrap_or_else(highlight::Mode::detect);
     let mut terminal = ratatui::try_init()?;
-    // ratatui's panic hook restores the screen but not mouse reporting.
+    // ratatui's panic hook restores the screen but not mouse reporting or pasting.
     let hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
-        let _ = execute!(stdout(), DisableMouseCapture);
+        let _ = execute!(stdout(), DisableMouseCapture, DisableBracketedPaste);
         hook(info);
     }));
-    let result = match execute!(stdout(), EnableMouseCapture) {
+    // A paste comes marked, so its lines can't submit text or press keys.
+    let result = match execute!(stdout(), EnableMouseCapture, EnableBracketedPaste) {
         Ok(()) => {
             let mut app = App::new(state, label, style, keymap, mode, None, viewed);
             app.can_regenerate = matches!(narrative, Narrative::Agent(_));
@@ -134,7 +138,7 @@ pub async fn run(
         }
         Err(error) => Err(error.into()),
     };
-    let _ = execute!(stdout(), DisableMouseCapture);
+    let _ = execute!(stdout(), DisableMouseCapture, DisableBracketedPaste);
     ratatui::restore();
     for failure in result? {
         eprintln!("rexview: {}", text::printable(&failure));
@@ -592,6 +596,7 @@ async fn review(
             key = keys.next() => match key {
                 Some(Ok(Event::Key(key))) if key.kind == KeyEventKind::Press => app.handle_key(key),
                 Some(Ok(Event::Mouse(mouse))) => app.handle_mouse(mouse),
+                Some(Ok(Event::Paste(text))) => app.paste(&text),
                 Some(Ok(_)) => {}
                 Some(Err(error)) => return Err(error.into()),
                 None => app.quit = true,
@@ -629,7 +634,12 @@ fn edit_externally(screen: &mut DefaultTerminal, text: &str) -> Result<String> {
     // The same terminal goes back to the shell's screen and returns, which keeps it
     // from asking the terminal where its cursor is.
     terminal::disable_raw_mode()?;
-    execute!(stdout(), DisableMouseCapture, LeaveAlternateScreen)?;
+    execute!(
+        stdout(),
+        DisableMouseCapture,
+        DisableBracketedPaste,
+        LeaveAlternateScreen
+    )?;
     let editor = ["VISUAL", "EDITOR"]
         .iter()
         .find_map(|name| {
@@ -651,6 +661,7 @@ fn edit_externally(screen: &mut DefaultTerminal, text: &str) -> Result<String> {
         stdout(),
         EnterAlternateScreen,
         EnableMouseCapture,
+        EnableBracketedPaste,
         terminal::Clear(terminal::ClearType::All)
     )?;
     // Emptying both buffers makes the next frame draw every cell. Terminal::clear would

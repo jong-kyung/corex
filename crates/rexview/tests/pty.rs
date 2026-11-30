@@ -2059,3 +2059,32 @@ fn quitting_says_when_a_sent_draft_couldnt_be_cleared() {
     assert!(exited.success());
     session.wait_for_output("drafts couldn't be saved");
 }
+
+#[test]
+fn pasted_lines_go_into_the_text_box() {
+    let repo = review();
+    repo.git(&["remote", "add", "origin", "git@github.com:owner/repo.git"]);
+    let gh = fake_gh();
+    let state_home = TempDir::new().unwrap();
+    let mut session = open_pull_request(&repo, &gh, &state_home, &[]);
+    session.wait_for("fn pr() {}");
+    session.send(b"jc");
+    session.wait_for("Comment on src/app.rs:1");
+    // Two lines, the second a key that would quit, pasted as a terminal sends them once
+    // rexview asks for pastes to be marked.
+    session.send(b"\x1b[200~First line\r\nq\x1b[201~");
+    session.wait_for("First line q");
+    session.send(b"\r");
+    session.wait_for("\u{270e} draft: First line q");
+    // Pasted outside a text box, it does nothing.
+    session.send(b"\x1b[200~q\x1b[201~");
+    session.send(b"?");
+    session.wait_for("Keys ·");
+    session.send(b"?q");
+    assert!(session.wait_exit().success());
+    let output = String::from_utf8_lossy(&session.output_after_exit()).into_owned();
+    assert!(
+        output.contains("\x1b[?2004h"),
+        "rexview asks for pastes to be marked"
+    );
+}
