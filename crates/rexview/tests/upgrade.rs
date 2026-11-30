@@ -187,3 +187,22 @@ fn upgrade_leaves_rexview_when_the_release_holds_another_version() {
         format!("rexview {}\n", env!("CARGO_PKG_VERSION"))
     );
 }
+
+#[test]
+fn upgrade_help_says_how_to_use_it() {
+    let server = Server::start();
+    let dir = TempDir::new().unwrap();
+    let rexview = copy_rexview(dir.path(), "bin/rexview");
+    for flag in ["--help", "-h"] {
+        let output = upgrade(&rexview, &server, &[flag]);
+        assert!(output.status.success(), "{output:?}");
+        assert!(
+            stdout(&output).starts_with("Usage: rexview upgrade [VERSION] [--check]"),
+            "{output:?}"
+        );
+    }
+    assert!(
+        server.asked.lock().unwrap().is_empty(),
+        "help asks GitHub nothing"
+    );
+}
