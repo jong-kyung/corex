@@ -57,11 +57,17 @@ expected="$(cut -d ' ' -f 1 <"$scratch/$asset.sha256")"
 
 tar -xzf "$scratch/$asset" -C "$scratch"
 mkdir -p "$directory"
-# Moved into place, so a rexview that is running keeps its file until it quits.
-cp "$scratch/rexview" "$directory/rexview.new"
-chmod 755 "$directory/rexview.new"
-mv -f "$directory/rexview.new" "$directory/rexview"
-echo "Installed $("$directory/rexview" --version) in $directory"
+# Staged beside the installed rexview under a name of its own, checked to run, and then
+# moved into place, so a rexview that doesn't run never replaces one that does, and a
+# rexview that is running keeps its file until it quits.
+staged="$(mktemp "$directory/.rexview.XXXXXX")"
+trap 'rm -rf "$scratch"; rm -f "$staged"' EXIT
+cp "$scratch/rexview" "$staged"
+chmod 755 "$staged"
+version="$("$staged" --version 2>&1)" ||
+  fail "The rexview in $asset doesn't run here, so the installed one stays: $version"
+mv -f "$staged" "$directory/rexview"
+echo "Installed $version in $directory"
 
 case ":$PATH:" in
   *":$directory:"*) ;;

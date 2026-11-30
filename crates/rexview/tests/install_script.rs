@@ -8,8 +8,18 @@ use tempfile::TempDir;
 
 /// A release with an archive for every platform, each holding this build of rexview.
 fn release() -> TempDir {
+    release_of(&std::fs::read(env!("CARGO_BIN_EXE_rexview")).unwrap())
+}
+
+/// A release whose archives hold `program` as rexview.
+fn release_of(program: &[u8]) -> TempDir {
     let dir = TempDir::new().unwrap();
-    std::fs::copy(env!("CARGO_BIN_EXE_rexview"), dir.path().join("rexview")).unwrap();
+    std::fs::write(dir.path().join("rexview"), program).unwrap();
+    std::fs::set_permissions(
+        dir.path().join("rexview"),
+        std::os::unix::fs::PermissionsExt::from_mode(0o755),
+    )
+    .unwrap();
     for target in [
         "aarch64-apple-darwin",
         "x86_64-apple-darwin",
@@ -82,4 +92,29 @@ fn installs_nothing_that_fails_its_checksum() {
     assert!(!output.status.success());
     assert!(String::from_utf8_lossy(&output.stderr).contains("doesn't match its checksum"));
     assert!(!home.path().join(".local/bin").exists());
+}
+
+#[test]
+fn keeps_the_installed_rexview_when_the_new_one_doesnt_run() {
+    let release = release_of(b"#!/bin/sh\nexit 3\n");
+    let home = TempDir::new().unwrap();
+    let bin = home.path().join(".local/bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let installed = bin.join("rexview");
+    std::fs::write(&installed, "#!/bin/sh\necho rexview 0.0.1\n").unwrap();
+    let output = install(release.path(), home.path());
+    assert!(!output.status.success(), "{output:?}");
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("doesn't run"),
+        "{output:?}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&installed).unwrap(),
+        "#!/bin/sh\necho rexview 0.0.1\n"
+    );
+    let left: Vec<_> = std::fs::read_dir(&bin)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert_eq!(left, ["rexview"], "nothing staged is left");
 }
