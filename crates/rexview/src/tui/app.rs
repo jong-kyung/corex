@@ -516,6 +516,18 @@ impl App {
         });
     }
 
+    /// Takes pasted text into the text box, on one line as the box shows it and without
+    /// control characters other than tabs, as typing gives it. Pasted anywhere else, it
+    /// does nothing, so its letters can't act as keys.
+    pub fn paste(&mut self, text: &str) {
+        if let Some(composer) = &mut self.composer {
+            let line = text.replace("\r\n", " ").replace(['\r', '\n'], " ");
+            composer
+                .text
+                .extend(line.chars().filter(|c| *c == '\t' || !c.is_control()));
+        }
+    }
+
     /// Takes a key while a question is being written.
     fn compose(&mut self, key: KeyEvent) {
         let Some(composer) = &mut self.composer else {
@@ -1036,9 +1048,7 @@ impl App {
     /// anew, meanwhile stays.
     pub fn sent(&mut self, send: Send, drafts: &[Draft]) {
         self.send_error = None;
-        for draft in drafts {
-            self.drafts.sent(draft);
-        }
+        self.drafts.sent(drafts);
         let message = match (send, self.drafts.drafts.len()) {
             (Send::Comment(_), _) => "Comment sent.".to_owned(),
             (Send::Review { .. }, 0) => "Review submitted.".to_owned(),
