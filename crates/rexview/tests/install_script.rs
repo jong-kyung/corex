@@ -47,6 +47,10 @@ fn release_of(program: &[u8]) -> TempDir {
 }
 
 fn install(release: &Path, home: &Path) -> Output {
+    install_with(release, home, &[])
+}
+
+fn install_with(release: &Path, home: &Path, env: &[(&str, &str)]) -> Output {
     let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../install.sh");
     Command::new("sh")
         .arg(script)
@@ -58,6 +62,7 @@ fn install(release: &Path, home: &Path) -> Output {
             "REXVIEW_DOWNLOAD_URL",
             format!("file://{}", release.display()),
         )
+        .envs(env.iter().copied())
         .output()
         .unwrap()
 }
@@ -117,4 +122,36 @@ fn keeps_the_installed_rexview_when_the_new_one_doesnt_run() {
         .map(|entry| entry.unwrap().file_name())
         .collect();
     assert_eq!(left, ["rexview"], "nothing staged is left");
+}
+
+#[test]
+fn installs_nothing_when_the_checksum_cant_be_worked_out() {
+    let release = release();
+    // An empty checksum file, and a sha256sum that fails without a word.
+    for entry in std::fs::read_dir(release.path()).unwrap() {
+        let path = entry.unwrap().path();
+        if path
+            .extension()
+            .is_some_and(|extension| extension == "sha256")
+        {
+            std::fs::write(path, "").unwrap();
+        }
+    }
+    let tools = TempDir::new().unwrap();
+    let failing = tools.path().join("sha256sum");
+    std::fs::write(&failing, "#!/bin/sh\nexit 1\n").unwrap();
+    std::fs::set_permissions(
+        &failing,
+        std::os::unix::fs::PermissionsExt::from_mode(0o755),
+    )
+    .unwrap();
+    let path = format!(
+        "{}:{}",
+        tools.path().display(),
+        std::env::var("PATH").unwrap()
+    );
+    let home = TempDir::new().unwrap();
+    let output = install_with(release.path(), home.path(), &[("PATH", &path)]);
+    assert!(!output.status.success(), "{output:?}");
+    assert!(!home.path().join(".local/bin/rexview").exists());
 }

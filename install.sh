@@ -52,7 +52,12 @@ curl -fsSL "$base/$asset" -o "$scratch/$asset" || fail "Could not download $asse
 curl -fsSL "$base/$asset.sha256" -o "$scratch/$asset.sha256" ||
   fail "Could not download the checksum of $asset."
 expected="$(cut -d ' ' -f 1 <"$scratch/$asset.sha256")"
-[ "$(sha256 "$scratch/$asset")" = "$expected" ] ||
+actual="$(sha256 "$scratch/$asset")"
+# A pipe hides the hash program's failure, so an empty sum must not match an empty file.
+is_sum() { printf '%s' "$1" | grep -Eqx '[0-9a-f]{64}'; }
+is_sum "$expected" || fail "$asset.sha256 holds no checksum, so nothing was installed."
+is_sum "$actual" || fail "The checksum of $asset couldn't be worked out, so nothing was installed."
+[ "$actual" = "$expected" ] ||
   fail "$asset doesn't match its checksum, so nothing was installed."
 
 tar -xzf "$scratch/$asset" -C "$scratch"
