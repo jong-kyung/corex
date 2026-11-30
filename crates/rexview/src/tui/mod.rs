@@ -494,6 +494,10 @@ fn event_loop(
             || app.input.is_some()
             || app.pick.is_some()
             || session.palette.is_some();
+        // A reading that is in goes first, so a refresh asked for meanwhile can start now.
+        if !typing {
+            session.take_refreshed(&mut app);
+        }
         // GitHub must have the marks the reviewer made before it is asked for them again,
         // and one reading at a time is enough.
         let refreshable =
@@ -501,9 +505,6 @@ fn event_loop(
         if refreshable {
             app.refresh = false;
             session.start_refresh(&mut app);
-        }
-        if !typing {
-            session.take_refreshed(&mut app);
         }
         if std::mem::take(&mut app.regenerate)
             && let Narrative::Agent(generator) = &session.narrative

@@ -1786,3 +1786,37 @@ fn a_mark_made_while_a_pull_request_refreshes_stays() {
     session.send(b"q");
     assert!(session.wait_exit().success());
 }
+
+#[test]
+fn a_refresh_asked_for_while_another_is_read_runs_without_a_key() {
+    let repo = review();
+    repo.git(&["remote", "add", "origin", "git@github.com:owner/repo.git"]);
+    let gh = fake_gh();
+    let state_home = TempDir::new().unwrap();
+    let mut session = open_pull_request(&repo, &gh, &state_home, &[]);
+    session.wait_for("fn pr() {}");
+    let stall = gh.path().join("stall");
+    std::fs::write(&stall, "").unwrap();
+    session.send(b"r");
+    session.wait_for("Refreshing");
+    // A second refresh is asked for while the first is read.
+    session.send(b"r");
+    std::fs::remove_file(&stall).unwrap();
+    // Opening and two refreshes read the comments three times, with no other key.
+    let calls = gh.path().join("calls");
+    let started = Instant::now();
+    while std::fs::read_to_string(&calls)
+        .unwrap_or_default()
+        .matches("/comments?")
+        .count()
+        < 3
+    {
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "the second refresh waits for a key"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    session.send(b"q");
+    assert!(session.wait_exit().success());
+}
