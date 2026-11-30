@@ -2100,3 +2100,36 @@ fn a_paste_outside_the_text_box_does_nothing() {
     session.send(b"?q");
     assert!(session.wait_exit().success());
 }
+
+#[test]
+fn a_mark_is_refused_once_the_pull_request_has_new_changes() {
+    let repo = review();
+    repo.git(&["remote", "add", "origin", "git@github.com:owner/repo.git"]);
+    let gh = fake_gh();
+    std::fs::write(
+        gh.path().join("viewed.json"),
+        r#"{"data":{"repository":{"pullRequest":{"headRefOid":"abc123","files":{"nodes":[],"pageInfo":{"endCursor":null,"hasNextPage":false}}}}}}"#,
+    )
+    .unwrap();
+    let state_home = TempDir::new().unwrap();
+    let mut session = open_pull_request(&repo, &gh, &state_home, &[]);
+    session.wait_for("[ ] Viewed");
+    // The author pushes after the review was read.
+    let pull = std::fs::read_to_string(gh.path().join("pull.json")).unwrap();
+    std::fs::write(
+        gh.path().join("pull.json"),
+        pull.replace("abc123", "def456"),
+    )
+    .unwrap();
+    session.send(b"v");
+    session.wait_for("The pull request has new changes");
+    session.wait_for("[ ] Viewed");
+    assert!(
+        std::fs::read_to_string(gh.path().join("mutations"))
+            .unwrap_or_default()
+            .is_empty(),
+        "nothing went to GitHub"
+    );
+    session.send(b"q");
+    assert!(session.wait_exit().success());
+}
