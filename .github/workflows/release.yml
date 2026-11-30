@@ -201,19 +201,30 @@ jobs:
 
       # A release made before, by this run's first attempt or by an earlier run, stays,
       # and the formula takes its checksums, which an archive built again wouldn't match.
+      # gh makes a release as a draft, uploads to it, and then publishes it, so a draft
+      # is one whose uploading failed: it takes this run's archives and goes out. A draft
+      # has no tag yet, so a run that finds one has built its archives.
       - name: Publish the GitHub release
         run: |
           set -euo pipefail
-          if ! gh release view "v$VERSION" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            prerelease=()
-            if [ "$PRERELEASE" = true ]; then prerelease=(--prerelease); fi
-            gh release create "v$VERSION" dist/* \
-              --repo "$GITHUB_REPOSITORY" \
-              --target "$GITHUB_SHA" \
-              --title "v$VERSION" \
-              --generate-notes \
-              "${prerelease[@]}"
-          fi
+          draft="$(gh release view "v$VERSION" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft 2>/dev/null || echo none)"
+          case "$draft" in
+            none)
+              prerelease=()
+              if [ "$PRERELEASE" = true ]; then prerelease=(--prerelease); fi
+              gh release create "v$VERSION" dist/* \
+                --repo "$GITHUB_REPOSITORY" \
+                --target "$GITHUB_SHA" \
+                --title "v$VERSION" \
+                --generate-notes \
+                "${prerelease[@]}"
+              ;;
+            true)
+              gh release upload "v$VERSION" dist/* --repo "$GITHUB_REPOSITORY" --clobber
+              # The tag goes to this run's commit, which built the archives.
+              gh release edit "v$VERSION" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --draft=false
+              ;;
+          esac
           rm -rf dist
           gh release download "v$VERSION" --repo "$GITHUB_REPOSITORY" --pattern '*.sha256' --dir dist
 
