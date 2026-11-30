@@ -423,3 +423,39 @@ fn install_and_uninstall_write_through_a_linked_configuration() {
     assert!(init.is_symlink(), "the link stays");
     assert_eq!(read(&source), "keep()\n");
 }
+
+#[test]
+fn install_writes_nothing_when_it_cant_read_rexs_configuration() {
+    let config = TempDir::new().unwrap();
+    let bin = TempDir::new().unwrap();
+    let rex = fake_rex(bin.path());
+    // init.lua is a directory, so it can't be read as a file.
+    std::fs::create_dir(config.path().join("init.lua")).unwrap();
+    let output = rexview(config.path(), &rex, &["install"]);
+    assert!(!output.status.success(), "{output:?}");
+    assert!(!config.path().join("rexview_open.lua").exists());
+    assert!(!config.path().join("rexview.lua").exists());
+}
+
+#[test]
+fn install_keeps_a_link_whose_file_is_gone_and_says_so() {
+    let config = TempDir::new().unwrap();
+    let bin = TempDir::new().unwrap();
+    let rex = fake_rex(bin.path());
+    let dotfiles = TempDir::new().unwrap();
+    let target = dotfiles.path().join("init.lua");
+    let init = config.path().join("init.lua");
+    std::os::unix::fs::symlink(&target, &init).unwrap();
+    let output = rexview(config.path(), &rex, &["install"]);
+    assert!(!output.status.success(), "{output:?}");
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("doesn't exist"),
+        "{output:?}"
+    );
+    assert!(
+        std::fs::symlink_metadata(&init).unwrap().is_symlink(),
+        "the link stays"
+    );
+    assert!(!target.exists());
+    assert!(!config.path().join("rexview_open.lua").exists());
+}
