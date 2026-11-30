@@ -2,7 +2,7 @@
 source: crates/rexview/tests/pty.rs
 expression: below_top_bar(&screen)
 ---
-src/                            │▾ src/app.rs                                      +3 -3 [ ] Viewed 
+src/                            │▾ src/app.rs                                      [ ] Viewed  +3 -3
   M app.rs                 +3 -3│  1  line 1                      │  1  line 1
 U README.md                +1 -0│  2  line 2                      │  2  line 2
                                 │  3 -line 3                      │  3 +fn top() {}                 

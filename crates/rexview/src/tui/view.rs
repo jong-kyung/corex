@@ -23,8 +23,17 @@ use super::text::{fit, shown, width, wrap, wrap_indented};
 use super::tree::Entry;
 
 const SIDEBAR_WIDTH: u16 = 34;
-/// The cells a header's checkbox takes at its right end, with the space after it.
-pub const CHECKBOX_CELLS: u16 = 11;
+/// The cells a header's checkbox takes, before the line counts.
+const CHECKBOX_CELLS: u16 = 10;
+/// The cells between the checkbox and the line counts.
+const CHECKBOX_GAP: u16 = 2;
+
+/// Whether the cell `from_right` cells from a header's right end, counting from 1, is on
+/// the checkbox of a header with `count`.
+pub fn on_checkbox(count: LineCount, from_right: u16) -> bool {
+    let after = counts(count).width() as u16 + CHECKBOX_GAP;
+    (after + 1..=after + CHECKBOX_CELLS).contains(&from_right)
+}
 const ADDED: Color = Color::Green;
 const DELETED: Color = Color::Red;
 
@@ -594,8 +603,8 @@ fn card_header(
 }
 
 /// A file or card header on a band across the diff, with an arrow that says whether it
-/// is folded and a checkbox at the right end that says whether it is viewed. A viewed
-/// one is dimmed.
+/// is folded, and a checkbox that says whether it is viewed before the line counts at
+/// the right end, as in Codiff. A viewed one is dimmed.
 fn header(
     title: &str,
     count: LineCount,
@@ -604,21 +613,17 @@ fn header(
     palette: &Palette,
 ) -> Line<'static> {
     let arrow = if folded { "▸" } else { "▾" };
-    let checkbox = if viewed {
-        "[✓] Viewed "
-    } else {
-        "[ ] Viewed "
-    };
+    let checkbox = if viewed { "[✓] Viewed" } else { "[ ] Viewed" };
     let count = counts(count);
-    let room = width.saturating_sub(count.width() + 2 + usize::from(CHECKBOX_CELLS));
+    let room = width.saturating_sub(count.width() + usize::from(CHECKBOX_GAP + CHECKBOX_CELLS) + 1);
     let title = Span::raw(fit(&format!("{arrow} {title}"), room));
     let mut line = Line::from(vec![
         if viewed { title } else { title.bold() },
         Span::raw(" "),
+        Span::raw(checkbox),
+        Span::raw(" ".repeat(usize::from(CHECKBOX_GAP))),
     ]);
     line.spans.extend(count.spans);
-    line.spans.push(Span::raw(" "));
-    line.spans.push(Span::raw(checkbox));
     let line = line.bg(palette.header);
     if viewed { line.dim() } else { line }
 }

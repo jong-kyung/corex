@@ -18,7 +18,7 @@ use super::keys::{Action, Keymap};
 use super::narrative::{self, Outline};
 use super::rows::{self, Code, DiffStyle, Row, Rows};
 use super::tree::{self, Entry};
-use super::view::CHECKBOX_CELLS;
+use super::view;
 use super::viewed::{self, Change, FileMarks, Folds, Marks, Viewed};
 use crate::agent::Progress;
 use crate::ask::Target;
@@ -1658,7 +1658,12 @@ impl App {
                 // A header's checkbox marks it viewed, and the rest of it folds it.
                 if matches!(self.rows.rows[row], Row::File(_) | Row::Card { .. }) {
                     self.move_cursor(row);
-                    match mouse.column + CHECKBOX_CELLS >= self.diff_area.right() {
+                    let count = match &self.rows.rows[row] {
+                        Row::Card { count, .. } => *count,
+                        Row::File(file) => self.counts[*file],
+                        _ => LineCount::default(),
+                    };
+                    match view::on_checkbox(count, self.diff_area.right() - mouse.column) {
                         true => self.toggle_header_viewed(row),
                         false => self.toggle_fold(),
                     }

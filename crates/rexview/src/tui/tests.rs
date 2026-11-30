@@ -706,7 +706,9 @@ fn card_checkboxes_mark_hunks_and_the_rest_of_a_header_folds() {
         });
         render(app, 110, 40)
     };
-    let checkbox = app.diff_area.right() - 3;
+    // The checkbox comes before the line counts, so it is found by its text.
+    let screen = render(&mut app, 110, 40);
+    let checkbox = checkbox_column(screen.lines().find(|line| line.contains("Viewed")).unwrap());
     // The second stop has two cards for src/lib.rs: staged, then unstaged. Its title and
     // prose don't take the cursor, so it rests on the first card.
     press(&mut app, KeyCode::Char('n'));
@@ -715,8 +717,12 @@ fn card_checkboxes_mark_hunks_and_the_rest_of_a_header_folds() {
     assert!(!app.marks.files[1], "only the staged card is viewed");
     assert!(screen.contains("▸ src/lib.rs · staged"), "{screen}");
 
+    // The line counts after the checkbox fold, as the rest of the header does.
+    let counts = app.diff_area.right() - 2;
+    let screen = click(&mut app, "▾ src/lib.rs · unstaged", counts);
+    assert!(!app.marks.files[1] && screen.contains("▸ src/lib.rs · unstaged"));
     // The unstaged card's checkbox marks it, and with it the whole file.
-    let screen = click(&mut app, "▾ src/lib.rs · unstaged", checkbox);
+    let screen = click(&mut app, "▸ src/lib.rs · unstaged", checkbox);
     assert!(app.marks.files[1]);
     assert!(screen.contains("▸ src/lib.rs · unstaged"));
 
@@ -793,7 +799,7 @@ fn the_header_of_the_file_being_read_stays_at_the_top() {
     // Clicking its checkbox marks the file, as on the header itself.
     app.handle_mouse(MouseEvent {
         kind: MouseEventKind::Down(MouseButton::Left),
-        column: app.diff_area.right() - 3,
+        column: checkbox_column(top),
         row: app.diff_area.y,
         modifiers: KeyModifiers::NONE,
     });
@@ -2082,4 +2088,10 @@ fn a_folded_card_stays_folded_when_its_file_is_marked_in_the_tree() {
     let screen = render(&mut app, 110, 40);
     assert!(app.marks.files[2]);
     assert!(screen.contains("▸ src/main.rs"), "{screen}");
+}
+
+/// The column of the `[` that starts a header's checkbox on a rendered line.
+fn checkbox_column(line: &str) -> u16 {
+    let before = &line[..line.find("] Viewed").unwrap()];
+    before.chars().count() as u16 - 2
 }
