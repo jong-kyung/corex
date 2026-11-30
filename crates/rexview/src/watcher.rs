@@ -1,4 +1,4 @@
-//! Polls the working tree on a task of its own and says once when it has changed.
+//! Polls the working tree and says once when it has changed.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -6,7 +6,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use rexview_core::watch::signature;
-use tokio::sync::Notify;
 use tokio::task::JoinHandle;
 
 /// How often the working tree is checked, as often as Codiff checks a focused window.
@@ -18,9 +17,8 @@ pub struct Watcher {
 }
 
 impl Watcher {
-    /// Takes the working tree under `root` as it is now, and watches for changes to it,
-    /// waking `wake` when it finds one.
-    pub async fn start(root: PathBuf, wake: Arc<Notify>) -> Self {
+    /// Takes the working tree under `root` as it is now, and watches for changes to it.
+    pub async fn start(root: PathBuf) -> Self {
         // Taken before returning, so a change made right after can't become the baseline.
         let baseline = signature(&root).await.ok();
         let changed = Arc::new(AtomicBool::new(false));
@@ -34,7 +32,7 @@ impl Watcher {
                 };
                 if baseline != Some(now) {
                     found.store(true, Ordering::Relaxed);
-                    wake.notify_one();
+                    crate::tui::WAKE.notify_one();
                     return;
                 }
             }
@@ -42,7 +40,7 @@ impl Watcher {
         Self { changed, task }
     }
 
-    /// Whether the working tree has changed since the watcher started, said once.
+    /// Whether the working tree has changed since the watcher started.
     pub fn changed(&self) -> bool {
         self.changed.swap(false, Ordering::Relaxed)
     }

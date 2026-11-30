@@ -1,12 +1,10 @@
-//! Saves viewed marks of a pull request's files to GitHub on a task of its own, one at a
-//! time in the order the reviewer made them.
+//! Saves viewed marks of a pull request's files to GitHub, one at a time in the order
+//! the reviewer made them.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::Arc;
 
 use rexview_core::repo::pull_request::{PullRequest, set_viewed};
-use tokio::sync::Notify;
 use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
 
 use crate::tui::viewed::{Change, FileMarks};
@@ -72,8 +70,7 @@ impl Ledger {
 }
 
 impl ViewedSync {
-    /// Starts saving marks, waking `wake` with each answer.
-    pub fn start(wake: Arc<Notify>) -> Self {
+    pub fn start() -> Self {
         let (jobs, mut queue) = mpsc::unbounded_channel::<Job>();
         let (results, saved) = mpsc::unbounded_channel();
         tokio::spawn(async move {
@@ -85,7 +82,7 @@ impl ViewedSync {
                 if results.send(Saved { change, result }).is_err() {
                     break;
                 }
-                wake.notify_one();
+                crate::tui::WAKE.notify_one();
             }
         });
         Self {

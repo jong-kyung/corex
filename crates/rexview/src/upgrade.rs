@@ -4,7 +4,6 @@
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -12,7 +11,6 @@ use anyhow::{Context, Result, bail};
 use semver::Version;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use tokio::sync::Notify;
 
 use crate::install::{Origin, running};
 
@@ -261,9 +259,9 @@ fn checked_path() -> Option<PathBuf> {
 }
 
 /// Looks for a newer release in the background, at most once a day, and sends what the
-/// review should say about it, waking `wake`. Nothing comes for a build, or with
+/// review should say about it. Nothing comes for a build, or with
 /// `REXVIEW_NO_UPDATE_CHECK` set.
-pub fn check_in_background(wake: Arc<Notify>) -> Option<Receiver<String>> {
+pub fn check_in_background() -> Option<Receiver<String>> {
     if std::env::var_os("REXVIEW_NO_UPDATE_CHECK").is_some_and(|value| !value.is_empty()) {
         return None;
     }
@@ -282,7 +280,7 @@ pub fn check_in_background(wake: Arc<Notify>) -> Option<Receiver<String>> {
                 _ => "rexview upgrade",
             };
             let _ = sender.send(format!("rexview {latest} is out: {command}"));
-            wake.notify_one();
+            crate::tui::WAKE.notify_one();
         }
     });
     Some(receiver)

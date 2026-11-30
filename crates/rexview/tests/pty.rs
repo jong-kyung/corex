@@ -1898,7 +1898,6 @@ fn keys_typed_in_the_editor_reach_the_editor() {
     repo.git(&["remote", "add", "origin", "git@github.com:owner/repo.git"]);
     let gh = fake_gh();
     let state_home = TempDir::new().unwrap();
-    // An editor that takes the line the reviewer types in the terminal.
     let editor_dir = TempDir::new().unwrap();
     let editor = editor_dir.path().join("editor");
     std::fs::write(
@@ -1920,6 +1919,7 @@ fn keys_typed_in_the_editor_reach_the_editor() {
     session.wait_for("\u{270e} draft: Typed in the editor");
     session.send(b"q");
     assert!(session.wait_exit().success());
+}
 
 #[test]
 fn a_change_made_while_the_review_is_read_again_shows_without_a_key() {
@@ -1973,5 +1973,4 @@ fn a_change_made_while_the_review_is_read_again_shows_without_a_key() {
     session.wait_for("Local changes detected");
     session.send(b"q");
     assert!(session.wait_exit().success());
-}
 }

@@ -11,14 +11,11 @@ mod viewed_sync;
 mod watcher;
 
 use std::process::ExitCode;
-use std::sync::Arc;
 
 use anyhow::{Context, Result};
 use clap::Parser;
 use rexview_core::repo::{Options, read_state, read_walkthrough_state};
 use rexview_core::source::{Source, parse_target};
-
-use tokio::sync::Notify;
 
 use crate::cli::Cli;
 
@@ -88,10 +85,8 @@ async fn run(cli: Cli) -> Result<()> {
     };
     // shortcut: a change in the moment between reading the review and this baseline goes
     // unnoticed; take the baseline first if that bites.
-    // Whatever the review waits for wakes it.
-    let wake = Arc::new(Notify::new());
     let watcher = match tui::watched(source.as_ref()) {
-        true => Some(watcher::Watcher::start(state.root.clone(), Arc::clone(&wake)).await),
+        true => Some(watcher::Watcher::start(state.root.clone()).await),
         false => None,
     };
     // The agent writes walkthroughs with -w and answers questions either way.
@@ -129,7 +124,7 @@ async fn run(cli: Cli) -> Result<()> {
         label,
     };
     tui::run(
-        review, &config, keymap, narrative, viewed, watcher, settings, wake,
+        review, &config, keymap, narrative, viewed, watcher, settings,
     )
     .await
 }

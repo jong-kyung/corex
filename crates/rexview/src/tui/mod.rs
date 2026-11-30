@@ -13,7 +13,6 @@ mod view;
 pub mod viewed;
 
 use std::io::{Write, stdout};
-use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 
@@ -70,9 +69,12 @@ pub fn watched(source: Option<&Source>) -> bool {
     matches!(source, None | Some(Source::Branch(_)))
 }
 
+/// Woken by whatever the review waits for, once its answer is in, which goes before the
+/// wake so the review finds it.
+pub static WAKE: Notify = Notify::const_new();
+
 /// Shows the review until the user quits. `watcher` watches the working tree from when
-/// the review was read, and wakes the review through `wake` as the rest of its work does.
-#[allow(clippy::too_many_arguments)]
+/// the review was read.
 pub async fn run(
     review: Review,
     config: &Config,
@@ -81,7 +83,6 @@ pub async fn run(
     viewed: viewed::Viewed,
     watcher: Option<Watcher>,
     settings: Settings,
-    wake: Arc<Notify>,
 ) -> Result<()> {
     let Review {
         state,
@@ -121,13 +122,12 @@ pub async fn run(
                 generation: None,
                 settings,
                 asking: None,
-                viewed_sync: ViewedSync::start(Arc::clone(&wake)),
+                viewed_sync: ViewedSync::start(),
                 palette: None,
                 sending: None,
                 refreshing: None,
                 marks_sent: 0,
-                upgrade: crate::upgrade::check_in_background(Arc::clone(&wake)),
-                wake,
+                upgrade: crate::upgrade::check_in_background(),
             };
             session.narrate(&mut app, None).await;
             event_loop(&mut terminal, app, session).await
@@ -161,17 +161,18 @@ struct Session {
     upgrade: Option<Receiver<String>>,
     /// What is on its way to GitHub, with the drafts as they went.
     sending: Option<(app::Send, Vec<Draft>, oneshot::Receiver<Sent>)>,
-    /// The review being read again, with the watcher started before the reading and how
-    /// many viewed marks had gone to GitHub when it started.
-    refreshing: Option<(Option<Watcher>, u64, oneshot::Receiver<Refreshed>)>,
+    /// The review being read again, with how many viewed marks had gone to GitHub when it
+    /// started, and the watcher started before the reading.
+    refreshing: Option<(u64, oneshot::Receiver<Reread>)>,
     /// How many viewed marks have gone to GitHub.
     marks_sent: u64,
-    /// Woken by whatever the review waits for, once it is in.
-    wake: Arc<Notify>,
 }
 
 /// The review read again, or why it couldn't be.
 type Refreshed = Result<ReviewState, String>;
+
+/// A refresh's reading, with the watcher started before it.
+type Reread = (Option<Watcher>, Refreshed);
 
 /// GitHub's answer to what was sent.
 type Sent = Result<(), String>;
@@ -244,10 +245,10 @@ impl Session {
     /// Waits for GitHub to answer every viewed mark on its way, takes the answers, and
     /// returns why each that failed did.
     async fn settle_viewed(&mut self, app: &mut App) -> Vec<String> {
-        let mut failed = Vec::new();
+        let mut failed = self.take_saved(app);
         while self.viewed_sync.busy() {
+            WAKE.notified().await;
             failed.extend(self.take_saved(app));
-            tokio::time::sleep(Duration::from_millis(50)).await;
         }
         failed
     }
@@ -278,38 +279,36 @@ impl Session {
         }
     }
 
-    /// Starts reading the review again on a task of its own, so the reviewer can go on
-    /// while GitHub answers, as in Codiff.
-    async fn start_refresh(&mut self, app: &mut App) {
-        // Watching starts before reading, so a change made meanwhile isn't missed.
-        let watcher = match self.watcher {
-            Some(_) => Some(Watcher::start(app.state.root.clone(), Arc::clone(&self.wake)).await),
-            None => None,
-        };
+    /// Starts reading the review again while the reviewer goes on, as in Codiff.
+    fn start_refresh(&mut self, app: &mut App) {
+        let watch = self.watcher.is_some();
         let (root, source, options) = (app.state.root.clone(), self.source.clone(), self.options);
         let (sender, read) = oneshot::channel();
-        let wake = Arc::clone(&self.wake);
-        // The answer goes before the wake, so the loop it wakes finds it in.
         tokio::spawn(async move {
+            // Watching starts before reading, so a change made meanwhile isn't missed.
+            let watcher = match watch {
+                true => Some(Watcher::start(root.clone()).await),
+                false => None,
+            };
             let state = read_state(&root, source.as_ref(), options).await;
-            let _ = sender.send(state.map_err(|error| format!("{error:#}")));
-            wake.notify_one();
+            let _ = sender.send((watcher, state.map_err(|error| format!("{error:#}"))));
+            WAKE.notify_one();
         });
         app.refreshing = true;
-        self.refreshing = Some((watcher, self.marks_sent, read));
+        self.refreshing = Some((self.marks_sent, read));
     }
 
     /// Takes the review read again, if it is in, and shows it when it changed, with a
     /// walkthrough for it.
     async fn take_refreshed(&mut self, app: &mut App) {
-        let Some((_, _, read)) = &mut self.refreshing else {
+        let Some((_, read)) = &mut self.refreshing else {
             return;
         };
-        let read = match read.try_recv() {
+        let (watcher, read) = match read.try_recv() {
             Err(oneshot::error::TryRecvError::Empty) => return,
-            answer => answer.unwrap_or_else(|_| Err("reading stopped".to_owned())),
+            answer => answer.unwrap_or_else(|_| (None, Err("reading stopped".to_owned()))),
         };
-        let (watcher, marks_sent, _) = self.refreshing.take().expect("refreshing");
+        let (marks_sent, _) = self.refreshing.take().expect("refreshing");
         app.refreshing = false;
         // A mark made meanwhile may be missing from what GitHub said it had viewed, so the
         // reading is dropped for another once the marks are in, as Codiff drops a stale one.
@@ -367,9 +366,30 @@ async fn event_loop(
     mut app: App,
     mut session: Session,
 ) -> Result<Vec<String>> {
-    // Dropped while an editor has the terminal, so no reading of keys left running can
-    // take the editor's.
-    let mut keys = Some(EventStream::new());
+    // What is on its way to GitHub is settled even when the review stops on an error.
+    let reviewed = review(terminal, &mut app, &mut session).await;
+    // A mark GitHub refuses after the reviewer quit is still undone, so it isn't saved.
+    let mut failed = session.settle_viewed(&mut app).await;
+    // Drafts GitHub took are cleared before quitting, so they aren't sent again.
+    if let Some(error) = session.take_sent(&mut app, true).await {
+        failed.push(format!(
+            "Could not send to GitHub: {error}. Your drafts are still saved."
+        ));
+    }
+    // Quitting stops the agent, which the terminal hears about as an interruption.
+    if session.generation.is_some() {
+        report("idle", "Walkthrough stopped");
+    }
+    reviewed.map(|()| failed)
+}
+
+/// Shows the review and takes its keys until the reviewer quits.
+async fn review(
+    terminal: &mut DefaultTerminal,
+    app: &mut App,
+    session: &mut Session,
+) -> Result<()> {
+    let mut keys = EventStream::new();
     while !app.quit {
         while let Some(update) = session.generation.as_ref().and_then(Generation::poll) {
             if matches!(update, Update::Done(_)) {
@@ -390,8 +410,7 @@ async fn event_loop(
         if session.palette.is_none()
             && let Some(request) = app.input.take()
         {
-            let asking =
-                palette::Asking::start(&request.title, &request.value, Arc::clone(&session.wake));
+            let asking = palette::Asking::start(&request.title, &request.value);
             session.palette = Some((Asked::Text(request), asking));
         }
         if session.palette.is_none()
@@ -402,7 +421,7 @@ async fn event_loop(
                 .iter()
                 .map(|(_, id, label)| (id.clone(), label.clone()))
                 .collect();
-            let asking = palette::Asking::pick(&choice.title, &items, Arc::clone(&session.wake));
+            let asking = palette::Asking::pick(&choice.title, &items);
             session.palette = Some((Asked::Choice(choice), asking));
         }
         if let Some(answer) = session
@@ -447,7 +466,6 @@ async fn event_loop(
                 .collect();
             let comments: Vec<NewComment> = drafts.iter().map(Draft::comment).collect();
             let job = send.clone();
-            let wake = Arc::clone(&session.wake);
             let (sender, result) = oneshot::channel();
             tokio::spawn(async move {
                 let sent = match (&job, comments.first()) {
@@ -460,12 +478,12 @@ async fn event_loop(
                     }
                 };
                 let _ = sender.send(sent.map_err(|error| format!("{error:#}")));
-                wake.notify_one();
+                WAKE.notify_one();
             });
             app.sending = true;
             session.sending = Some((send, drafts, result));
         }
-        session.take_sent(&mut app, false).await;
+        session.take_sent(app, false).await;
         // A new question goes first, replacing one still waiting and stopping its agent,
         // so an answer that just came in for the old one is dropped with it.
         if std::mem::take(&mut app.ask)
@@ -488,10 +506,7 @@ async fn event_loop(
         if let Some(id) = app.external_edit.take()
             && let Some(draft) = app.drafts.get(id)
         {
-            drop(keys.take());
-            let edited = edit_externally(terminal, &draft.body);
-            keys = Some(EventStream::new());
-            match edited {
+            match edit_externally(terminal, &draft.body) {
                 Ok(text) => app.finish_input(app::Purpose::EditDraft(id), text),
                 Err(error) => app.notice = Some(format!("Could not edit the draft: {error:#}")),
             }
@@ -503,7 +518,7 @@ async fn event_loop(
                 session.marks_sent += 1;
             }
         }
-        session.take_saved(&mut app);
+        session.take_saved(app);
         if session.watcher.as_ref().is_some_and(Watcher::changed) {
             app.changed = true;
         }
@@ -516,7 +531,7 @@ async fn event_loop(
             || session.palette.is_some();
         // A reading that is in goes first, so a refresh asked for meanwhile can start now.
         if !typing {
-            session.take_refreshed(&mut app).await;
+            session.take_refreshed(app).await;
         }
         // GitHub must have the marks the reviewer made before it is asked for them again,
         // and one reading at a time is enough.
@@ -524,17 +539,17 @@ async fn event_loop(
             app.refresh && !typing && session.refreshing.is_none() && !session.viewed_sync.busy();
         if refreshable {
             app.refresh = false;
-            session.start_refresh(&mut app).await;
+            session.start_refresh(app);
         }
         if std::mem::take(&mut app.regenerate)
             && let Narrative::Agent(generator) = &session.narrative
         {
             let previous = app.walkthrough.clone();
-            session.generation = Some(generate(&mut app, generator, previous.as_ref()));
+            session.generation = Some(generate(app, generator, previous.as_ref()));
         }
         // Synchronized output shows each frame at once instead of line by line.
         execute!(stdout(), BeginSynchronizedUpdate)?;
-        let drawn = terminal.draw(|frame| view::draw(frame, &mut app));
+        let drawn = terminal.draw(|frame| view::draw(frame, app));
         execute!(stdout(), EndSynchronizedUpdate)?;
         drawn?;
         // A request made while taking the last answers, such as the summary a chosen
@@ -564,11 +579,8 @@ async fn event_loop(
                 Err(mpsc::TryRecvError::Empty) => {}
             }
         }
-        // An agent at work shows its progress and the time passing, so it wakes the loop on
-        // a clock; everything else wakes it once its answer is in.
         // shortcut: agents still run on threads the loop polls; they move to tasks next.
-        let ticking = session.generation.is_some() || session.asking.is_some();
-        let keys = keys.as_mut().expect("keys are read outside an editor");
+        let agent_working = session.generation.is_some() || session.asking.is_some();
         tokio::select! {
             key = keys.next() => match key {
                 Some(Ok(Event::Key(key))) if key.kind == KeyEventKind::Press => app.handle_key(key),
@@ -577,23 +589,11 @@ async fn event_loop(
                 Some(Err(error)) => return Err(error.into()),
                 None => app.quit = true,
             },
-            () = session.wake.notified() => {}
-            () = tokio::time::sleep(Duration::from_millis(250)), if ticking => {}
+            () = WAKE.notified() => {}
+            () = tokio::time::sleep(Duration::from_millis(250)), if agent_working => {}
         }
     }
-    // A mark GitHub refuses after the reviewer quit is still undone, so it isn't saved.
-    let mut failed = session.settle_viewed(&mut app).await;
-    // Drafts GitHub took are cleared before quitting, so they aren't sent again.
-    if let Some(error) = session.take_sent(&mut app, true).await {
-        failed.push(format!(
-            "Could not send to GitHub: {error}. Your drafts are still saved."
-        ));
-    }
-    // Quitting stops the agent, which the terminal hears about as an interruption.
-    if session.generation.is_some() {
-        report("idle", "Walkthrough stopped");
-    }
-    Ok(failed)
+    Ok(())
 }
 
 /// Reads the walkthrough file at `path` and applies it to `state`, with Codiff's errors:

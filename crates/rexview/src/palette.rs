@@ -4,11 +4,9 @@
 use std::io::Write;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
-use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver};
 
 use serde_json::{Value, json};
-use tokio::sync::Notify;
 
 /// A prompt runs only inside an action, so the script defines them for `rex do` to run:
 /// one for text, and one for a choice from a list given as JSON.
@@ -52,36 +50,27 @@ pub struct Asking {
 }
 
 impl Asking {
-    /// Asks for text, waking `wake` once it is in.
-    pub fn start(title: &str, value: &str, wake: Arc<Notify>) -> Self {
-        Self::run(
-            "rexview_input",
-            json!({ "title": title, "value": value }),
-            wake,
-        )
+    pub fn start(title: &str, value: &str) -> Self {
+        Self::run("rexview_input", json!({ "title": title, "value": value }))
     }
 
     /// Asks to choose one of `items`, as ids and titles. The answer's text is the id.
-    pub fn pick(title: &str, items: &[(String, String)], wake: Arc<Notify>) -> Self {
+    pub fn pick(title: &str, items: &[(String, String)]) -> Self {
         let items: Vec<Value> = items
             .iter()
             .map(|(id, title)| json!({ "id": id, "title": title }))
             .collect();
         let items = Value::Array(items).to_string();
-        Self::run(
-            "rexview_pick",
-            json!({ "title": title, "items": items }),
-            wake,
-        )
+        Self::run("rexview_pick", json!({ "title": title, "items": items }))
     }
 
-    fn run(action: &'static str, args: Value, wake: Arc<Notify>) -> Self {
+    fn run(action: &'static str, args: Value) -> Self {
         let (sender, answer) = mpsc::channel();
         let args = args.to_string();
         // A thread, since the palette waits on the reviewer for as long as they take.
         std::thread::spawn(move || {
             let _ = sender.send(ask(action, &args));
-            wake.notify_one();
+            crate::tui::WAKE.notify_one();
         });
         Self { answer }
     }
