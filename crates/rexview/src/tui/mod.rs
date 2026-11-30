@@ -285,6 +285,18 @@ impl Session {
             self.reread_file(app);
             return;
         }
+        // Comments or viewed marks alone don't change what a walkthrough is about, so the
+        // walkthrough stays, and so does an agent still writing one.
+        if state.files == app.state.files {
+            let (walkthrough, status) = (app.walkthrough.take(), app.status.take());
+            app.reload(state);
+            match walkthrough {
+                Some(walkthrough) => app.open_walkthrough(walkthrough),
+                None => app.status = status,
+            }
+            self.reread_file(app);
+            return;
+        }
         // An agent still writing about the old diff stops.
         let stopped = self.generation.is_some();
         self.generation = None;
