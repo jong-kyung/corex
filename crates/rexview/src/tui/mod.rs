@@ -43,6 +43,7 @@ use crate::ask::Asking;
 use crate::config::Config;
 use crate::generation::{Generation, Generator, Update};
 use crate::palette;
+use crate::runtime;
 use crate::viewed_sync::ViewedSync;
 use crate::watcher::Watcher;
 
@@ -283,7 +284,7 @@ impl Session {
         let (root, source, options) = (app.state.root.clone(), self.source.clone(), self.options);
         let (sender, read) = mpsc::channel();
         std::thread::spawn(move || {
-            let state = read_state(&root, source.as_ref(), options);
+            let state = runtime::block_on(read_state(&root, source.as_ref(), options));
             let _ = sender.send(state.map_err(|error| format!("{error:#}")));
         });
         app.refreshing = true;
@@ -435,14 +436,17 @@ fn event_loop(
             let job = send.clone();
             let (sender, result) = mpsc::channel();
             std::thread::spawn(move || {
-                let sent = match &job {
-                    app::Send::Comment(_) => comments.first().map_or(Ok(()), |comment| {
-                        send_comment(&root, &pull_request, comment)
-                    }),
-                    app::Send::Review { event, body, .. } => {
-                        submit_review(&root, &pull_request, *event, body, &comments)
+                let sent = runtime::block_on(async {
+                    match (&job, comments.first()) {
+                        (app::Send::Comment(_), Some(comment)) => {
+                            send_comment(&root, &pull_request, comment).await
+                        }
+                        (app::Send::Comment(_), None) => Ok(()),
+                        (app::Send::Review { event, body, .. }, _) => {
+                            submit_review(&root, &pull_request, *event, body, &comments).await
+                        }
                     }
-                };
+                });
                 let _ = sender.send(sent.map_err(|error| format!("{error:#}")));
             });
             app.sending = true;
@@ -588,7 +592,11 @@ pub fn read_walkthrough_file(path: &Path, state: &ReviewState) -> Result<Walkthr
         .and_then(|()| walkthrough::normalize(&input, &state.files))
         .map_err(|error| {
             let has_files = !state.files.is_empty();
-            match walkthrough::diagnose_mismatch(&state.root, &input, has_files) {
+            match runtime::block_on(walkthrough::diagnose_mismatch(
+                &state.root,
+                &input,
+                has_files,
+            )) {
                 Some(diagnosis) => anyhow::anyhow!(diagnosis),
                 None => error.context("Walkthrough file could not be applied to this diff"),
             }

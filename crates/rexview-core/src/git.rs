@@ -1,17 +1,18 @@
 use std::ffi::OsStr;
-use std::io::Write;
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 use anyhow::{Context, Result, bail};
+use tokio::io::AsyncWriteExt;
+use tokio::process::Command;
 
 /// Runs `git -C repo args` and returns stdout decoded as lossy UTF-8.
-pub fn git<S: AsRef<OsStr>>(repo: &Path, args: &[S]) -> Result<String> {
-    Ok(String::from_utf8_lossy(&git_bytes(repo, args, None)?).into_owned())
+pub async fn git<S: AsRef<OsStr>>(repo: &Path, args: &[S]) -> Result<String> {
+    Ok(String::from_utf8_lossy(&git_bytes(repo, args, None).await?).into_owned())
 }
 
 /// Runs `git -C repo args`, optionally feeding `input` to stdin, and returns raw stdout.
-pub fn git_bytes<S: AsRef<OsStr>>(
+pub async fn git_bytes<S: AsRef<OsStr>>(
     repo: &Path,
     args: &[S],
     input: Option<&[u8]>,
@@ -27,19 +28,19 @@ pub fn git_bytes<S: AsRef<OsStr>>(
         })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
+        .kill_on_drop(true)
         .spawn()
         .context("failed to start git")?;
 
-    // Write stdin on another thread so a large stdout can't deadlock the pipe.
-    let writer = input.map(|input| {
-        let mut stdin = child.stdin.take().expect("stdin is piped");
-        let input = input.to_vec();
-        std::thread::spawn(move || stdin.write_all(&input))
-    });
-    let output = child.wait_with_output().context("failed to wait for git")?;
-    if let Some(writer) = writer {
-        let _ = writer.join();
-    }
+    // Written alongside the reading, so a large stdout can't deadlock the pipe.
+    let stdin = child.stdin.take();
+    let write = async {
+        if let (Some(input), Some(mut stdin)) = (input, stdin) {
+            let _ = stdin.write_all(input).await;
+        }
+    };
+    let ((), output) = tokio::join!(write, child.wait_with_output());
+    let output = output.context("failed to wait for git")?;
 
     if !output.status.success() {
         let command = args
@@ -56,7 +57,7 @@ pub fn git_bytes<S: AsRef<OsStr>>(
 }
 
 /// Returns whether `git -C repo args` exits successfully.
-pub fn git_ok<S: AsRef<OsStr>>(repo: &Path, args: &[S]) -> bool {
+pub async fn git_ok<S: AsRef<OsStr>>(repo: &Path, args: &[S]) -> bool {
     Command::new("git")
         .arg("-C")
         .arg(repo)
@@ -64,6 +65,8 @@ pub fn git_ok<S: AsRef<OsStr>>(repo: &Path, args: &[S]) -> bool {
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
+        .kill_on_drop(true)
         .status()
+        .await
         .is_ok_and(|status| status.success())
 }

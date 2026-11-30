@@ -93,13 +93,13 @@ pub fn generated_summary(path: &str) -> &'static str {
 
 /// Marks generated files from `.gitattributes`, falling back to path rules. `source` reads
 /// attributes at a commit; `None` reads them from the working tree.
-pub(super) fn annotate(
+pub(super) async fn annotate(
     root: &Path,
     mut files: Vec<ChangedFile>,
     source: Option<&str>,
 ) -> Vec<ChangedFile> {
     let paths: Vec<&str> = files.iter().map(|file| file.path.as_str()).collect();
-    let attributes = read_attribute_states(root, &paths, source);
+    let attributes = read_attribute_states(root, &paths, source).await;
     for file in &mut files {
         file.generated = attributes
             .get(&file.path)
@@ -111,7 +111,7 @@ pub(super) fn annotate(
 
 /// shortcut: on Git older than 2.40, `--source` fails and attributes are ignored; Codiff
 /// falls back to a temporary index. Port that fallback if older Git matters.
-fn read_attribute_states(
+async fn read_attribute_states(
     root: &Path,
     paths: &[&str],
     source: Option<&str>,
@@ -126,7 +126,7 @@ fn read_attribute_states(
     args.extend(["-z", "--stdin"]);
     args.extend(ATTRIBUTES);
     let input = format!("{}\0", paths.join("\0"));
-    let Ok(output) = git_bytes(root, &args, Some(input.as_bytes())) else {
+    let Ok(output) = git_bytes(root, &args, Some(input.as_bytes())).await else {
         return HashMap::new();
     };
     parse_attribute_states(&String::from_utf8_lossy(&output))

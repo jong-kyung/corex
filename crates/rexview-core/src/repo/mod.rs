@@ -85,27 +85,33 @@ pub struct Options {
 }
 
 /// Reads the review state for `source`, or for local changes when it is `None`.
-pub fn read_state(repo: &Path, source: Option<&Source>, options: Options) -> Result<ReviewState> {
-    let root = repo_root(repo)?;
+pub async fn read_state(
+    repo: &Path,
+    source: Option<&Source>,
+    options: Options,
+) -> Result<ReviewState> {
+    let root = repo_root(repo).await?;
     let mut pull_request = None;
     let files = match source {
-        None => generated::annotate(&root, working_tree::read(&root, options)?, None),
+        None => generated::annotate(&root, working_tree::read(&root, options).await?, None).await,
         // Codiff marks generated files of a pull request by the working tree's attributes.
         Some(Source::PullRequest(reference)) => {
-            let (files, details) = pull_request::read(&root, reference)?;
+            let (files, details) = pull_request::read(&root, reference).await?;
             pull_request = Some(details);
-            generated::annotate(&root, files, None)
+            generated::annotate(&root, files, None).await
         }
         Some(Source::Branch(reference)) => {
-            let comparison = comparison::resolve_branch(&root, reference)?;
-            let branch = comparison::read(&root, &comparison)?;
-            let local = working_tree::read(&root, options)?;
-            generated::annotate(&root, merge_files(branch, local), None)
+            let branch = async {
+                let comparison = comparison::resolve_branch(&root, reference).await?;
+                comparison::read(&root, &comparison).await
+            };
+            let (branch, local) = tokio::try_join!(branch, working_tree::read(&root, options))?;
+            generated::annotate(&root, merge_files(branch, local), None).await
         }
         Some(source) => {
-            let comparison = comparison::resolve(&root, source)?;
-            let files = comparison::read(&root, &comparison)?;
-            generated::annotate(&root, files, Some(&comparison.new_ref))
+            let comparison = comparison::resolve(&root, source).await?;
+            let files = comparison::read(&root, &comparison).await?;
+            generated::annotate(&root, files, Some(&comparison.new_ref)).await
         }
     };
     Ok(ReviewState {
@@ -117,22 +123,25 @@ pub fn read_state(repo: &Path, source: Option<&Source>, options: Options) -> Res
 
 /// Like [`read_state`], but an implicit source reviews local changes when there are
 /// any and otherwise the HEAD commit, as `codiff -w` does. Returns the source it read.
-pub fn read_walkthrough_state(
+pub async fn read_walkthrough_state(
     repo: &Path,
     source: Option<&Source>,
     options: Options,
 ) -> Result<(ReviewState, Option<Source>)> {
     if source.is_some() {
-        return Ok((read_state(repo, source, options)?, source.cloned()));
+        return Ok((read_state(repo, source, options).await?, source.cloned()));
     }
-    let root = repo_root(repo)?;
-    if !git(&root, &["status", "--porcelain=v1", "-z", "-uall"])?.is_empty() {
-        return Ok((read_state(&root, None, options)?, None));
+    let root = repo_root(repo).await?;
+    if !git(&root, &["status", "--porcelain=v1", "-z", "-uall"])
+        .await?
+        .is_empty()
+    {
+        return Ok((read_state(&root, None, options).await?, None));
     }
-    match git(&root, &["rev-parse", "--verify", "HEAD^{commit}"]) {
+    match git(&root, &["rev-parse", "--verify", "HEAD^{commit}"]).await {
         Ok(head) => {
             let head = Source::Commit(head.trim().to_owned());
-            Ok((read_state(&root, Some(&head), options)?, Some(head)))
+            Ok((read_state(&root, Some(&head), options).await?, Some(head)))
         }
         Err(_) => Ok((
             ReviewState {
@@ -145,8 +154,8 @@ pub fn read_walkthrough_state(
     }
 }
 
-fn repo_root(repo: &Path) -> Result<PathBuf> {
-    let output = git(repo, &["rev-parse", "--show-toplevel"])?;
+async fn repo_root(repo: &Path) -> Result<PathBuf> {
+    let output = git(repo, &["rev-parse", "--show-toplevel"]).await?;
     // Strip only the line ending, because a directory name may end in a space.
     Ok(PathBuf::from(output.strip_suffix('\n').unwrap_or(&output)))
 }

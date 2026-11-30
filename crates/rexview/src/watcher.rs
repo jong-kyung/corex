@@ -23,7 +23,7 @@ impl Watcher {
         let stop = Arc::new(AtomicBool::new(false));
         let stopped = Arc::clone(&stop);
         // Taken before returning, so a change made right after can't become the baseline.
-        let baseline = signature(&root).ok();
+        let baseline = crate::runtime::block_on(signature(&root)).ok();
         std::thread::spawn(move || {
             loop {
                 for _ in 0..25 {
@@ -33,7 +33,9 @@ impl Watcher {
                     }
                 }
                 // A failed check, such as Git busy rewriting the index, waits for the next.
-                let Ok(now) = signature(&root) else { continue };
+                let Ok(now) = crate::runtime::block_on(signature(&root)) else {
+                    continue;
+                };
                 if baseline != Some(now) {
                     let _ = sender.send(());
                     return;

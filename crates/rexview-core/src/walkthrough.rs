@@ -201,7 +201,7 @@ pub fn normalize_with_aliases(
 /// Explains why a walkthrough written for uncommitted changes no longer fits a diff that
 /// has none: the changes were committed since, or reverted. `None` when the diff has
 /// files, the walkthrough reviewed something else, or nothing more can be said.
-pub fn diagnose_mismatch(root: &Path, input: &Value, has_files: bool) -> Option<String> {
+pub async fn diagnose_mismatch(root: &Path, input: &Value, has_files: bool) -> Option<String> {
     let source = input.get("source");
     let kind = source
         .and_then(|source| source.get("kind").or_else(|| source.get("type")))
@@ -221,7 +221,7 @@ pub fn diagnose_mismatch(root: &Path, input: &Value, has_files: bool) -> Option<
         "--".to_owned(),
     ];
     args.extend(paths.iter().map(|path| format!(":(literal){path}")));
-    let log = git(root, &args).unwrap_or_default();
+    let log = git(root, &args).await.unwrap_or_default();
     let mut fields = log.trim().split('\x1f');
     let (hash, subject, committed) = (
         fields.next().unwrap_or_default(),
