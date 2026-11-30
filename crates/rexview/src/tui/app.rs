@@ -1030,9 +1030,7 @@ impl App {
     pub fn sent(&mut self, send: Send, drafts: &[Draft]) {
         self.send_error = None;
         for draft in drafts {
-            if self.drafts.get(draft.id) == Some(draft) {
-                self.drafts.remove(draft.id);
-            }
+            self.drafts.sent(draft);
         }
         let message = match (send, self.drafts.drafts.len()) {
             (Send::Comment(_), _) => "Comment sent.".to_owned(),

@@ -285,6 +285,19 @@ impl Session {
             self.reread_file(app);
             return;
         }
+        // A walkthrough is about the files, so when they are the same it stays, and so does
+        // an agent still writing one, as in Codiff. A new title, description, comment, or
+        // viewed mark only shows.
+        if state.files == app.state.files {
+            let (walkthrough, status) = (app.walkthrough.take(), app.status.take());
+            app.reload(state);
+            if let Some(walkthrough) = walkthrough {
+                app.open_walkthrough(walkthrough);
+            }
+            app.status = status;
+            self.reread_file(app);
+            return;
+        }
         // An agent still writing about the old diff stops.
         let stopped = self.generation.is_some();
         self.generation = None;
@@ -436,8 +449,12 @@ fn event_loop(
             app.changed = true;
         }
         // A refresh builds the review anew, which would drop text being written or a choice
-        // being made, so it waits for them.
-        let typing = app.composer.is_some() || app.chooser.is_some();
+        // being made, here or in Rex's palette, so it waits for them.
+        let typing = app.composer.is_some()
+            || app.chooser.is_some()
+            || app.input.is_some()
+            || app.pick.is_some()
+            || session.palette.is_some();
         if app.refresh && !typing {
             app.refresh = false;
             session.refresh(&mut app);
