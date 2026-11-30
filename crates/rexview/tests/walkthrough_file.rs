@@ -63,6 +63,20 @@ fn cli_rejects_walkthrough_files_that_do_not_apply() {
 }
 
 #[test]
+fn errors_reach_the_terminal_without_its_control_characters() {
+    let repo = review();
+    let outside = tempfile::TempDir::new().unwrap();
+    let file = outside.path().join("walkthrough.json");
+    // A hunk id that would clear the screen if printed as it is.
+    let document = json!({ "title": "T", "chapters": [{ "id": "c", "stops": [{ "hunkIds": ["x\u{1b}[2J"], "prose": "p" }] }] });
+    std::fs::write(&file, document.to_string()).unwrap();
+    let (ok, _, stderr) = rexview(&repo, &["--walkthrough-file", file.to_str().unwrap()]);
+    assert!(!ok);
+    assert!(!stderr.contains('\u{1b}'), "{stderr:?}");
+    assert!(stderr.contains("x\\u{1b}[2J"), "{stderr:?}");
+}
+
+#[test]
 fn an_empty_diff_says_where_the_walkthroughs_changes_went() {
     let outside = tempfile::TempDir::new().unwrap();
     let file = outside.path().join("walkthrough.json");

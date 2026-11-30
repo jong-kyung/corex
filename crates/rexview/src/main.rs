@@ -34,7 +34,7 @@ fn main() -> ExitCode {
     match ran {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("rexview: {error:#}");
+            eprintln!("rexview: {}", tui::text::printable(&format!("{error:#}")));
             ExitCode::FAILURE
         }
     }

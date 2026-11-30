@@ -371,7 +371,7 @@ fn reload() {
         Ok(output) if output.status.success() => println!("reloaded Rex's configuration"),
         Ok(output) => eprintln!(
             "Reload Rex's configuration yourself: rex config reload ({})",
-            String::from_utf8_lossy(&output.stderr).trim()
+            crate::tui::text::printable(String::from_utf8_lossy(&output.stderr).trim())
         ),
         Err(error) => {
             eprintln!("Reload Rex's configuration yourself: rex config reload ({error})")
