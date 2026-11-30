@@ -3,6 +3,7 @@
 
 use std::collections::BTreeSet;
 use std::io::{Read, Write};
+use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::LazyLock;
@@ -746,6 +747,8 @@ fn run_gh(
         .args(["api", "--hostname", "github.com"])
         .args(args)
         .current_dir(root)
+        // A group of its own, so stopping it stops what a wrapper around gh started too.
+        .process_group(0)
         .stdin(if input.is_some() {
             Stdio::piped()
         } else {
@@ -784,6 +787,13 @@ fn run_gh(
             break status;
         }
         if Instant::now() >= deadline {
+            // Never 0, which would signal corex's own group.
+            if let Ok(group) = libc::pid_t::try_from(child.id())
+                && group > 0
+            {
+                // SAFETY: kill only sends a signal, to the group this call started.
+                unsafe { libc::kill(-group, libc::SIGKILL) };
+            }
             let _ = child.kill();
             let _ = child.wait();
             bail!(
@@ -1124,5 +1134,46 @@ mod tests {
             .status()
             .unwrap();
         assert!(!alive.success());
+    }
+
+    #[test]
+    fn a_wrapper_around_gh_that_doesnt_answer_is_stopped_with_what_it_started() {
+        let directory = tempfile::tempdir().unwrap();
+        let program = directory.path().join("gh");
+        let pid = directory.path().join("pid");
+        // A wrapper that runs the request without exec, as a script around gh may.
+        std::fs::write(
+            &program,
+            format!(
+                "#!/bin/sh\nsleep 30 &\necho $! > '{}'\nwait\n",
+                pid.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(
+            &program,
+            std::os::unix::fs::PermissionsExt::from_mode(0o755),
+        )
+        .unwrap();
+        let error = run_gh(
+            program.to_str().unwrap(),
+            directory.path(),
+            &["repos/o/r/pulls/1/comments"],
+            None,
+            Duration::from_secs(1),
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("took longer"), "{error}");
+        let pid = std::fs::read_to_string(pid).unwrap();
+        // The request it started is gone too, after a moment for the signal.
+        std::thread::sleep(Duration::from_millis(200));
+        let alive = Command::new("kill")
+            .args(["-0", pid.trim()])
+            .status()
+            .unwrap();
+        assert!(
+            !alive.success(),
+            "the request the wrapper started still runs"
+        );
     }
 }
