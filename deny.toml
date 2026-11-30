@@ -9,7 +9,7 @@ yanked = "warn"
 ignore = []
 
 [licenses]
-# What corex's dependencies need, which a new dependency's license joins on review.
+# What rexview's dependencies need, which a new dependency's license joins on review.
 allow = [
   "Apache-2.0",
   "BSD-3-Clause",

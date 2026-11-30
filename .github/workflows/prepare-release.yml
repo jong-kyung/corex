@@ -22,7 +22,7 @@ concurrency:
 jobs:
   prepare:
     name: Open release pull request
-    if: github.repository == 'jong-kyung/corex'
+    if: github.repository == 'jong-kyung/rexview'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -56,7 +56,7 @@ jobs:
         run: |
           set -euo pipefail
           perl -0pi -e 's/(\[workspace\.package\]\nversion = ")[^"]*/$1$ENV{VERSION}/ or die "no workspace version"' Cargo.toml
-          for crate in corex corex-core; do
+          for crate in rexview rexview-core; do
             CRATE="$crate" perl -0pi -e 's/(\[\[package\]\]\nname = "\Q$ENV{CRATE}\E"\nversion = ")[^"]*/$1$ENV{VERSION}/ or die "no $ENV{CRATE} in Cargo.lock"' Cargo.lock
           done
           git diff --stat
@@ -81,9 +81,9 @@ jobs:
 
           body="$(mktemp)"
           cat > "$body" <<EOF
-          This bumps corex to $VERSION.
+          This bumps rexview to $VERSION.
 
-          Merging it starts the release workflow, which runs CI and builds corex for macOS and Linux on this commit, and then waits for approval in the release environment before it tags the release, publishes it on GitHub, and updates the Homebrew formula.
+          Merging it starts the release workflow, which runs CI and builds rexview for macOS and Linux on this commit, and then waits for approval in the release environment before it tags the release, publishes it on GitHub, and updates the Homebrew formula.
 
           GITHUB_TOKEN opened this pull request, so CI doesn't run on it. The release runs CI before anything is published.
           EOF
