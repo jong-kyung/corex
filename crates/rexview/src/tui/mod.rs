@@ -325,7 +325,9 @@ impl Session {
             }
         };
         self.watcher = watcher;
-        app.changed = false;
+        // A change the new watcher found while the review was read has woken the loop
+        // already, so it shows now.
+        app.changed = self.watcher.as_ref().is_some_and(Watcher::changed);
         app.refresh_error = None;
         if state == app.state {
             self.reread_file(app).await;

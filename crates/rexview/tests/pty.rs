@@ -1920,4 +1920,58 @@ fn keys_typed_in_the_editor_reach_the_editor() {
     session.wait_for("\u{270e} draft: Typed in the editor");
     session.send(b"q");
     assert!(session.wait_exit().success());
+
+#[test]
+fn a_change_made_while_the_review_is_read_again_shows_without_a_key() {
+    let repo = review();
+    // A git that reads diffs slowly while `slow` exists, longer than the watcher's look.
+    let tools = TempDir::new().unwrap();
+    let real = String::from_utf8(
+        std::process::Command::new("sh")
+            .args(["-c", "command -v git"])
+            .output()
+            .unwrap()
+            .stdout,
+    )
+    .unwrap();
+    let slow = tools.path().join("slow");
+    std::fs::write(
+        tools.path().join("git"),
+        format!(
+            "#!/bin/sh\ncase \"$*\" in *' diff '*) [ -e '{}' ] && sleep 4 ;; esac\nexec '{}' \"$@\"\n",
+            slow.display(),
+            real.trim()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(
+        tools.path().join("git"),
+        std::os::unix::fs::PermissionsExt::from_mode(0o755),
+    )
+    .unwrap();
+    let path = format!(
+        "{}:{}",
+        tools.path().display(),
+        std::env::var("PATH").unwrap()
+    );
+    let mut session = Session::start_with(
+        &repo,
+        &[],
+        None,
+        &TempDir::new().unwrap(),
+        &[("PATH", &path)],
+    );
+    session.wait_for("fn top() {}");
+    std::fs::write(&slow, "").unwrap();
+    session.send(b"r");
+    session.wait_for("Refreshing");
+    // Changed after the refresh's watcher looked, and before its reading is in.
+    std::thread::sleep(Duration::from_millis(500));
+    repo.write("README.md", "# changed while reading\n");
+    session.wait_until("the refresh done", |frame| !frame.contains("Refreshing"));
+    std::fs::remove_file(&slow).unwrap();
+    session.wait_for("Local changes detected");
+    session.send(b"q");
+    assert!(session.wait_exit().success());
+}
 }
