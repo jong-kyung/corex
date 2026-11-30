@@ -2046,18 +2046,23 @@ fn quitting_says_when_a_sent_draft_couldnt_be_cleared() {
     session.wait_for("\u{270e} draft: Why?");
     session.send(b"jP");
     session.wait_for("Sending to GitHub");
-    // The drafts can't be saved by the time GitHub has the comment.
     let state = state_home.path().join("rexview");
-    let mode = |mode| {
+    let set_mode = |mode| {
         std::fs::set_permissions(&state, std::os::unix::fs::PermissionsExt::from_mode(mode))
             .unwrap()
     };
-    mode(0o555);
+    let (lock_state, unlock_state) = (|| set_mode(0o555), || set_mode(0o755));
+    lock_state();
     session.send(b"q");
     let exited = session.wait_exit();
-    mode(0o755);
+    unlock_state();
     assert!(exited.success());
     session.wait_for_output("drafts couldn't be saved");
+}
+
+/// `text` as a terminal sends a paste once rexview asks for pastes to be marked.
+fn paste(text: &[u8]) -> Vec<u8> {
+    [b"\x1b[200~", text, b"\x1b[201~"].concat()
 }
 
 #[test]
@@ -2070,21 +2075,27 @@ fn pasted_lines_go_into_the_text_box() {
     session.wait_for("fn pr() {}");
     session.send(b"jc");
     session.wait_for("Comment on src/app.rs:1");
-    // Two lines, the second a key that would quit, pasted as a terminal sends them once
-    // rexview asks for pastes to be marked.
-    session.send(b"\x1b[200~First line\r\nq\x1b[201~");
+    session.send(&paste(b"First line\r\nq"));
     session.wait_for("First line q");
     session.send(b"\r");
     session.wait_for("\u{270e} draft: First line q");
-    // Pasted outside a text box, it does nothing.
-    session.send(b"\x1b[200~q\x1b[201~");
-    session.send(b"?");
-    session.wait_for("Keys ·");
-    session.send(b"?q");
+    session.send(b"q");
     assert!(session.wait_exit().success());
     let output = String::from_utf8_lossy(&session.output_after_exit()).into_owned();
     assert!(
         output.contains("\x1b[?2004h"),
         "rexview asks for pastes to be marked"
     );
+}
+
+#[test]
+fn a_paste_outside_the_text_box_does_nothing() {
+    let repo = review();
+    let mut session = Session::start(&repo, &[], None);
+    session.wait_for("fn top() {}");
+    session.send(&paste(b"q"));
+    session.send(b"?");
+    session.wait_for("Keys \u{b7}");
+    session.send(b"?q");
+    assert!(session.wait_exit().success());
 }
