@@ -130,72 +130,214 @@ pub struct Part {
     pub bold: bool,
 }
 
-/// The pieces of a line of markdown, without their marks: a backtick starts or ends code,
-/// two asterisks outside code start or end bold, and a backslash takes either as it is.
+/// The pieces of a line of markdown, without their marks, as CommonMark reads code and
+/// bold: a run of backticks starts code that a run as long ends, taking what is between
+/// as it is, two asterisks outside code start or end bold, a backslash outside code takes
+/// a mark as it is, and a mark nothing closes shows as it is.
 pub fn parts(line: &str) -> Vec<Part> {
-    scan(line).0
-}
-
-/// The pieces of a line of markdown, and where the code and the bold that nothing closes
-/// open.
-fn scan(line: &str) -> (Vec<Part>, Option<usize>, Option<usize>) {
-    let (mut parts, mut text) = (Vec::new(), String::new());
-    let (mut code, mut bold): (Option<usize>, Option<usize>) = (None, None);
+    // Code first, then the text between it, each character with whether it is taken as
+    // it is.
+    enum Piece {
+        Code(String),
+        Text(Vec<(char, bool)>),
+    }
+    let chars: Vec<char> = line.chars().collect();
+    let run = |at: usize| chars[at..].iter().take_while(|c| **c == '`').count();
+    let mut pieces = Vec::new();
+    let mut text = Vec::new();
     let mut at = 0;
-    while let Some(character) = line[at..].chars().next() {
-        let rest = &line[at..];
-        if let Some(escaped @ ('`' | '*' | '\\')) =
-            rest.strip_prefix('\\').and_then(|rest| rest.chars().next())
-        {
-            text.push(escaped);
-            at += 2;
-            continue;
+    while let Some(&character) = chars.get(at) {
+        match (character, chars.get(at + 1)) {
+            ('\\', Some(&escaped @ ('`' | '*' | '\\'))) => {
+                text.push((escaped, true));
+                at += 2;
+            }
+            ('`', _) => {
+                let length = run(at);
+                let end = (at + length..chars.len())
+                    .find(|&end| chars[end - 1] != '`' && run(end) == length);
+                match end {
+                    Some(end) => {
+                        if !text.is_empty() {
+                            pieces.push(Piece::Text(std::mem::take(&mut text)));
+                        }
+                        let code: String = chars[at + length..end].iter().collect();
+                        // One space on each side sets apart code that starts or ends with
+                        // a backtick.
+                        let padded = code.len() > 2
+                            && code.starts_with(' ')
+                            && code.ends_with(' ')
+                            && code.chars().any(|character| character != ' ');
+                        let code = match padded {
+                            true => code[1..code.len() - 1].to_owned(),
+                            false => code,
+                        };
+                        pieces.push(Piece::Code(code));
+                        at = end + length;
+                    }
+                    None => {
+                        text.extend(std::iter::repeat_n(('`', true), length));
+                        at += length;
+                    }
+                }
+            }
+            _ => {
+                text.push((character, false));
+                at += 1;
+            }
         }
-        let mark = match character {
-            '`' => 1,
-            '*' if code.is_none() && rest.starts_with("**") => 2,
-            _ => 0,
-        };
-        if mark == 0 {
-            text.push(character);
-            at += character.len_utf8();
-            continue;
-        }
-        if !text.is_empty() {
-            let text = std::mem::take(&mut text);
-            parts.push(Part {
-                text,
-                code: code.is_some(),
-                bold: bold.is_some(),
-            });
-        }
-        let open = if mark == 1 { &mut code } else { &mut bold };
-        *open = match open {
-            Some(_) => None,
-            None => Some(at),
-        };
-        at += mark;
     }
     if !text.is_empty() {
-        parts.push(Part {
-            text,
-            code: code.is_some(),
-            bold: bold.is_some(),
-        });
+        pieces.push(Piece::Text(text));
     }
-    (parts, code, bold)
-}
-
-/// `line` with each mark that nothing closes taken as it is, as markdown does.
-fn matched(line: &str) -> String {
-    let mut line = line.to_owned();
-    loop {
-        match scan(&line) {
-            (_, Some(at), _) => line.insert(at, '\\'),
-            (_, None, Some(at)) => line.replace_range(at..at + 2, "\\*\\*"),
-            (_, None, None) => return line,
+    // Then bold, from marks that pair up in order, the last one alone taken as it is.
+    let mut marks = Vec::new();
+    for (index, piece) in pieces.iter().enumerate() {
+        if let Piece::Text(text) = piece {
+            let mut at = 0;
+            while at + 1 < text.len() {
+                if text[at] == ('*', false) && text[at + 1] == ('*', false) {
+                    marks.push((index, at));
+                    at += 2;
+                } else {
+                    at += 1;
+                }
+            }
         }
     }
+    if marks.len() % 2 == 1 {
+        marks.pop();
+    }
+    let mut parts: Vec<Part> = Vec::new();
+    let mut push = |text: String, code: bool, bold: bool| match parts.last_mut() {
+        _ if text.is_empty() => {}
+        Some(last) if (last.code, last.bold) == (code, bold) => last.text.push_str(&text),
+        _ => parts.push(Part { text, code, bold }),
+    };
+    let mut bold = false;
+    for (index, piece) in pieces.into_iter().enumerate() {
+        match piece {
+            Piece::Code(code) => push(code, true, bold),
+            Piece::Text(text) => {
+                let mut run = String::new();
+                let mut at = 0;
+                while let Some(&(character, _)) = text.get(at) {
+                    if marks.contains(&(index, at)) {
+                        push(std::mem::take(&mut run), false, bold);
+                        bold = !bold;
+                        at += 2;
+                    } else {
+                        run.push(character);
+                        at += 1;
+                    }
+                }
+                push(run, false, bold);
+            }
+        }
+    }
+    parts
+}
+
+/// `parts` written as markdown that [`parts`] reads back as they are.
+fn write(parts: &[Part]) -> String {
+    let mut out = String::new();
+    let mut bold = false;
+    for part in parts {
+        if part.bold != bold {
+            out.push_str("**");
+            bold = part.bold;
+        }
+        if part.code {
+            let longest = part
+                .text
+                .split(|character| character != '`')
+                .map(str::len)
+                .max()
+                .unwrap_or(0);
+            let marks = "`".repeat(longest + 1);
+            let text = &part.text;
+            let pad = text.starts_with('`')
+                || text.ends_with('`')
+                || (text.starts_with(' ') && text.ends_with(' '));
+            let pad = if pad { " " } else { "" };
+            out.push_str(&format!("{marks}{pad}{text}{pad}{marks}"));
+        } else {
+            for character in part.text.chars() {
+                if matches!(character, '`' | '*' | '\\') {
+                    out.push('\\');
+                }
+                out.push(character);
+            }
+        }
+    }
+    if bold {
+        out.push_str("**");
+    }
+    out
+}
+
+/// The text of `parts` wrapped to `cells` cells as [`wrap_indented`] wraps it, each line
+/// in its pieces.
+fn wrap_parts(parts: &[Part], cells: usize) -> Vec<Vec<Part>> {
+    let styled: Vec<(char, bool, bool)> = parts
+        .iter()
+        .flat_map(|part| {
+            let text = sanitize(&part.text);
+            text.chars()
+                .map(|character| (character, part.code, part.bold))
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    let indent = styled
+        .iter()
+        .take_while(|(character, ..)| *character == ' ')
+        .count();
+    let body = &styled[indent..];
+    let text: String = body.iter().map(|(character, ..)| character).collect();
+    let mut at = 0;
+    let mut lines = Vec::new();
+    for piece in wrap(&text, cells.saturating_sub(indent).max(1)) {
+        let mut line: Vec<Part> = Vec::new();
+        if indent > 0 {
+            line.push(Part {
+                text: " ".repeat(indent),
+                code: false,
+                bold: false,
+            });
+        }
+        let mut push = |character: char, code: bool, bold: bool| match line.last_mut() {
+            Some(last) if (last.code, last.bold) == (code, bold) => last.text.push(character),
+            _ => line.push(Part {
+                text: character.to_string(),
+                code,
+                bold,
+            }),
+        };
+        for character in piece.chars() {
+            // Wrapping joins words with one space and drops the rest between them.
+            if character == ' '
+                && let Some(&(_, code, bold)) = body.get(at)
+            {
+                while body
+                    .get(at)
+                    .is_some_and(|(character, ..)| character.is_whitespace())
+                {
+                    at += 1;
+                }
+                push(' ', code, bold);
+                continue;
+            }
+            while body.get(at).is_some_and(|(other, ..)| *other != character) {
+                at += 1;
+            }
+            if let Some(&(character, code, bold)) = body.get(at) {
+                push(character, code, bold);
+                at += 1;
+            }
+        }
+        lines.push(line);
+    }
+    lines
 }
 
 /// A line that opens or closes a code block: its mark, how many, and what follows them.
@@ -232,9 +374,9 @@ fn cut(line: &str, cells: usize) -> Vec<String> {
 }
 
 /// An agent's answer in markdown, as lines of at most `cells` cells, with whether each is
-/// code. A code block's lines leave two cells for the indent code takes. A heading turns
-/// bold, and each line closes the code and bold it leaves open and the next opens them
-/// again, so every line can be drawn alone.
+/// code. A code block's lines leave two cells for the indent code takes. Other lines wrap
+/// by the text they show, each written with its own marks so it can be drawn alone, and a
+/// heading turns bold.
 pub fn markdown(text: &str, cells: usize) -> Vec<(String, bool)> {
     let mut lines = Vec::new();
     let mut fenced: Option<(char, usize)> = None;
@@ -252,32 +394,21 @@ pub fn markdown(text: &str, cells: usize) -> Vec<(String, bool)> {
             (None, None) if line.trim().is_empty() => lines.push((String::new(), false)),
             (None, None) => {
                 let body = line.trim_start();
-                let line = match body.trim_start_matches('#').strip_prefix(' ') {
-                    Some(heading) if body.starts_with('#') => {
-                        format!("**{}**", heading.trim().replace("**", ""))
+                let heading = body
+                    .trim_start_matches('#')
+                    .strip_prefix(' ')
+                    .filter(|_| body.starts_with('#'));
+                let mut parts = parts(heading.map_or(line, str::trim));
+                if heading.is_some() {
+                    for part in &mut parts {
+                        part.bold = true;
                     }
-                    _ => line.to_owned(),
-                };
-                let (mut code, mut bold) = (false, false);
-                for mut part in wrap_indented(&matched(&line), cells) {
-                    let indent = part.len() - part.trim_start().len();
-                    let reopen = match (bold, code) {
-                        (true, true) => "**`",
-                        (true, false) => "**",
-                        (false, true) => "`",
-                        (false, false) => "",
-                    };
-                    part.insert_str(indent, reopen);
-                    let (_, open_code, open_bold) = scan(&part);
-                    (code, bold) = (open_code.is_some(), open_bold.is_some());
-                    if code {
-                        part.push('`');
-                    }
-                    if bold {
-                        part.push_str("**");
-                    }
-                    lines.push((part, false));
                 }
+                lines.extend(
+                    wrap_parts(&parts, cells)
+                        .iter()
+                        .map(|line| (write(line), false)),
+                );
             }
         }
     }
@@ -360,10 +491,62 @@ mod tests {
         };
         assert_eq!(
             lines("Pass `**kwargs` to the call, 2**10.", 12),
-            ["Pass", "`**kwargs`", "to the call,", "2\\*\\*10."]
+            ["Pass", "`**kwargs` to", "the call,", "2\\*\\*10."]
         );
         assert_eq!(parts("2\\*\\*10."), [part("2**10.", false, false)]);
         assert_eq!(lines("# Use **this**", 20), ["**Use this**"]);
+    }
+
+    #[test]
+    fn marks_follow_markdown_through_wrapping() {
+        let shown = |text: &str, cells: usize| -> Vec<Vec<(String, bool, bool)>> {
+            markdown(text, cells)
+                .into_iter()
+                .map(|(line, _)| {
+                    parts(&line)
+                        .into_iter()
+                        .map(|part| (part.text, part.code, part.bold))
+                        .collect()
+                })
+                .collect()
+        };
+        let piece = |text: &str, code: bool, bold: bool| (text.to_owned(), code, bold);
+        // A mark where a long word breaks stays whole.
+        assert_eq!(
+            shown("abcd**efgh**", 5),
+            [
+                vec![piece("abcd", false, false), piece("e", false, true)],
+                vec![piece("fgh", false, true)]
+            ]
+        );
+        // A backslash in code is code.
+        assert_eq!(
+            shown(r"`\*` and `\\srv`", 30),
+            [vec![
+                piece(r"\*", true, false),
+                piece(" and ", false, false),
+                piece(r"\\srv", true, false)
+            ]]
+        );
+        // A heading turns bold and keeps its code as it is.
+        assert_eq!(
+            shown("# Pass `**kwargs`", 30),
+            [vec![
+                piece("Pass ", false, true),
+                piece("**kwargs", true, true)
+            ]]
+        );
+        // Code holds backticks shorter than the run it starts with.
+        assert_eq!(
+            shown("Use `` `name` `` here", 30),
+            [vec![
+                piece("Use ", false, false),
+                piece("`name`", true, false),
+                piece(" here", false, false)
+            ]]
+        );
+        // The marks take no room, so a line holds as much text as it can show.
+        assert_eq!(shown("ab `cd` ef", 8).len(), 1);
     }
 
     #[test]
