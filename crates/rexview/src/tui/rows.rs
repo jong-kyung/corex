@@ -54,6 +54,8 @@ pub enum Row {
     Comment {
         reference: CommentRef,
         text: String,
+        /// Whether the line heads its card, as a question to the agent does.
+        heading: bool,
         /// Whether a draft's line is gone from the pull request.
         outdated: bool,
     },

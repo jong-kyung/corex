@@ -92,7 +92,7 @@ rexview keeps every walkthrough it receives, so the same review with the same se
 
 ### Asking the agent
 
-Press `a` to ask the agent about the line under the cursor, or click a line of code. Type the question and press Enter. In Rex, rexview asks for the question in Rex's command palette. The agent answers from the file's changes and the list of changed files, and the answer opens in a popup. Esc closes it, and `A` shows the last answer again.
+Press `a` to ask the agent about the line under the cursor, or click a line of code. Type the question and press Enter. In Rex, rexview asks for the question in Rex's command palette. The agent answers from the file's changes and the list of changed files, and the question and its answer show under the line, as in Codiff. Each line keeps its last question until rexview quits, `d` on the answer deletes it, or the line's number or code changes, and asking about the line again replaces it once the answer is in. Questions about different lines can wait at once. `A` goes to the last answer.
 
 ### Marking files viewed
 
@@ -123,7 +123,7 @@ You can write comments as drafts, which rexview keeps until you send them:
 | `e` | Edit the draft under the cursor |
 | `E` | Edit the draft in `$VISUAL` or `$EDITOR` |
 | `d` | Delete the draft under the cursor |
-| `a` | Ask the agent about the draft |
+| `a` | Ask the agent about the draft, whose answer shows under it |
 | `P` | Send the draft under the cursor as a comment now |
 | `S` | Submit a review with every draft |
 

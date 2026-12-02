@@ -11,7 +11,7 @@ use rexview_core::summary::LineCount;
 use rexview_core::walkthrough::Importance;
 
 use super::app::{App, Focus, Status, View};
-use super::comments::CommentRef;
+use super::comments::{CARD_BAR, CommentRef};
 use super::keys::Action;
 use super::narrative::{self, Outline};
 use crate::agent::Progress;
@@ -19,7 +19,7 @@ use unicode_width::UnicodeWidthChar;
 
 use super::highlight::Palette;
 use super::rows::{CodeLine, DiffStyle, Row};
-use super::text::{fit, shown, width, wrap, wrap_indented};
+use super::text::{fit, shown, width, wrap_indented};
 use super::tree::Entry;
 
 const SIDEBAR_WIDTH: u16 = 34;
@@ -98,9 +98,6 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
             area,
         );
     }
-    if app.show_answer {
-        draw_answer(frame, app);
-    }
     if app.popup.is_some() {
         draw_comment(frame, app);
     }
@@ -130,43 +127,6 @@ fn draw_composer(frame: &mut Frame, app: &App, bottom: Rect) {
         cursor.min(area.right().saturating_sub(2)),
         area.y + 1,
     ));
-}
-
-/// The last question and its answer, or how long the agent has been at it.
-fn draw_answer(frame: &mut Frame, app: &mut App) {
-    let Some(asked) = &app.asked else {
-        return;
-    };
-    let area = frame.area();
-    let popup_width = area.width.saturating_sub(4).min(84);
-    let text_width = usize::from(popup_width.saturating_sub(4)).max(1);
-    let mut lines: Vec<Line> = wrap(&asked.question, text_width)
-        .into_iter()
-        .map(|line| Line::from(format!(" {line}")).bold())
-        .collect();
-    lines.push(Line::default());
-    let answer: Vec<Line> = match &asked.answer {
-        None => vec![
-            Line::from(format!(
-                " Waiting for {}, {}s",
-                app.agent,
-                asked.started.elapsed().as_secs()
-            ))
-            .yellow(),
-        ],
-        Some(Ok(reply)) => wrap_indented(reply, text_width)
-            .into_iter()
-            .map(|line| Line::from(format!(" {line}")))
-            .collect(),
-        Some(Err(error)) => wrap(error, text_width)
-            .into_iter()
-            .map(|line| Line::from(format!(" {line}")).red())
-            .collect(),
-    };
-    lines.extend(answer);
-
-    let title = format!(" {} · {} ", app.agent, asked.target.label());
-    draw_popup(frame, title, lines, &mut app.answer_scroll);
 }
 
 /// A comment or a thread in full.
@@ -468,12 +428,24 @@ fn row_line(app: &App, row: &Row, width: usize) -> Line<'static> {
             ..
         } => card_header(app, *file, *section, *count, (*viewed, *folded), width),
         Row::Comment {
-            reference, text, ..
+            reference,
+            text,
+            heading,
+            ..
         } => {
-            let line = Line::from(fit(&format!("  ┃ {text}"), width));
+            let line = Line::from(fit(&format!("{CARD_BAR}{text}"), width));
             match reference {
                 CommentRef::Draft(_) => line.yellow(),
                 CommentRef::Thread(_) => line.italic(),
+                CommentRef::Answer(id) => {
+                    let asked = app.answers.iter().find(|asked| asked.id == *id);
+                    match asked.map(|asked| &asked.answer) {
+                        _ if *heading => line.cyan().bold(),
+                        Some(Some(Err(_))) => line.red(),
+                        Some(None) => line.cyan().dim(),
+                        _ => line.cyan(),
+                    }
+                }
             }
         }
         Row::Skipped(count) => {
@@ -959,7 +931,8 @@ fn draw_hints(frame: &mut Frame, app: &App, area: Rect) {
         let room = width.saturating_sub(line.width());
         line.push_span(Span::raw(clip(&notice, room)).yellow());
     }
-    if let Some(asked) = app.asked.as_ref().filter(|asked| asked.answer.is_none()) {
+    // The longest wait shows, as the questions are asked in turn.
+    if let Some(asked) = app.answers.iter().find(|asked| asked.answer.is_none()) {
         let seconds = asked.started.elapsed().as_secs();
         let status = format!(" Asking {}: {seconds}s ", app.agent);
         let room = width.saturating_sub(line.width());

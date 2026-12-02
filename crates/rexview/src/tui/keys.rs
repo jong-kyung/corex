@@ -128,7 +128,7 @@ impl Action {
             Action::Regenerate => ("regenerate", &["R"], "write the walkthrough again"),
             Action::Refresh => ("refresh", &["r"], "read the changes again"),
             Action::Ask => ("ask", &["a"], "ask the agent about the cursor's line"),
-            Action::ShowAnswer => ("show_answer", &["A"], "show the last answer again"),
+            Action::ShowAnswer => ("show_answer", &["A"], "go to the last answer"),
             Action::SwitchSide => ("switch_side", &["o"], "move the cursor to the other side"),
             Action::Comment => ("comment", &["c"], "comment on the cursor's line"),
             Action::EditComment => ("edit_comment", &["e"], "edit the draft under the cursor"),
@@ -137,11 +137,7 @@ impl Action {
                 &["E"],
                 "edit the draft in $EDITOR",
             ),
-            Action::DeleteComment => (
-                "delete_comment",
-                &["d"],
-                "delete the draft under the cursor",
-            ),
+            Action::DeleteComment => ("delete_comment", &["d"], "delete the draft or answer"),
             Action::SelectRange => ("select_range", &["V"], "select lines to comment on"),
             Action::SendComment => ("send_comment", &["P"], "send the draft as a comment now"),
             Action::SubmitReview => (
