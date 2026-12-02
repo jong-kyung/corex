@@ -237,18 +237,6 @@ pub fn section_hunks(file: &ChangedFile, section: &Section) -> Vec<WalkthroughHu
     }
 }
 
-/// Returns every walkthrough hunk of the review, file by file and section by section.
-pub fn walkthrough_hunks(files: &[ChangedFile]) -> Vec<WalkthroughHunk> {
-    files
-        .iter()
-        .flat_map(|file| {
-            file.sections
-                .iter()
-                .flat_map(move |section| section_hunks(file, section))
-        })
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
