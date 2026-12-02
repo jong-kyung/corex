@@ -18,7 +18,8 @@ use crate::agent::Progress;
 use unicode_width::UnicodeWidthChar;
 
 use super::highlight::Palette;
-use super::rows::{CodeLine, DiffStyle, Row};
+use super::markdown::Part;
+use super::rows::{CardLine, CodeLine, DiffStyle, Row};
 use super::text::{fit, shown, width, wrap_indented};
 use super::tree::Entry;
 
@@ -427,20 +428,27 @@ fn row_line(app: &App, row: &Row, width: usize) -> Line<'static> {
         Row::Comment {
             reference,
             text,
-            heading,
+            kind,
             ..
         } => {
-            let line = Line::from(fit(&format!("{CARD_BAR}{text}"), width));
+            let line = || Line::from(fit(&format!("{CARD_BAR}{text}"), width));
+            let bar = || Span::raw(CARD_BAR).cyan();
             match reference {
-                CommentRef::Draft(_) => line.yellow(),
-                CommentRef::Thread(_) => line.italic(),
+                CommentRef::Draft(_) => line().yellow(),
+                CommentRef::Thread(_) => line().italic(),
                 CommentRef::Answer(id) => {
                     let asked = app.answers.iter().find(|asked| asked.id == *id);
-                    match asked.map(|asked| &asked.answer) {
-                        _ if *heading => line.cyan().bold(),
-                        Some(Some(Err(_))) => line.red(),
-                        Some(None) => line.cyan().dim(),
-                        _ => line.cyan(),
+                    match (kind, asked.map(|asked| &asked.answer)) {
+                        (CardLine::Question, _) => line().cyan().bold(),
+                        (_, Some(Some(Err(_)))) => line().red(),
+                        (_, Some(None)) => line().cyan().dim(),
+                        (CardLine::Code, _) => line().cyan(),
+                        (CardLine::Answer(parts), _) => Line::from(
+                            std::iter::once(bar())
+                                .chain(parts.iter().map(answer_span))
+                                .collect::<Vec<_>>(),
+                        ),
+                        (CardLine::Text, _) => line(),
                     }
                 }
             }
@@ -532,6 +540,20 @@ fn stop_title(app: &App, index: usize, width: usize) -> Line<'static> {
     let mut line = Line::from(Span::raw(fit(&format!(" {}  {title}", index + 1), room)).bold());
     line.spans.extend(badge);
     line
+}
+
+fn answer_span(part: &Part) -> Span<'static> {
+    let mut style = Style::new();
+    if part.look.code {
+        style = style.fg(Color::Cyan);
+    }
+    if part.look.bold {
+        style = style.add_modifier(Modifier::BOLD);
+    }
+    if part.look.italic {
+        style = style.add_modifier(Modifier::ITALIC);
+    }
+    Span::styled(part.text.clone(), style)
 }
 
 /// A line of prose, with `code` in backticks set apart.

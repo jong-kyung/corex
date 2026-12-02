@@ -8,6 +8,7 @@ use rexview_core::summary::LineCount;
 
 use super::comments::CommentRef;
 use super::highlight::{Highlighter, LineColors, changed_words};
+use super::markdown::Part;
 use super::text::{sanitize, width};
 use super::viewed::{Folds, Marks};
 
@@ -54,11 +55,18 @@ pub enum Row {
     Comment {
         reference: CommentRef,
         text: String,
-        /// Whether the line heads its card, as a question to the agent does.
-        heading: bool,
+        kind: CardLine,
         /// Whether a draft's line is gone from the pull request.
         outdated: bool,
     },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CardLine {
+    Text,
+    Question,
+    Code,
+    Answer(Vec<Part>),
 }
 
 /// A hunk line with its syntax colors and the words that changed against its pair.
