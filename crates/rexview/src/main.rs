@@ -74,10 +74,6 @@ async fn run(cli: Cli) -> Result<()> {
         .map(config::load)
         .transpose()?
         .unwrap_or_default();
-    let keymap = tui::keys::Keymap::new(&config.keys).with_context(|| match &location {
-        Some(path) => format!("invalid {}", path.display()),
-        None => "invalid config".to_owned(),
-    })?;
     let options = Options {
         show_whitespace: config.show_whitespace,
     };
@@ -91,9 +87,13 @@ async fn run(cli: Cli) -> Result<()> {
         && let Some(path) = &cli.walkthrough_file
     {
         tui::read_walkthrough_file(path, &state).await?;
-        println!("The walkthrough fits this diff.");
+        println!("Every hunk id resolves in this diff.");
         return Ok(());
     }
+    let keymap = tui::keys::Keymap::new(&config.keys).with_context(|| match &location {
+        Some(path) => format!("invalid {}", path.display()),
+        None => "invalid config".to_owned(),
+    })?;
     // shortcut: a change in the moment between reading the review and this baseline goes
     // unnoticed; take the baseline first if that bites.
     let watcher = match tui::watched(source.as_ref()) {

@@ -91,11 +91,16 @@ The `<scope>` segment depends on which diff you anchored against:
     **`HEAD`** SHA, _not_ `<branch>`.
   - ref range (`rexview base..head` or `base...head`): the resolved SHA of `head`.
 
+A branch comparison also shows the local changes, and their hunks keep the `staged` or
+`unstaged` scope.
+
 ## Validation
 
 If a `hunkId` does not resolve, `--check` exits non-zero and prints the unresolved ids and the
-diff's real ids. Fix the document and check it again until it says the walkthrough fits the
-diff. Write the JSON with a file-writing tool or a quoted heredoc (`<<'EOF'`):
+diff's real ids. Fix the document and check it again until it says every hunk id resolves.
+`--check` looks at nothing else: a stop that breaks the rules above, such as one with empty
+`prose`, more than 14 `hunkIds`, or a hunk an earlier stop already covers, is left out when
+the walkthrough opens, without an error. Write the JSON with a file-writing tool or a quoted heredoc (`<<'EOF'`):
 in zsh, `"$sha:h1"` expands to `.1`, so write `"${sha}:h1"`.
 
 ## Schema

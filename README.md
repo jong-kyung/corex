@@ -88,7 +88,7 @@ The agent is Codex by default, as in Codiff, or Claude Code or `pi` when the set
 
 rexview keeps every walkthrough it receives, so the same review with the same settings opens at once the next time. Press `R` to have the agent write it again, starting from the walkthrough on screen. While the agent works, rexview tells Rex how it is going, so a tab in the background shows when the walkthrough is ready or has failed.
 
-`rexview --walkthrough-file <path>` opens a walkthrough that already exists, such as one written for Codiff. Adding `--check` only says whether it fits the diff, and lists the diff's hunk ids when it doesn't. `rexview --walkthrough-guide` prints how to write one, with its JSON schema, for an agent that writes walkthroughs itself.
+`rexview --walkthrough-file <path>` opens a walkthrough that already exists, such as one written for Codiff. Adding `--check` only says whether its hunk ids resolve in the diff, and why not when they don't. `rexview --walkthrough-guide` prints how to write one, with its JSON schema, for an agent that writes walkthroughs itself.
 
 ### Asking the agent
 
