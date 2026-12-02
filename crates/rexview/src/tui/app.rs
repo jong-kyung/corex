@@ -247,6 +247,43 @@ pub struct App {
     mode: Mode,
 }
 
+/// Whether `row` wraps to the width, as prose, notes, and answers do, so that a new width
+/// or an answer coming in changes how many of them there are.
+fn wraps(row: &Row) -> bool {
+    matches!(
+        row,
+        Row::Prose(_)
+            | Row::Note(_)
+            | Row::Comment {
+                reference: CommentRef::Answer(_),
+                ..
+            }
+    )
+}
+
+/// A row's place among the rows that don't wrap, which a new width or an answer leaves
+/// alone, and whether the row itself wraps.
+fn place(rows: &Rows, row: usize) -> (usize, bool) {
+    let before = rows.rows.iter().take(row).filter(|row| !wraps(row)).count();
+    (before, rows.rows.get(row).is_some_and(wraps))
+}
+
+/// The row at a place again, or the first of the wrapping rows just above it, where a
+/// row of them goes.
+fn row_at(rows: &Rows, (place, wrapping): (usize, bool)) -> usize {
+    let mut row = rows
+        .rows
+        .iter()
+        .enumerate()
+        .filter(|(_, row)| !wraps(row))
+        .nth(place)
+        .map_or(rows.rows.len(), |(at, _)| at);
+    while wrapping && row > 0 && wraps(&rows.rows[row - 1]) {
+        row -= 1;
+    }
+    row.min(rows.rows.len().saturating_sub(1))
+}
+
 /// Moves a scroll position from `old` rows to `new` ones, keeping its offset within the
 /// selected item and staying inside that item.
 fn rebase(old: &Rows, new: &Rows, scroll: usize, selected: usize) -> usize {
@@ -1295,12 +1332,15 @@ impl App {
         let Some(rows) = self.build_walkthrough_rows(width) else {
             return;
         };
-        self.scroll = rebase(&self.rows, &rows, self.scroll, self.selected);
-        self.cursor = rebase(&self.rows, &rows, self.cursor, self.selected);
-        // The row a selection began at may hold other text now.
-        self.selection = None;
+        let (cursor, scroll) = (
+            place(&self.rows, self.cursor),
+            place(&self.rows, self.scroll),
+        );
+        let selection = self.selection.map(|anchor| place(&self.rows, anchor));
         self.rows = rows;
-        self.cursor = self.settle(self.cursor);
+        self.cursor = row_at(&self.rows, cursor);
+        self.scroll = row_at(&self.rows, scroll);
+        self.selection = selection.map(|anchor| row_at(&self.rows, anchor));
     }
 
     pub fn set_style(&mut self, style: DiffStyle) {
@@ -1442,43 +1482,8 @@ impl App {
     }
 
     /// Rebuilds the rows after only the answers' cards changed length, as when an answer
-    /// comes in or rewraps, keeping the cursor, the view, and a selection on their lines,
-    /// where a rebuild keeps their places within the selected item.
+    /// comes in or rewraps, keeping the cursor, the view, and a selection on their lines.
     fn rebuild_around_answers(&mut self) {
-        fn is_answer(row: &Row) -> bool {
-            matches!(
-                row,
-                Row::Comment {
-                    reference: CommentRef::Answer(_),
-                    ..
-                }
-            )
-        }
-        // A row's place among the rows that aren't answers', which the answers leave alone.
-        fn place(rows: &Rows, row: usize) -> (usize, bool) {
-            let before = rows
-                .rows
-                .iter()
-                .take(row)
-                .filter(|row| !is_answer(row))
-                .count();
-            (before, rows.rows.get(row).is_some_and(is_answer))
-        }
-        // The row at a place again, or the top of the answers just above it, where a row
-        // of those answers goes.
-        fn row_at(rows: &Rows, (place, on_answer): (usize, bool)) -> usize {
-            let mut row = rows
-                .rows
-                .iter()
-                .enumerate()
-                .filter(|(_, row)| !is_answer(row))
-                .nth(place)
-                .map_or(rows.rows.len(), |(at, _)| at);
-            while on_answer && row > 0 && is_answer(&rows.rows[row - 1]) {
-                row -= 1;
-            }
-            row.min(rows.rows.len().saturating_sub(1))
-        }
         let (cursor, scroll) = (
             place(&self.rows, self.cursor),
             place(&self.rows, self.scroll),
