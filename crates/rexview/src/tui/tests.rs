@@ -2021,7 +2021,7 @@ fn a_range_across_the_sides_of_one_line_number_fits() {
 }
 
 #[test]
-fn a_selection_goes_when_the_rows_are_replaced() {
+fn a_selection_keeps_its_line_through_a_rewrap_and_goes_with_the_view() {
     let mut app = walkthrough_app();
     render(&mut app, 110, 34);
     let hello = |app: &App| {
@@ -2031,12 +2031,12 @@ fn a_selection_goes_when_the_rows_are_replaced() {
             .position(|row| matches!(row, super::rows::Row::Line(code) if code.line.text.contains("hello")))
             .unwrap()
     };
-    // A narrower terminal wraps the prose above the hunk anew.
     let at = hello(&app);
     move_to(&mut app, at);
     press(&mut app, KeyCode::Char('V'));
     render(&mut app, 60, 34);
-    assert!(app.selection.is_none());
+    assert_eq!(app.selection, Some(hello(&app)));
+    press(&mut app, KeyCode::Esc);
 
     // Switching to the file tree shows other rows.
     let at = hello(&app);
@@ -2251,8 +2251,7 @@ fn an_answer_coming_in_above_the_cursor_leaves_it_on_its_line() {
     assert_eq!(text(&app, anchor + grown).as_deref(), Some("pub mod c;"));
 }
 
-/// Asks `question` about the line of code `text` in the section `kind`, by keys.
-fn ask_on(app: &mut App, kind: SectionKind, text: &str, question: &str) {
+fn move_on(app: &mut App, kind: SectionKind, text: &str) {
     let row = (0..app.rows.rows.len())
         .find(|&row| {
             matches!(&app.rows.rows[row], Row::Line(code) if code.line.text == text)
@@ -2263,6 +2262,10 @@ fn ask_on(app: &mut App, kind: SectionKind, text: &str, question: &str) {
         })
         .unwrap();
     move_to(app, row);
+}
+
+fn ask_on(app: &mut App, kind: SectionKind, text: &str, question: &str) {
+    move_on(app, kind, text);
     press(app, KeyCode::Char('a'));
     if app.composer.is_none() {
         return;
@@ -2334,23 +2337,6 @@ fn a_click_on_a_line_still_waiting_asks_nothing_new() {
 }
 
 #[test]
-fn a_resize_leaves_the_cursor_on_its_line_below_an_answer() {
-    let mut app = app(DiffStyle::Unified);
-    app.agent = "claude".into();
-    render(&mut app, 110, 30);
-    ask_on(&mut app, SectionKind::Staged, "pub mod a;", "why");
-    let id = app.answers[0].id;
-    app.answer(id, Ok("word ".repeat(60)));
-    ask_on(&mut app, SectionKind::Unstaged, "pub mod c;", "");
-    let text = |app: &App| app.target_at(app.cursor, false).map(|target| target.text);
-    assert_eq!(text(&app).as_deref(), Some("pub mod c;"));
-    for width in [70, 150, 110] {
-        render(&mut app, width, 30);
-        assert_eq!(text(&app).as_deref(), Some("pub mod c;"), "at {width}");
-    }
-}
-
-#[test]
 fn every_checkbox_sits_at_the_right_end_whatever_the_counts() {
     let mut state = review();
     let added: String = (0..120).map(|n| format!("+line {n}\n")).collect();
@@ -2378,4 +2364,68 @@ fn every_checkbox_sits_at_the_right_end_whatever_the_counts() {
         .find(|line| line.contains("│▾ big.rs"))
         .unwrap();
     assert!(header.ends_with("+120 -0  [ ] Viewed\""), "{header}");
+}
+
+#[test]
+fn a_resize_leaves_the_cursor_on_its_line_below_an_answer() {
+    for (mut app, widths) in [
+        (app(DiffStyle::Unified), [70, 150, 110]),
+        (walkthrough_app(), [60, 200, 110]),
+    ] {
+        app.agent = "claude".into();
+        render(&mut app, 110, 40);
+        ask_on(&mut app, SectionKind::Staged, "pub mod a;", "why");
+        let id = app.answers[0].id;
+        app.answer(id, Ok("word ".repeat(60)));
+        move_on(&mut app, SectionKind::Unstaged, "pub mod c;");
+        let text = |app: &App| app.target_at(app.cursor, false).map(|target| target.text);
+        for width in widths {
+            render(&mut app, width, 40);
+            assert_eq!(text(&app).as_deref(), Some("pub mod c;"), "at {width}");
+        }
+    }
+}
+
+#[test]
+fn an_answer_coming_in_behind_the_walkthrough_leaves_the_trees_cursor_on_its_line() {
+    let mut app = walkthrough_app();
+    app.agent = "claude".into();
+    render(&mut app, 110, 40);
+    press(&mut app, KeyCode::Char('w'));
+    ask_on(&mut app, SectionKind::Staged, "pub mod a;", "why");
+    move_on(&mut app, SectionKind::Unstaged, "pub mod c;");
+    press(&mut app, KeyCode::Char('w'));
+    let id = app.answers[0].id;
+    app.answer(id, Ok("one\ntwo\nthree".into()));
+    let screen = render(&mut app, 110, 40);
+    assert!(
+        screen.contains("claude · why") && screen.contains("┃ three"),
+        "{screen}"
+    );
+    press(&mut app, KeyCode::Char('w'));
+    let text = app.target_at(app.cursor, false).map(|target| target.text);
+    assert_eq!(text.as_deref(), Some("pub mod c;"));
+}
+
+#[test]
+fn a_goes_to_the_answer_in_the_walkthrough_or_in_the_tree_when_a_fold_hides_it() {
+    let mut app = walkthrough_app();
+    app.agent = "claude".into();
+    render(&mut app, 110, 40);
+    ask_on(&mut app, SectionKind::Staged, "pub mod a;", "why");
+    let id = app.answers[0].id;
+    app.answer(id, Ok("because".into()));
+    let on_answer = |app: &App| {
+        matches!(
+            app.rows.rows[app.cursor],
+            Row::Comment { reference: super::comments::CommentRef::Answer(at), .. } if at == id
+        )
+    };
+    press(&mut app, KeyCode::Char('g'));
+    press(&mut app, KeyCode::Char('A'));
+    assert!(app.view == super::app::View::Walkthrough && on_answer(&app));
+    press(&mut app, KeyCode::Char('z'));
+    press(&mut app, KeyCode::Char('g'));
+    press(&mut app, KeyCode::Char('A'));
+    assert!(app.view == super::app::View::Tree && on_answer(&app));
 }
