@@ -3,8 +3,6 @@ use unicode_width::UnicodeWidthChar;
 
 use super::text::{sanitize, width, wrap};
 
-pub const CODE_INDENT: &str = "  ";
-
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct Look {
     pub code: bool,
@@ -176,10 +174,10 @@ impl Writer {
             Event::End(TagEnd::Emphasis) => self.italic -= 1,
             Event::Text(text) if self.code_block => {
                 let indent = self.indent();
-                let room = self.cells.saturating_sub(width(CODE_INDENT)).max(1);
+                let room = self.cells.saturating_sub(2).max(1);
                 for line in text.lines() {
                     for piece in cut(&sanitize(&format!("{indent}{line}")), room) {
-                        self.lines.push(Shown::Code(piece));
+                        self.lines.push(Shown::Code(format!("  {piece}")));
                     }
                 }
             }
@@ -333,9 +331,9 @@ mod tests {
                 "*long bold*",
                 "*text*",
                 "",
-                "|fn x() {",
-                "|    run();",
-                "|}",
+                "|  fn x() {",
+                "|      run();",
+                "|  }",
                 "",
                 "- one",
                 "  - two",
@@ -361,7 +359,7 @@ mod tests {
                 "",
                 "- ",
                 "- ",
-                "|  code",
+                "|    code",
                 "- ",
                 "  - nested"
             ]
@@ -400,16 +398,16 @@ mod tests {
     fn code_blocks_keep_their_text_and_fences() {
         assert_eq!(
             shown("```\n0123456789abcdef\n```", 12),
-            ["|0123456789", "|abcdef"]
+            ["|  0123456789", "|  abcdef"]
         );
-        assert_eq!(shown("~~~\n`x` and **y**\n~~~", 20), ["|`x` and **y**"]);
+        assert_eq!(shown("~~~\n`x` and **y**\n~~~", 20), ["|  `x` and **y**"]);
         assert_eq!(
             shown("````\n```\nin\n````\nout", 20),
-            ["|```", "|in", "", "out"]
+            ["|  ```", "|  in", "", "out"]
         );
         assert_eq!(
             shown("```py\ns = \"\"\"\n    ```\n\"\"\"\n```\nafter", 30),
-            ["|s = \"\"\"", "|    ```", "|\"\"\"", "", "after"]
+            ["|  s = \"\"\"", "|      ```", "|  \"\"\"", "", "after"]
         );
     }
 }
