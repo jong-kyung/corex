@@ -206,7 +206,7 @@ impl Writer {
                 let mut lines = text.split('\n').peekable();
                 while let Some(line) = lines.next() {
                     self.push(line, self.look());
-                    if lines.peek().is_some_and(|next| !next.is_empty()) {
+                    if lines.peek().is_some() {
                         self.flush();
                     }
                 }
@@ -431,6 +431,11 @@ mod tests {
         // A mark where a long word breaks takes no room and stays whole.
         assert_eq!(shown("abcd**efgh**", 5), ["abcd*e*", "*fgh*"]);
         assert_eq!(shown("ab `cd` ef", 8), ["ab `cd` ef"]);
+        // Raw HTML keeps its lines.
+        assert_eq!(
+            shown("<pre>\nfirst\nsecond\n</pre>", 30),
+            ["<pre>", "first", "second", "</pre>"]
+        );
     }
 
     #[test]
