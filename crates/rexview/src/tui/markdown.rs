@@ -91,9 +91,10 @@ impl Writer {
         }
     }
 
-    /// Ends the line being read, wrapped to the card after what starts it.
+    /// Ends the line being read, wrapped to the card after what starts it. A list item's
+    /// marker waits for the item's text, which a paragraph's start comes before.
     fn flush(&mut self) {
-        if self.line.is_empty() && self.first.is_none() {
+        if self.line.is_empty() {
             return;
         }
         let rest = self.indent();
@@ -112,6 +113,16 @@ impl Writer {
                 );
             }
             self.lines.push(Shown::Text(line));
+        }
+    }
+
+    /// Shows a list item's marker that no text took, on a line of its own.
+    fn marker(&mut self) {
+        if let Some(first) = self.first.take() {
+            self.lines.push(Shown::Text(vec![Part {
+                text: first,
+                look: Look::default(),
+            }]));
         }
     }
 
@@ -147,6 +158,7 @@ impl Writer {
             }
             Event::Start(Tag::CodeBlock(_)) => {
                 self.gap();
+                self.marker();
                 self.code_block = true;
             }
             Event::End(TagEnd::CodeBlock) => self.code_block = false,
@@ -160,6 +172,7 @@ impl Writer {
             }
             Event::Start(Tag::Item) => {
                 self.flush();
+                self.marker();
                 let marker = match self.lists.last_mut() {
                     Some(Some(number)) => {
                         *number += 1;
@@ -172,6 +185,7 @@ impl Writer {
             }
             Event::End(TagEnd::Item) => {
                 self.flush();
+                self.marker();
                 self.indents.pop();
             }
             Event::Start(Tag::Strong) => self.bold += 1,
@@ -366,6 +380,26 @@ mod tests {
                 "",
                 "> quoted",
                 "> _here_",
+            ]
+        );
+    }
+
+    #[test]
+    fn items_keep_their_markers_with_blank_lines_between_them() {
+        assert_eq!(
+            shown(
+                "1. First\n\n2. Second\n   more\n\n- \n- ```\n  code\n  ```\n- - nested",
+                20
+            ),
+            [
+                "1. First",
+                "2. Second more",
+                "",
+                "- ",
+                "- ",
+                "|  code",
+                "- ",
+                "  - nested"
             ]
         );
     }
