@@ -247,8 +247,8 @@ pub struct App {
     mode: Mode,
 }
 
-/// Whether `row` wraps to the width, as prose, notes, and answers do, so that a new width
-/// or an answer coming in changes how many of them there are.
+/// Whether `row` wraps to the width, as a walkthrough's prose and notes and the answers
+/// do. The file tree's notes don't, but they never sit by an answer.
 fn wraps(row: &Row) -> bool {
     matches!(
         row,
@@ -604,7 +604,7 @@ impl App {
             return;
         };
         asked.answer = Some(answer);
-        self.rebuild_around_answers();
+        self.rebuild_keeping_lines();
     }
 
     pub fn waiting(&self, id: u64) -> bool {
@@ -1322,25 +1322,11 @@ impl App {
         if self.rows.wrap_width == width {
             return;
         }
-        if self.view == View::Tree {
-            self.rows.wrap_width = width;
-            if !self.answers.is_empty() {
-                self.rebuild_around_answers();
-            }
-            return;
+        self.rows.wrap_width = width;
+        // The file tree wraps only its answers.
+        if self.view == View::Walkthrough || !self.answers.is_empty() {
+            self.rebuild_keeping_lines();
         }
-        let Some(rows) = self.build_walkthrough_rows(width) else {
-            return;
-        };
-        let (cursor, scroll) = (
-            place(&self.rows, self.cursor),
-            place(&self.rows, self.scroll),
-        );
-        let selection = self.selection.map(|anchor| place(&self.rows, anchor));
-        self.rows = rows;
-        self.cursor = row_at(&self.rows, cursor);
-        self.scroll = row_at(&self.rows, scroll);
-        self.selection = selection.map(|anchor| row_at(&self.rows, anchor));
     }
 
     pub fn set_style(&mut self, style: DiffStyle) {
@@ -1481,9 +1467,9 @@ impl App {
         self.rebuild();
     }
 
-    /// Rebuilds the rows after only the answers' cards changed length, as when an answer
-    /// comes in or rewraps, keeping the cursor, the view, and a selection on their lines.
-    fn rebuild_around_answers(&mut self) {
+    /// Rebuilds the rows after only the rows that wrap changed, as when the width changes
+    /// or an answer comes in, keeping the cursor, the view, and a selection on their lines.
+    fn rebuild_keeping_lines(&mut self) {
         let (cursor, scroll) = (
             place(&self.rows, self.cursor),
             place(&self.rows, self.scroll),
