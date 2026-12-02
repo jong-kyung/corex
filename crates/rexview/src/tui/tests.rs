@@ -2251,3 +2251,102 @@ fn an_answer_coming_in_above_the_cursor_leaves_it_on_its_line() {
     assert_eq!(text(&app, app.cursor).as_deref(), Some("pub mod b;"));
     assert_eq!(text(&app, anchor + grown).as_deref(), Some("pub mod c;"));
 }
+
+/// Asks `question` about the line of code `text` in the section `kind`, by keys.
+fn ask_on(app: &mut App, kind: SectionKind, text: &str, question: &str) {
+    let row = (0..app.rows.rows.len())
+        .find(|&row| {
+            matches!(&app.rows.rows[row], Row::Line(code) if code.line.text == text)
+                && app.target_at(row, false).is_some_and(|target| {
+                    let file = app.state.files.iter().find(|file| file.path == target.path);
+                    file.is_some_and(|file| file.sections[target.section].kind == kind)
+                })
+        })
+        .unwrap();
+    move_to(app, row);
+    press(app, KeyCode::Char('a'));
+    if app.composer.is_none() {
+        return;
+    }
+    for character in question.chars() {
+        press(app, KeyCode::Char(character));
+    }
+    press(app, KeyCode::Enter);
+}
+
+#[test]
+fn a_line_in_both_staged_and_unstaged_changes_keeps_a_question_for_each() {
+    let mut app = app(DiffStyle::Unified);
+    app.agent = "claude".into();
+    render(&mut app, 110, 40);
+    // `pub mod b;` is line 1 of both sections of src/lib.rs.
+    ask_on(&mut app, SectionKind::Unstaged, "pub mod b;", "unstaged");
+    ask_on(&mut app, SectionKind::Staged, "pub mod b;", "staged");
+    assert_eq!(app.answers.len(), 2, "{:?}", app.notice);
+    let screen = render(&mut app, 110, 40);
+    let lines: Vec<&str> = screen.lines().collect();
+    let under = |code: &str| {
+        let at = lines.iter().position(|line| line.contains(code)).unwrap();
+        lines[at + 1]
+    };
+    assert!(under("+pub mod b;").contains("claude · staged"), "{screen}");
+    assert!(
+        under("  pub mod b;").contains("claude · unstaged"),
+        "{screen}"
+    );
+}
+
+#[test]
+fn a_click_on_a_line_still_waiting_asks_nothing_new() {
+    let mut app = app(DiffStyle::Split);
+    app.agent = "claude".into();
+    let screen = render(&mut app, 120, 30);
+    let row = screen
+        .lines()
+        .position(|line| line.contains("pub mod a;"))
+        .unwrap() as u16;
+    let click = |app: &mut App| {
+        app.handle_mouse(MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: app.diff_area.x + 4,
+            row,
+            modifiers: KeyModifiers::NONE,
+        });
+    };
+    click(&mut app);
+    for character in "first".chars() {
+        press(&mut app, KeyCode::Char(character));
+    }
+    press(&mut app, KeyCode::Enter);
+    let first = app.answers[0].id;
+    click(&mut app);
+    assert!(
+        app.composer.is_none(),
+        "no second question while the first waits"
+    );
+    assert_eq!(app.notice.as_deref(), Some("Still waiting for claude."));
+    // Nor does one typed meanwhile, such as in Rex's palette, replace it.
+    let target = app.answers[0].target.clone();
+    app.finish_input(super::app::Purpose::Ask(target), "second".into());
+    assert_eq!(
+        app.answers.iter().map(|asked| asked.id).collect::<Vec<_>>(),
+        [first]
+    );
+}
+
+#[test]
+fn a_resize_leaves_the_cursor_on_its_line_below_an_answer() {
+    let mut app = app(DiffStyle::Unified);
+    app.agent = "claude".into();
+    render(&mut app, 110, 30);
+    ask_on(&mut app, SectionKind::Staged, "pub mod a;", "why");
+    let id = app.answers[0].id;
+    app.answer(id, Ok("word ".repeat(60)));
+    ask_on(&mut app, SectionKind::Unstaged, "pub mod c;", "");
+    let text = |app: &App| app.target_at(app.cursor, false).map(|target| target.text);
+    assert_eq!(text(&app).as_deref(), Some("pub mod c;"));
+    for width in [70, 150, 110] {
+        render(&mut app, width, 30);
+        assert_eq!(text(&app).as_deref(), Some("pub mod c;"), "at {width}");
+    }
+}

@@ -5,8 +5,8 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use rexview_core::hunks::{DiffLine, LineKind};
-use rexview_core::repo::ChangedFile;
 use rexview_core::repo::pull_request::{NewComment, ReviewComment};
+use rexview_core::repo::{ChangedFile, SectionKind};
 use serde::{Deserialize, Serialize};
 
 use super::app::Asked;
@@ -363,10 +363,20 @@ fn hunks(code: &Code, at: usize) -> impl Iterator<Item = &Hunk> {
     code.get(at).into_iter().flatten().flatten()
 }
 
-/// Whether the diff of the file at `at`, shown or not, still has the line with this
-/// number, on this side, with this code.
-pub fn has_line(code: &Code, at: usize, old_side: bool, line: u32, text: &str) -> bool {
-    hunks(code, at).any(|hunk| hunk_has(hunk, old_side, line, Some(text)))
+/// Whether section `section` of the file at `at`, shown or not, still has the line with
+/// this number, on this side, with this code.
+pub fn has_line(
+    code: &Code,
+    (at, section): (usize, usize),
+    old_side: bool,
+    line: u32,
+    text: &str,
+) -> bool {
+    code.get(at)
+        .and_then(|sections| sections.get(section))
+        .into_iter()
+        .flatten()
+        .any(|hunk| hunk_has(hunk, old_side, line, Some(text)))
 }
 
 /// Whether `draft` fits a line of the diff of the file at `at`, shown or not: a line with
@@ -479,30 +489,51 @@ pub fn attach(rows: &mut Rows, files: &[ChangedFile], code: &Code, cards: &Cards
             .or_default()
             .push((CommentRef::Draft(draft.id), draft.text.as_deref()));
     }
+    // A line's answers also go by section, since a staged and an unstaged change may have
+    // the same line.
+    let mut answers_by_line: HashMap<LineOf, Vec<(CommentRef, &str, SectionKind)>> = HashMap::new();
     for asked in answers.iter().filter(|asked| asked.draft.is_none()) {
         let target = &asked.target;
-        by_line
+        answers_by_line
             .entry((target.path.as_str(), target.old_side, target.line))
             .or_default()
-            .push((CommentRef::Answer(asked.id), Some(target.text.as_str())));
+            .push((CommentRef::Answer(asked.id), &target.text, asked.section));
     }
 
     // Then where each card goes: under the first row with its line.
     let mut under: HashMap<usize, Vec<CommentRef>> = HashMap::new();
     let mut placed: HashSet<CommentRef> = HashSet::new();
     let mut file: Option<usize> = None;
+    let mut section: Option<SectionKind> = None;
     for (index, row) in rows.rows.iter().enumerate() {
-        if let Row::File(at) | Row::Card { file: at, .. } = row {
-            file = Some(*at);
+        match row {
+            Row::File(at) => {
+                file = Some(*at);
+                section = files[*at].sections.first().map(|section| section.kind);
+            }
+            Row::Card {
+                file: at,
+                section: of,
+                ..
+            } => {
+                file = Some(*at);
+                section = files[*at].sections.get(*of).map(|section| section.kind);
+            }
+            Row::Section(kind) => section = Some(*kind),
+            _ => {}
         }
         let Some(path) = file.map(|at| files[at].path.as_str()) else {
             continue;
         };
         for (old_side, line, text) in row_lines(row) {
-            let Some(cards) = by_line.get(&(path, old_side, line)) else {
-                continue;
-            };
-            for &(reference, code) in cards {
+            let comments = by_line.get(&(path, old_side, line)).into_iter().flatten();
+            let answers = answers_by_line
+                .get(&(path, old_side, line))
+                .into_iter()
+                .flatten()
+                .filter(|(_, _, kind)| Some(*kind) == section)
+                .map(|&(reference, code, _)| (reference, Some(code)));
+            for (reference, code) in comments.copied().chain(answers) {
                 if code.is_none_or(|code| code == text) && placed.insert(reference) {
                     under.entry(index).or_default().push(reference);
                 }

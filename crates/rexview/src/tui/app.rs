@@ -8,7 +8,7 @@ use ratatui::crossterm::event::{
 };
 use ratatui::layout::{Position, Rect};
 use rexview_core::hunks::LineKind;
-use rexview_core::repo::ReviewState;
+use rexview_core::repo::{ReviewState, SectionKind};
 use rexview_core::summary::{Category, LineCount, category, line_count};
 use rexview_core::walkthrough::Walkthrough;
 
@@ -116,6 +116,8 @@ pub struct Asked {
     /// Tells this question's answer from a late one to a question it replaced.
     pub id: u64,
     pub target: Target,
+    /// The kind of the section the line is in, which a refresh may move.
+    pub section: SectionKind,
     pub draft: Option<u64>,
     pub question: String,
     /// The reply, or why there is none.
@@ -565,40 +567,7 @@ impl App {
             return;
         };
         asked.answer = Some(answer);
-        // Only the card changes length, so the rows below it move by as much, and the
-        // cursor, the view, and a selection stay on their lines.
-        let span = |rows: &Rows| {
-            let mut at = rows.rows.iter().enumerate().filter_map(|(at, row)| {
-                matches!(row, Row::Comment { reference: CommentRef::Answer(of), .. } if *of == id)
-                    .then_some(at)
-            });
-            let first = at.next()?;
-            Some((first, 1 + at.count()))
-        };
-        let moved =
-            |row: usize, old: Option<(usize, usize)>, new: Option<(usize, usize)>| match (old, new)
-            {
-                (Some((first, before)), Some((_, after))) if row >= first + before => {
-                    row + after - before
-                }
-                _ => row,
-            };
-        let old = span(&self.rows);
-        let (cursor, scroll, selection) = (self.cursor, self.scroll, self.selection);
-        let stashed = self
-            .stash
-            .as_ref()
-            .map(|stash| (span(&stash.rows), stash.cursor, stash.scroll));
-        self.rebuild();
-        let new = span(&self.rows);
-        self.cursor = moved(cursor, old, new);
-        self.scroll = moved(scroll, old, new);
-        self.selection = selection.map(|anchor| moved(anchor, old, new));
-        if let (Some(stash), Some((old, cursor, scroll))) = (&mut self.stash, stashed) {
-            let new = span(&stash.rows);
-            stash.cursor = moved(cursor, old, new);
-            stash.scroll = moved(scroll, old, new);
-        }
+        self.rebuild_around_answers();
     }
 
     pub fn waiting(&self, id: u64) -> bool {
@@ -1192,28 +1161,64 @@ impl App {
         }
     }
 
+    /// The kind of the section `target` is in.
+    fn section_of(&self, target: &Target) -> SectionKind {
+        self.state
+            .files
+            .iter()
+            .find(|file| file.path == target.path)
+            .and_then(|file| file.sections.get(target.section))
+            .map_or(SectionKind::Unstaged, |section| section.kind)
+    }
+
     /// The question asked about `target`, or about `draft`, which a new one replaces.
     fn asked_about(&self, target: &Target, draft: Option<u64>) -> Option<&Asked> {
+        let section = self.section_of(target);
         self.answers.iter().find(|asked| match draft {
             Some(_) => asked.draft == draft,
             None => {
                 asked.draft.is_none()
                     && (&asked.target.path, asked.target.old_side, asked.target.line)
                         == (&target.path, target.old_side, target.line)
+                    && asked.section == section
             }
         })
     }
 
+    /// Asks for a question about `target`, unless one about it still waits.
+    fn ask_line(&mut self, target: Target) {
+        if !self.still_waiting(&target, None) {
+            let title = format!("Ask {} about {}", self.agent, target.label());
+            self.request_input(Purpose::Ask(target), title, String::new());
+        }
+    }
+
+    /// Whether a question about `target` or `draft` still waits, which says so.
+    fn still_waiting(&mut self, target: &Target, draft: Option<u64>) -> bool {
+        let waiting = self
+            .asked_about(target, draft)
+            .is_some_and(|asked| asked.answer.is_none());
+        if waiting {
+            self.notice = Some(format!("Still waiting for {}.", self.agent));
+        }
+        waiting
+    }
+
     /// Asks the agent `question` about `target` or `draft`, in place of what was asked
-    /// about it before, as Codiff keeps one answer to a note.
+    /// about it before, as Codiff keeps one answer to a note, unless that still waits.
     fn ask_about(&mut self, target: Target, draft: Option<u64>, question: String) {
+        if self.still_waiting(&target, draft) {
+            return;
+        }
         if let Some(id) = self.asked_about(&target, draft).map(|asked| asked.id) {
             self.answers.retain(|asked| asked.id != id);
         }
         self.questions += 1;
+        let section = self.section_of(&target);
         self.answers.push(Asked {
             id: self.questions,
             target,
+            section,
             draft,
             question,
             answer: None,
@@ -1283,7 +1288,7 @@ impl App {
         if self.view == View::Tree {
             self.rows.wrap_width = width;
             if !self.answers.is_empty() {
-                self.rebuild();
+                self.rebuild_around_answers();
             }
             return;
         }
@@ -1436,6 +1441,65 @@ impl App {
         self.rebuild();
     }
 
+    /// Rebuilds the rows after only the answers' cards changed length, as when an answer
+    /// comes in or rewraps, keeping the cursor, the view, and a selection on their lines,
+    /// where a rebuild keeps their places within the selected item.
+    fn rebuild_around_answers(&mut self) {
+        fn is_answer(row: &Row) -> bool {
+            matches!(
+                row,
+                Row::Comment {
+                    reference: CommentRef::Answer(_),
+                    ..
+                }
+            )
+        }
+        // A row's place among the rows that aren't answers', which the answers leave alone.
+        fn place(rows: &Rows, row: usize) -> (usize, bool) {
+            let before = rows
+                .rows
+                .iter()
+                .take(row)
+                .filter(|row| !is_answer(row))
+                .count();
+            (before, rows.rows.get(row).is_some_and(is_answer))
+        }
+        // The row at a place again, or the top of the answers just above it, where a row
+        // of those answers goes.
+        fn row_at(rows: &Rows, (place, on_answer): (usize, bool)) -> usize {
+            let mut row = rows
+                .rows
+                .iter()
+                .enumerate()
+                .filter(|(_, row)| !is_answer(row))
+                .nth(place)
+                .map_or(rows.rows.len(), |(at, _)| at);
+            while on_answer && row > 0 && is_answer(&rows.rows[row - 1]) {
+                row -= 1;
+            }
+            row.min(rows.rows.len().saturating_sub(1))
+        }
+        let (cursor, scroll) = (
+            place(&self.rows, self.cursor),
+            place(&self.rows, self.scroll),
+        );
+        let selection = self.selection.map(|anchor| place(&self.rows, anchor));
+        let stashed = self.stash.as_ref().map(|stash| {
+            (
+                place(&stash.rows, stash.cursor),
+                place(&stash.rows, stash.scroll),
+            )
+        });
+        self.rebuild();
+        self.cursor = row_at(&self.rows, cursor);
+        self.scroll = row_at(&self.rows, scroll);
+        self.selection = selection.map(|anchor| row_at(&self.rows, anchor));
+        if let (Some(stash), Some((cursor, scroll))) = (&mut self.stash, stashed) {
+            stash.cursor = row_at(&stash.rows, cursor);
+            stash.scroll = row_at(&stash.rows, scroll);
+        }
+    }
+
     /// Rebuilds the rows of both views after the style or the viewed marks change.
     fn rebuild(&mut self) {
         // The rows a selection began at may move.
@@ -1446,12 +1510,16 @@ impl App {
             Some(id) => drafts.get(id).is_some(),
             None => {
                 let target = &asked.target;
-                files
-                    .iter()
-                    .position(|file| file.path == target.path)
-                    .is_some_and(|at| {
-                        comments::has_line(code, at, target.old_side, target.line, &target.text)
-                    })
+                let at = files.iter().position(|file| file.path == target.path);
+                let section = at.and_then(|at| {
+                    let sections = &files[at].sections;
+                    sections
+                        .iter()
+                        .position(|section| section.kind == asked.section)
+                });
+                at.zip(section).is_some_and(|place| {
+                    comments::has_line(code, place, target.old_side, target.line, &target.text)
+                })
             }
         });
         let mut tree = rows::build(
@@ -1617,17 +1685,9 @@ impl App {
                 let Some((target, draft)) = asking else {
                     return;
                 };
-                let id = draft.as_ref().map(|(id, _)| *id);
-                if self
-                    .asked_about(&target, id)
-                    .is_some_and(|asked| asked.answer.is_none())
-                {
-                    self.notice = Some(format!("Still waiting for {}.", self.agent));
-                } else if let Some((id, question)) = draft {
-                    self.ask_about(target, Some(id), question);
-                } else {
-                    let title = format!("Ask {} about {}", self.agent, target.label());
-                    self.request_input(Purpose::Ask(target), title, String::new());
+                match draft {
+                    Some((id, question)) => self.ask_about(target, Some(id), question),
+                    None => self.ask_line(target),
                 }
             }
             Action::Comment => match (&self.state.pull_request, self.selected_lines()) {
@@ -1823,8 +1883,7 @@ impl App {
                 self.move_cursor(row);
                 // A click on code asks about that line, on the side clicked.
                 if let Some(target) = self.target_at(row, self.cursor_old) {
-                    let title = format!("Ask {} about {}", self.agent, target.label());
-                    self.request_input(Purpose::Ask(target), title, String::new());
+                    self.ask_line(target);
                 }
             }
             _ => {}
