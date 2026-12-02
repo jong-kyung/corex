@@ -146,13 +146,19 @@ local settings = {
 }
 ```
 
-Run `rex config reload` after changing them. `rexview_open.lua` holds the action and the path of rexview, so run `rexview install` again after moving rexview. `rex do rexview_toggle target="pr 12" placement=tab` opens a review without asking, and `rexview uninstall` removes all of it.
+Run `rex config reload` after changing them. `rexview_open.lua` holds the actions and the path of rexview, so run `rexview install` again after moving rexview. `rex do rexview_toggle target="pr 12" placement=tab` opens a review without asking, and `rex do rexview_open target="pr 12"` opens it in place of a review rexview already shows, rather than closing that one. `rexview uninstall` removes all of it.
+
+### The agent skill
+
+An agent you work with can write a walkthrough of the changes it made and open it in rexview itself, as Codiff's skill does. `rexview install` offers a skill for each of Pi, Claude Code, and Codex that it finds, asking first, and writes it as `skills/rexview/SKILL.md` in the agent's directory: `~/.pi/agent`, `~/.claude`, or `~/.codex`, or the one `PI_CODING_AGENT_DIR`, `CLAUDE_CONFIG_DIR`, or `CODEX_HOME` names. Ask the agent for `$rexview`, or to show its change in rexview. It reads `rexview --walkthrough-guide`, writes the walkthrough, checks it with `--check`, and opens it with `rexview_open`.
+
+A later install writes rexview's skill anew without asking and leaves a skill of the same name that someone else wrote. `rexview uninstall` and `rexview implode` remove the skills rexview wrote.
 
 ## Removing rexview
 
 `rexview implode` removes rexview and everything it keeps on your machine:
 
-- The action in Rex, as `rexview uninstall` does
+- The action in Rex and the agent skills, as `rexview uninstall` does
 - The settings in `~/.config/rexview`
 - The viewed marks and the pull request drafts not yet sent, in `~/.local/state/rexview`
 - The walkthroughs in `~/.cache/rexview`

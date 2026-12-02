@@ -21,8 +21,9 @@ Options:
   -V, --version                  Print version
 
 Commands:
-  install                      Open rexview from Rex with shift+cmd+r
-  uninstall                    Stop opening rexview from Rex
+  install                      Open rexview from Rex with shift+cmd+r, and offer the
+                               agent skill
+  uninstall                    Stop opening rexview from Rex, and remove the skill
   upgrade [VERSION] [--check]  Replace rexview with its latest release, or with VERSION;
                                --check only says whether a newer one is out
   implode [--yes]              Remove rexview and everything it keeps

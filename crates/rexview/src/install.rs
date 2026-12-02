@@ -1,7 +1,8 @@
-//! `rexview install` and `rexview uninstall`: the Rex action that opens and closes rexview.
+//! `rexview install` and `rexview uninstall`: the Rex actions that open and close rexview,
+//! and the skill that has an agent open its walkthroughs in rexview.
 //!
 //! Rex's `init.lua` requires `rexview.lua`, which holds the reviewer's settings and is
-//! written once, and which requires `rexview_open.lua`, the action, written anew each
+//! written once, and which requires `rexview_open.lua`, the actions, written anew each
 //! time with the path of this rexview.
 
 use std::io::{ErrorKind, IsTerminal, Write};
@@ -18,6 +19,33 @@ const ACTION_LUA: &str = include_str!("rex/rexview_open.lua");
 /// How the files rexview writes start, which tells them from files someone else wrote.
 const SETTINGS_MARK: &str = "-- \"rexview install\" wrote this file.";
 const ACTION_MARK: &str = "-- rexview writes this file.";
+const SKILL: &str = include_str!("skill/SKILL.md");
+/// The line that tells a skill rexview wrote, which starts with its front matter.
+const SKILL_MARK: &str = "<!-- \"rexview install\" wrote this skill.";
+
+/// The agents rexview gives its skill to, each with the directory it keeps its settings
+/// in, as the agent reads it.
+fn agents() -> Vec<(&'static str, PathBuf)> {
+    let home = std::env::home_dir();
+    let directory = |variable: &str, default: &str| {
+        std::env::var_os(variable)
+            .filter(|directory| !directory.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| home.as_ref().map(|home| home.join(default)))
+    };
+    [
+        ("Pi", directory("PI_CODING_AGENT_DIR", ".pi/agent")),
+        ("Claude Code", directory("CLAUDE_CONFIG_DIR", ".claude")),
+        ("Codex", directory("CODEX_HOME", ".codex")),
+    ]
+    .into_iter()
+    .filter_map(|(agent, directory)| Some((agent, directory?)))
+    .collect()
+}
+
+fn skill_in(directory: &Path) -> PathBuf {
+    directory.join("skills/rexview/SKILL.md")
+}
 
 /// Rex's configuration file: `REX_CONFIG`, or `rex/init.lua` in the configuration
 /// directory, as the Rex server reads it.
@@ -186,6 +214,93 @@ pub fn install() -> Result<()> {
     println!(
         "Press shift+cmd+r, or run \"Toggle rexview\" from the command palette, to open rexview."
     );
+    install_skills()
+}
+
+/// "Pi", "Pi and Codex", or "Pi, Claude Code, and Codex".
+fn and_list(names: &[&str]) -> String {
+    match names {
+        [] => String::new(),
+        [one] => (*one).to_owned(),
+        [first, second] => format!("{first} and {second}"),
+        [rest @ .., last] => format!("{}, and {last}", rest.join(", ")),
+    }
+}
+
+/// The skill rexview wrote for each agent that has one.
+fn our_skills() -> Result<Vec<(&'static str, PathBuf)>> {
+    let mut ours = Vec::new();
+    for (agent, directory) in agents() {
+        let path = skill_in(&directory);
+        if read(&path)?.contains(SKILL_MARK) {
+            ours.push((agent, path));
+        }
+    }
+    Ok(ours)
+}
+
+/// Writes the skill anew for each agent that has rexview's, and offers it to each agent
+/// that has none, asking first.
+fn install_skills() -> Result<()> {
+    let mut missing = Vec::new();
+    // An agent shows it is installed by the directory it keeps its settings in.
+    for (agent, directory) in agents()
+        .into_iter()
+        .filter(|(_, directory)| directory.is_dir())
+    {
+        let path = skill_in(&directory);
+        let text = read(&path)?;
+        if text.is_empty() {
+            missing.push((agent, path));
+        } else if text.contains(SKILL_MARK) {
+            write(&path, SKILL)?;
+            println!(
+                "updated the rexview skill for {agent} in {}",
+                path.display()
+            );
+        } else {
+            println!("left {}, which isn't rexview's", path.display());
+        }
+    }
+    if missing.is_empty() {
+        return Ok(());
+    }
+    let names = and_list(&missing.iter().map(|(agent, _)| *agent).collect::<Vec<_>>());
+    if !std::io::stdin().is_terminal() {
+        println!(
+            "Run rexview install in a terminal to add the rexview skill for {names}, which opens their walkthroughs in rexview."
+        );
+        return Ok(());
+    }
+    print!("Add the rexview skill for {names}, which opens their walkthroughs in rexview? [Y/n] ");
+    std::io::stdout().flush()?;
+    let mut answer = String::new();
+    std::io::stdin().read_line(&mut answer)?;
+    if !matches!(answer.trim(), "" | "y" | "Y" | "yes" | "Yes") {
+        println!("left {names} without the rexview skill");
+        return Ok(());
+    }
+    for (agent, path) in missing {
+        if let Some(directory) = path.parent() {
+            std::fs::create_dir_all(directory)
+                .with_context(|| format!("Could not create {}", directory.display()))?;
+        }
+        write(&path, SKILL)?;
+        println!("added the rexview skill for {agent} in {}", path.display());
+    }
+    Ok(())
+}
+
+/// Removes the skills rexview wrote, with their directories when nothing else is in them.
+fn remove_skills(skills: &[(&str, PathBuf)]) -> Result<()> {
+    for (agent, path) in skills {
+        std::fs::remove_file(path)
+            .with_context(|| format!("Could not remove {}", path.display()))?;
+        if let Some(directory) = path.parent() {
+            let _ = std::fs::remove_dir(directory);
+        }
+        println!("removed the rexview skill for {agent}");
+    }
     Ok(())
 }
 
@@ -195,7 +310,7 @@ pub fn uninstall() -> Result<()> {
     }
     println!("removed the rexview action, its key, and its settings from Rex");
     reload();
-    Ok(())
+    remove_skills(&our_skills()?)
 }
 
 /// Removes the line that requires rexview first, so a failure never leaves Rex
@@ -307,6 +422,7 @@ pub fn implode(yes: bool) -> Result<()> {
         }
         directories
     });
+    let skills = our_skills()?;
     let Running {
         invoked,
         file: running,
@@ -320,6 +436,9 @@ pub fn implode(yes: bool) -> Result<()> {
     }
     for (what, directory) in &directories {
         println!("  {what}: {}", directory.display());
+    }
+    for (agent, path) in &skills {
+        println!("  the rexview skill for {agent}: {}", path.display());
     }
     if build {
         println!(
@@ -360,6 +479,7 @@ pub fn implode(yes: bool) -> Result<()> {
         std::fs::remove_dir_all(directory)
             .with_context(|| format!("Could not remove {}", directory.display()))?;
     }
+    remove_skills(&skills)?;
     if !build && !brewed {
         if invoked != running && invoked.is_symlink() {
             std::fs::remove_file(&invoked)

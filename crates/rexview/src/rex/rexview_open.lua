@@ -139,6 +139,21 @@ return function(settings)
     error("args must be a list, as in: args = { \"-w\" }", 0)
   end
 
+  local function close(ctx, ids)
+    for _, id in ipairs(ids) do
+      must(rex.call("block.close", { session_id = ctx.session_id, block_id = id }))
+    end
+  end
+
+  local function placed(args)
+    local placement = args.placement or opts.placement
+    if not PLACEMENTS[placement] then
+      error("unknown placement " .. tostring(placement)
+        .. "; use overlay, tab, split, or zoomed", 0)
+    end
+    return { placement = placement, direction = opts.direction, args = opts.args }
+  end
+
   rex.action{
     name = "rexview_toggle",
     title = "Toggle rexview",
@@ -149,16 +164,10 @@ return function(settings)
     run = function(ctx, args)
       local ids = opened()
       if #ids > 0 then
-        for _, id in ipairs(ids) do
-          must(rex.call("block.close", { session_id = ctx.session_id, block_id = id }))
-        end
+        close(ctx, ids)
         return { closed = ids }
       end
-      local placement = args.placement or opts.placement
-      if not PLACEMENTS[placement] then
-        error("unknown placement " .. tostring(placement)
-          .. "; use overlay, tab, split, or zoomed", 0)
-      end
+      local how = placed(args)
       local target
       if args.target ~= nil then
         target = words(args.target)
@@ -166,11 +175,23 @@ return function(settings)
         target = ask_target()
         if target == nil then return end
       end
-      return open(ctx, {
-        placement = placement,
-        direction = opts.direction,
-        args = opts.args,
-      }, target)
+      return open(ctx, how, target)
+    end,
+  }
+
+  -- An agent opens a walkthrough it wrote with this, in place of a review rexview shows.
+  rex.action{
+    name = "rexview_open",
+    title = "Open rexview",
+    description = "Review changes, in place of a review rexview already shows",
+    category = "rexview",
+    keywords = "diff review git pull request walkthrough agent",
+    args = { placement = "string?", target = "string?" },
+    run = function(ctx, args)
+      local how = placed(args)
+      local target = words(args.target or "")
+      close(ctx, opened())
+      return open(ctx, how, target)
     end,
   }
   if key then rex.bind(key, "rexview_toggle") end
