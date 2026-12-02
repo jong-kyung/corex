@@ -124,7 +124,7 @@ pub async fn run(
                 narrative,
                 generation: None,
                 settings,
-                asking: None,
+                asking: Vec::new(),
                 viewed_sync: ViewedSync::start(),
                 palette: None,
                 sending: None,
@@ -153,9 +153,9 @@ struct Session {
     narrative: Narrative,
     generation: Option<Generation>,
     watcher: Option<Watcher>,
-    /// The agent that answers questions, and the question it is answering.
+    /// The agent that answers questions, and the questions it is answering.
     settings: Settings,
-    asking: Option<Asking>,
+    asking: Vec<Asking>,
     viewed_sync: ViewedSync,
     /// What Rex's palette is asking for.
     palette: Option<(Asked, palette::Asking)>,
@@ -492,23 +492,24 @@ async fn review(
             session.sending = Some((send, drafts, result));
         }
         session.take_sent(app, false).await;
-        // A new question goes first, replacing one still waiting and stopping its agent,
-        // so an answer that just came in for the old one is dropped with it.
-        if std::mem::take(&mut app.ask)
-            && let Some(asked) = &app.asked
-        {
-            session.asking = None;
-            session.asking = Some(Asking::start(
-                &session.settings,
-                &app.state,
-                session.source.as_ref(),
-                &asked.target,
-                &asked.question,
-                asked.id,
-            ));
+        // A question replaced or deleted stops its agent, so an answer that just came in
+        // for it is dropped with it.
+        session.asking.retain(|asking| app.waiting(asking.id()));
+        for id in std::mem::take(&mut app.to_ask) {
+            if let Some(asked) = app.answers.iter().find(|asked| asked.id == id) {
+                session.asking.push(Asking::start(
+                    &session.settings,
+                    &app.state,
+                    session.source.as_ref(),
+                    &asked.target,
+                    &asked.question,
+                    id,
+                ));
+            }
         }
-        if let Some((id, answer)) = session.asking.as_mut().and_then(Asking::poll) {
-            session.asking = None;
+        let answers: Vec<_> = session.asking.iter_mut().filter_map(Asking::poll).collect();
+        for (id, answer) in answers {
+            session.asking.retain(|asking| asking.id() != id);
             app.answer(id, answer);
         }
         if let Some(id) = app.external_edit.take()
@@ -564,7 +565,7 @@ async fn review(
         // review asks for, starts before the loop waits for a key. One that must wait, such
         // as text while the palette still asks, waits with the keys.
         let palette_free = session.palette.is_none();
-        let startable = app.ask
+        let startable = !app.to_ask.is_empty()
             || refreshable
             || app.regenerate
             || app.external_edit.is_some()
@@ -589,7 +590,7 @@ async fn review(
         }
         // An agent's time at work shows in seconds as it passes, so the loop redraws each
         // second then.
-        let agent_working = session.generation.is_some() || session.asking.is_some();
+        let agent_working = session.generation.is_some() || !session.asking.is_empty();
         tokio::select! {
             key = keys.next() => match key {
                 Some(Ok(Event::Key(key))) if key.kind == KeyEventKind::Press => app.handle_key(key),

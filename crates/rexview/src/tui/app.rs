@@ -110,11 +110,14 @@ pub struct InputRequest {
     pub value: String,
 }
 
-/// The last question asked, and its answer once it comes.
+/// A question asked this session, and its answer once it comes, which a card under its
+/// line shows.
 pub struct Asked {
-    /// Tells this question's answer from a late one to an earlier question.
+    /// Tells this question's answer from a late one to a question it replaced.
     pub id: u64,
     pub target: Target,
+    /// The draft asked about, whose card the answer goes under.
+    pub draft: Option<u64>,
     pub question: String,
     /// The reply, or why there is none.
     pub answer: Option<Result<String, String>>,
@@ -236,11 +239,9 @@ pub struct App {
     pub send_error: Option<String>,
     /// The summary of a review GitHub refused, to start the next try with.
     pub review_summary: String,
-    pub asked: Option<Asked>,
-    /// Whether the user asked a question that no agent has taken yet.
-    pub ask: bool,
-    pub show_answer: bool,
-    pub answer_scroll: usize,
+    pub answers: Vec<Asked>,
+    /// The questions no agent has taken yet, by id.
+    pub to_ask: Vec<u64>,
     questions: u64,
     mode: Mode,
 }
@@ -302,16 +303,14 @@ impl App {
             .map_or(&[][..], |pull_request| &pull_request.comments[..]);
         let threads = comments::threads(comments);
         let mut rows = rows::build(&state.files, &code, style, &marks, &Folds::default());
-        let drafts = Drafts::in_memory();
-        comments::attach(
-            &mut rows,
-            &state.files,
-            &code,
+        let cards = comments::Cards {
             comments,
-            &threads,
-            &drafts,
-            true,
-        );
+            threads: &threads,
+            drafts: &Drafts::in_memory(),
+            answers: &[],
+            agent: "",
+        };
+        comments::attach(&mut rows, &state.files, &code, &cards, true);
         let mut app = Self {
             rows,
             view: View::Tree,
@@ -377,10 +376,8 @@ impl App {
             sending: false,
             send_error: None,
             review_summary: String::new(),
-            asked: None,
-            ask: false,
-            show_answer: false,
-            answer_scroll: 0,
+            answers: Vec::new(),
+            to_ask: Vec::new(),
             questions: 0,
             mode,
         };
@@ -413,8 +410,8 @@ impl App {
         // meanwhile still shows.
         next.refresh = self.refresh;
         next.changed = self.changed;
-        // The last question stays, since its answer may still be on its way, and so do
-        // the drafts, which may sit on lines the new diff still has.
+        // The questions stay, since their answers may still be on their way, and so do the
+        // drafts, which may sit on lines the new diff still has.
         next.agent = std::mem::take(&mut self.agent);
         next.rex_palette = self.rex_palette;
         next.upgrade = self.upgrade.take();
@@ -441,10 +438,12 @@ impl App {
         next.folds = std::mem::take(&mut self.folds);
         next.folds
             .retain(|path| was.get(path).is_some_and(|was| now.get(path) == Some(was)));
-        next.rebuild();
-        next.asked = self.asked.take();
+        next.answers = std::mem::take(&mut self.answers);
+        next.to_ask = std::mem::take(&mut self.to_ask);
         next.questions = self.questions;
         next.diff_area = self.diff_area;
+        next.rows.wrap_width = self.diff_area.width;
+        next.rebuild();
         if let Some(index) =
             selected.and_then(|path| next.state.files.iter().position(|file| file.path == path))
         {
@@ -560,12 +559,20 @@ impl App {
         }
     }
 
-    /// Takes the answer to the last question.
-    /// Takes the answer to question `id`, unless a newer question replaced it.
+    /// Takes the answer to question `id`, unless a newer question replaced it or its card
+    /// was deleted.
     pub fn answer(&mut self, id: u64, answer: Result<String, String>) {
-        if let Some(asked) = self.asked.as_mut().filter(|asked| asked.id == id) {
+        if let Some(asked) = self.answers.iter_mut().find(|asked| asked.id == id) {
             asked.answer = Some(answer);
+            self.rebuild();
         }
+    }
+
+    /// Whether question `id` still waits for its answer.
+    pub fn waiting(&self, id: u64) -> bool {
+        self.answers
+            .iter()
+            .any(|asked| asked.id == id && asked.answer.is_none())
     }
 
     /// The code line in `row`, preferring the old side of a split pair when `old` is
@@ -965,23 +972,22 @@ impl App {
         Some(rows)
     }
 
-    /// Puts review threads and drafts under their lines; `tree` also shows drafts
-    /// whose line is gone under their file.
+    /// Puts review threads, drafts, and answers under their lines; `tree` also shows
+    /// drafts whose line is gone under their file.
     fn attach_comments(&self, rows: &mut Rows, tree: bool) {
         let comments = self
             .state
             .pull_request
             .as_ref()
             .map_or(&[][..], |pull_request| &pull_request.comments[..]);
-        comments::attach(
-            rows,
-            &self.state.files,
-            &self.code,
+        let cards = comments::Cards {
             comments,
-            &self.threads,
-            &self.drafts,
-            tree,
-        );
+            threads: &self.threads,
+            drafts: &self.drafts,
+            answers: &self.answers,
+            agent: &self.agent,
+        };
+        comments::attach(rows, &self.state.files, &self.code, &cards, tree);
     }
 
     /// Takes the pull request's saved drafts.
@@ -1095,7 +1101,7 @@ impl App {
     fn draft_at_cursor(&self) -> Option<u64> {
         match self.comment_at_cursor()? {
             CommentRef::Draft(id) => Some(id),
-            CommentRef::Thread(_) => None,
+            CommentRef::Thread(_) | CommentRef::Answer(_) => None,
         }
     }
 
@@ -1132,7 +1138,7 @@ impl App {
             return;
         }
         match purpose {
-            Purpose::Ask(target) => self.ask_about(target, text),
+            Purpose::Ask(target) => self.ask_about(target, None, text),
             Purpose::NewDraft(target, start) => {
                 self.drafts.add(Draft {
                     id: 0,
@@ -1154,18 +1160,35 @@ impl App {
         }
     }
 
-    fn ask_about(&mut self, target: Target, question: String) {
+    /// The question asked about `target`, or about `draft`, which a new one replaces.
+    fn asked_about(&self, target: &Target, draft: Option<u64>) -> Option<&Asked> {
+        self.answers.iter().find(|asked| match draft {
+            Some(_) => asked.draft == draft,
+            None => {
+                asked.draft.is_none()
+                    && (&asked.target.path, asked.target.old_side, asked.target.line)
+                        == (&target.path, target.old_side, target.line)
+            }
+        })
+    }
+
+    /// Asks the agent `question` about `target` or `draft`, in place of what was asked
+    /// about it before, as Codiff keeps one answer to a note.
+    fn ask_about(&mut self, target: Target, draft: Option<u64>, question: String) {
+        if let Some(id) = self.asked_about(&target, draft).map(|asked| asked.id) {
+            self.answers.retain(|asked| asked.id != id);
+        }
         self.questions += 1;
-        self.asked = Some(Asked {
+        self.answers.push(Asked {
             id: self.questions,
             target,
+            draft,
             question,
             answer: None,
             started: Instant::now(),
         });
-        self.ask = true;
-        self.show_answer = true;
-        self.answer_scroll = 0;
+        self.to_ask.push(self.questions);
+        self.rebuild();
     }
 
     /// The whole of the comment card under the cursor, for the popup.
@@ -1186,12 +1209,51 @@ impl App {
                     .join("\n\n");
                 Some((format!("{}:{}", first.path, first.line), body))
             }
+            // An answer shows in full already.
+            CommentRef::Answer(_) => None,
         }
     }
 
-    /// Rewraps the walkthrough for a new width, keeping the place within the selected item.
+    /// Puts the cursor on the card of the last question asked, in the other view if this
+    /// one doesn't show its line.
+    fn show_last_answer(&mut self) {
+        let Some(id) = self.answers.iter().map(|asked| asked.id).max() else {
+            self.notice = Some("No question asked yet.".to_owned());
+            return;
+        };
+        let card = |rows: &Rows| {
+            rows.rows.iter().position(|row| {
+                matches!(row, Row::Comment { reference: CommentRef::Answer(at), .. } if *at == id)
+            })
+        };
+        if card(&self.rows).is_none()
+            && self
+                .stash
+                .as_ref()
+                .is_some_and(|stash| card(&stash.rows).is_some())
+        {
+            self.toggle_view();
+        }
+        match card(&self.rows) {
+            Some(row) => {
+                self.focus = Focus::Diff;
+                self.move_cursor(row);
+            }
+            None => self.notice = Some("The last question's line is hidden.".to_owned()),
+        }
+    }
+
+    /// Rewraps the walkthrough, or the answers in the file tree, for a new width, keeping
+    /// the place within the selected item.
     pub fn rewrap(&mut self, width: u16) {
-        if self.view != View::Walkthrough || self.rows.wrap_width == width {
+        if self.rows.wrap_width == width {
+            return;
+        }
+        if self.view == View::Tree {
+            self.rows.wrap_width = width;
+            if !self.answers.is_empty() {
+                self.rebuild();
+            }
             return;
         }
         let Some(rows) = self.build_walkthrough_rows(width) else {
@@ -1347,6 +1409,20 @@ impl App {
     fn rebuild(&mut self) {
         // The rows a selection began at may move.
         self.selection = None;
+        // An answer stays while its draft does, or while its line keeps its number and code.
+        let (files, code, drafts) = (&self.state.files, &self.code, &self.drafts);
+        self.answers.retain(|asked| match asked.draft {
+            Some(id) => drafts.get(id).is_some(),
+            None => {
+                let target = &asked.target;
+                files
+                    .iter()
+                    .position(|file| file.path == target.path)
+                    .is_some_and(|at| {
+                        comments::has_line(code, at, target.old_side, target.line, &target.text)
+                    })
+            }
+        });
         let mut tree = rows::build(
             &self.state.files,
             &self.code,
@@ -1354,6 +1430,10 @@ impl App {
             &self.marks,
             &self.folds,
         );
+        tree.wrap_width = match (self.view, &self.stash) {
+            (View::Walkthrough, Some(stash)) => stash.rows.wrap_width,
+            _ => self.rows.wrap_width,
+        };
         self.attach_comments(&mut tree, true);
         let (active, stashed) = match self.view {
             View::Tree => {
@@ -1442,14 +1522,6 @@ impl App {
             }
             return;
         }
-        if self.show_answer {
-            match self.keymap.action(key) {
-                Some(Action::MoveDown) => self.answer_scroll += 1,
-                Some(Action::MoveUp) => self.answer_scroll = self.answer_scroll.saturating_sub(1),
-                _ => self.show_answer = false,
-            }
-            return;
-        }
         if self.show_help {
             // The scrolling keys move through a help too tall for the screen; others close it.
             match self.keymap.action(key) {
@@ -1491,6 +1563,10 @@ impl App {
             Action::Regenerate => self.regenerate = self.may_regenerate(),
             Action::Refresh => self.refresh = true,
             Action::Ask => {
+                let waiting = |app: &Self, target: &Target, draft: Option<u64>| {
+                    app.asked_about(target, draft)
+                        .is_some_and(|asked| asked.answer.is_none())
+                };
                 // A draft is asked about as it is, as Codiff's Ask does, unless its line is gone.
                 if self.outdated_at_cursor() {
                     self.notice = Some("This draft's line is gone; edit or delete it.".to_owned());
@@ -1504,11 +1580,19 @@ impl App {
                         old_side: draft.old_side,
                         text: draft.text.clone().unwrap_or_default(),
                     };
-                    let question = draft.body.clone();
-                    self.ask_about(target, question);
+                    let (id, question) = (draft.id, draft.body.clone());
+                    if waiting(self, &target, Some(id)) {
+                        self.notice = Some(format!("Still waiting for {}.", self.agent));
+                    } else {
+                        self.ask_about(target, Some(id), question);
+                    }
                 } else if let Some(target) = self.target_at(self.cursor, self.cursor_old) {
-                    let title = format!("Ask {} about {}", self.agent, target.label());
-                    self.request_input(Purpose::Ask(target), title, String::new());
+                    if waiting(self, &target, None) {
+                        self.notice = Some(format!("Still waiting for {}.", self.agent));
+                    } else {
+                        let title = format!("Ask {} about {}", self.agent, target.label());
+                        self.request_input(Purpose::Ask(target), title, String::new());
+                    }
                 }
             }
             Action::Comment => match (&self.state.pull_request, self.selected_lines()) {
@@ -1559,21 +1643,24 @@ impl App {
                 }
             }
             Action::EditCommentExternally => self.external_edit = self.draft_at_cursor(),
-            Action::DeleteComment => {
-                if let Some(id) = self.draft_at_cursor() {
+            Action::DeleteComment => match self.comment_at_cursor() {
+                Some(CommentRef::Draft(id)) => {
                     self.drafts.remove(id);
                     self.rebuild();
                 }
-            }
+                // Its agent stops with it, if it is still at work.
+                Some(CommentRef::Answer(id)) => {
+                    self.answers.retain(|asked| asked.id != id);
+                    self.rebuild();
+                }
+                _ => {}
+            },
             Action::SwitchSide => {
                 if self.style == DiffStyle::Split {
                     self.cursor_old = !self.cursor_old;
                 }
             }
-            Action::ShowAnswer => {
-                self.show_answer = self.asked.is_some();
-                self.answer_scroll = 0;
-            }
+            Action::ShowAnswer => self.show_last_answer(),
             _ if self.focus == Focus::Files => self.handle_files_action(action),
             Action::MoveDown => self.step_cursor(1),
             Action::MoveUp => self.step_cursor(-1),
@@ -1624,10 +1711,9 @@ impl App {
     pub fn handle_mouse(&mut self, mouse: MouseEvent) {
         // An open popup or question takes the mouse, so nothing reaches the diff beneath.
         // The wheel scrolls a popup, as its keys do.
-        let popup = match (self.popup.is_some(), self.show_answer, self.show_help) {
-            (true, _, _) => Some(&mut self.popup_scroll),
-            (false, true, _) => Some(&mut self.answer_scroll),
-            (false, false, true) => Some(&mut self.help_scroll),
+        let popup = match (self.popup.is_some(), self.show_help) {
+            (true, _) => Some(&mut self.popup_scroll),
+            (false, true) => Some(&mut self.help_scroll),
             _ => None,
         };
         if let Some(scroll) = popup {

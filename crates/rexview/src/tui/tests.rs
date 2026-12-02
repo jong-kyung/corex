@@ -984,17 +984,110 @@ fn asking_about_the_line_under_the_cursor() {
             && screen.contains("왜 a를 지웠나요")
     );
     press(&mut app, KeyCode::Enter);
-    assert!(app.ask && app.show_answer && app.composer.is_none());
-    assert_eq!(app.asked.as_ref().unwrap().question, "왜 a를 지웠나요");
-    assert!(render(&mut app, 110, 30).contains("Waiting for claude"));
+    assert!(app.composer.is_none());
+    assert_eq!(app.to_ask, [app.answers[0].id]);
+    assert_eq!(app.answers[0].question, "왜 a를 지웠나요");
+    // The card sits under the line, as Codiff's reply sits under its note.
+    let card = |app: &mut App| {
+        let screen = render(app, 110, 30);
+        let lines: Vec<String> = screen.lines().map(str::to_owned).collect();
+        let line = lines
+            .iter()
+            .position(|line| line.contains("-pub mod a;"))
+            .unwrap();
+        lines[line + 1..].to_vec()
+    };
+    let below = card(&mut app);
+    assert!(below[0].contains("┃ claude · 왜 a를 지웠나요"), "{below:?}");
+    assert!(below[1].contains("┃ Waiting for claude…"), "{below:?}");
+    assert!(render(&mut app, 110, 30).contains("Asking claude: 0s"));
 
-    let id = app.asked.as_ref().unwrap().id;
-    app.answer(id, Ok("This change replaces module a with b.".into()));
-    assert!(render(&mut app, 110, 30).contains("This change replaces module a with b."));
-    press(&mut app, KeyCode::Esc);
-    assert!(!app.show_answer);
+    let id = app.answers[0].id;
+    app.answer(
+        id,
+        Ok("This change replaces module a with b.\n\n- One\n  - Two".into()),
+    );
+    let below = card(&mut app);
+    assert!(
+        below[1].contains("┃ This change replaces module a with b."),
+        "{below:?}"
+    );
+    assert!(
+        below[3].contains("┃ - One") && below[4].contains("┃   - Two"),
+        "{below:?}"
+    );
+    assert!(!render(&mut app, 110, 30).contains("Asking claude"));
+
+    // A goes to the last answer from anywhere, and d deletes it.
+    press(&mut app, KeyCode::Char('G'));
     press(&mut app, KeyCode::Char('A'));
-    assert!(app.show_answer, "A shows the last answer again");
+    assert!(matches!(
+        app.rows.rows[app.cursor],
+        Row::Comment { reference: super::comments::CommentRef::Answer(at), .. } if at == id
+    ));
+    press(&mut app, KeyCode::Char('d'));
+    assert!(app.answers.is_empty());
+    assert!(!render(&mut app, 110, 30).contains("claude · "));
+    press(&mut app, KeyCode::Char('A'));
+    assert_eq!(app.notice.as_deref(), Some("No question asked yet."));
+}
+
+#[test]
+fn each_line_keeps_its_last_question_until_its_code_changes() {
+    let mut app = app(DiffStyle::Unified);
+    app.agent = "claude".into();
+    render(&mut app, 110, 30);
+    let ask = |app: &mut App, line: &str, text: &str| {
+        let row = app
+            .rows
+            .rows
+            .iter()
+            .position(|row| matches!(row, Row::Line(code) if code.line.text == line))
+            .unwrap();
+        move_to(app, row);
+        press(app, KeyCode::Char('a'));
+        if app.composer.is_none() {
+            return;
+        }
+        for character in text.chars() {
+            press(app, KeyCode::Char(character));
+        }
+        press(app, KeyCode::Enter);
+    };
+    ask(&mut app, "pub mod a;", "first");
+    let first = app.answers[0].id;
+    ask(&mut app, "pub mod c;", "elsewhere");
+    assert_eq!(app.answers.len(), 2, "both lines wait at once");
+
+    // The line still waits, so a asks nothing new there.
+    ask(&mut app, "pub mod a;", "again");
+    assert_eq!(app.notice.as_deref(), Some("Still waiting for claude."));
+    assert_eq!(app.answers.len(), 2);
+
+    // Once answered, a new question replaces the old one, whose late answer is dropped.
+    app.answer(first, Ok("one".into()));
+    app.notice = None;
+    ask(&mut app, "pub mod a;", "second");
+    let questions: Vec<&str> = app
+        .answers
+        .iter()
+        .map(|asked| asked.question.as_str())
+        .collect();
+    assert_eq!(questions, ["elsewhere", "second"]);
+    app.answer(first, Ok("late".into()));
+    assert!(!render(&mut app, 110, 30).contains("late"));
+
+    // A refresh keeps an answer whose line keeps its number and code, and drops the rest.
+    let mut state = review();
+    state.files[1].sections[1].patch = "@@ -1 +1,2 @@\n pub mod b;\n+pub mod d;\n".into();
+    app.reload(state);
+    let questions: Vec<&str> = app
+        .answers
+        .iter()
+        .map(|asked| asked.question.as_str())
+        .collect();
+    assert_eq!(questions, ["second"]);
+    assert!(render(&mut app, 110, 30).contains("claude · second"));
 }
 
 #[test]
@@ -1208,33 +1301,6 @@ fn clicks_stay_in_an_open_popup() {
         draft,
         "an open question keeps its draft"
     );
-}
-
-#[test]
-fn a_late_answer_to_an_earlier_question_is_dropped() {
-    let mut app = app(DiffStyle::Unified);
-    render(&mut app, 110, 30);
-    let ask = |app: &mut App, text: &str| {
-        while app.target_at(app.cursor, false).is_none() {
-            press(app, KeyCode::Char('j'));
-        }
-        press(app, KeyCode::Char('a'));
-        for character in text.chars() {
-            press(app, KeyCode::Char(character));
-        }
-        press(app, KeyCode::Enter);
-        press(app, KeyCode::Esc);
-        app.asked.as_ref().unwrap().id
-    };
-    let first = ask(&mut app, "first");
-    let second = ask(&mut app, "second");
-    app.answer(first, Ok("about the first".into()));
-    assert!(
-        app.asked.as_ref().unwrap().answer.is_none(),
-        "the second question still waits"
-    );
-    app.answer(second, Ok("about the second".into()));
-    assert!(app.asked.as_ref().unwrap().answer.is_some());
 }
 
 #[test]
@@ -1452,15 +1518,34 @@ fn drafts_are_written_edited_asked_about_and_deleted() {
     press(&mut app, KeyCode::Enter);
     assert_eq!(app.drafts.drafts[0].body, "Why louder? Users?");
 
-    // a asks the agent the draft as it is.
+    // a asks the agent the draft as it is, and the answer goes under the draft.
+    app.agent = "claude".into();
     press(&mut app, KeyCode::Char('a'));
-    assert!(app.composer.is_none() && app.ask);
-    assert_eq!(app.asked.as_ref().unwrap().question, "Why louder? Users?");
-    press(&mut app, KeyCode::Esc);
+    assert!(app.composer.is_none() && !app.to_ask.is_empty());
+    assert_eq!(app.answers[0].question, "Why louder? Users?");
+    assert_eq!(app.answers[0].draft, Some(app.drafts.drafts[0].id));
+    let id = app.answers[0].id;
+    app.answer(id, Ok("Users asked for it.".into()));
+    let screen = render(&mut app, 110, 40);
+    let lines: Vec<&str> = screen.lines().collect();
+    let draft = lines
+        .iter()
+        .position(|line| line.contains("✎ draft: Why louder?"))
+        .unwrap();
+    assert!(
+        lines[draft + 1].contains("┃ claude · Why louder? Users?"),
+        "{screen}"
+    );
+    assert!(
+        lines[draft + 2].contains("┃ Users asked for it."),
+        "{screen}"
+    );
 
+    // The answer goes with its draft.
     press(&mut app, KeyCode::Char('d'));
-    assert!(app.drafts.drafts.is_empty());
-    assert!(!render(&mut app, 110, 40).contains("draft:"));
+    assert!(app.drafts.drafts.is_empty() && app.answers.is_empty());
+    let screen = render(&mut app, 110, 40);
+    assert!(!screen.contains("draft:") && !screen.contains("Users asked"));
 }
 
 #[test]
@@ -1557,7 +1642,7 @@ fn drafts_off_their_line_or_file_stay_within_reach() {
     move_to(&mut app, 0);
     assert!(matches!(app.rows.rows[0], super::rows::Row::Comment { .. }));
     press(&mut app, KeyCode::Char('a'));
-    assert!(!app.ask, "nothing to ask about");
+    assert!(app.to_ask.is_empty(), "nothing to ask about");
     press(&mut app, KeyCode::Char('d'));
     assert_eq!(app.drafts.drafts.len(), 2);
 }
@@ -1997,6 +2082,7 @@ fn a_range_whose_first_line_left_its_hunk_shows_once_as_outdated() {
                 reference: super::comments::CommentRef::Draft(_),
                 outdated,
                 text,
+                ..
             } if text.contains("Across hunks") => Some(*outdated),
             _ => None,
         })

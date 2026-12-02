@@ -198,7 +198,7 @@
         },
         "show_answer": {
           "$ref": "#/definitions/binding",
-          "description": "Show the last answer again.",
+          "description": "Go to the last answer.",
           "default": "A"
         },
         "switch_side": {
@@ -223,7 +223,7 @@
         },
         "delete_comment": {
           "$ref": "#/definitions/binding",
-          "description": "Delete the draft under the cursor.",
+          "description": "Delete the draft or answer at the cursor.",
           "default": "d"
         },
         "select_range": {

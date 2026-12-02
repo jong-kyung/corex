@@ -1,5 +1,5 @@
 //! One-off questions to an agent about a line of the review, as Codiff's Ask does for a
-//! review note. Local reviews keep no comments, so only the last answer is kept.
+//! review note.
 
 use rexview_core::prompt::source_input;
 use rexview_core::repo::{ChangedFile, LoadState, ReviewState, SectionKind};
@@ -210,6 +210,10 @@ impl Asking {
             WAKE.notify_one();
         });
         Self { id, answer, task }
+    }
+
+    pub fn id(&self) -> u64 {
+        self.id
     }
 
     /// The question's id with its reply, or why there is none, once it has come.

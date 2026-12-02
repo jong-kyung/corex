@@ -1,5 +1,5 @@
-//! Review comments of a pull request, the reviewer's drafts, and the rows that show them
-//! under their lines.
+//! Review comments of a pull request, the reviewer's drafts, the agent's answers, and the
+//! rows that show them under their lines.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -9,8 +9,10 @@ use rexview_core::repo::ChangedFile;
 use rexview_core::repo::pull_request::{NewComment, ReviewComment};
 use serde::{Deserialize, Serialize};
 
+use super::app::Asked;
 use super::rows::{Code, CodeLine, Hunk, Row, Rows};
 use super::store;
+use super::text::{wrap, wrap_indented};
 
 /// Lines of a comment's body a card shows before the rest waits for the popup.
 const CARD_LINES: usize = 3;
@@ -226,6 +228,18 @@ pub enum CommentRef {
     /// A review thread, by the index of its first comment.
     Thread(usize),
     Draft(u64),
+    /// A question to the agent and its answer, by the question's id.
+    Answer(u64),
+}
+
+/// What the cards under the lines show.
+pub struct Cards<'a> {
+    pub comments: &'a [ReviewComment],
+    pub threads: &'a [Thread],
+    pub drafts: &'a Drafts,
+    pub answers: &'a [Asked],
+    /// The agent that answers, as the cards name it.
+    pub agent: &'a str,
 }
 
 /// A review thread: its first comment and the replies to it, by index.
@@ -257,14 +271,10 @@ pub fn threads(comments: &[ReviewComment]) -> Vec<Thread> {
     threads
 }
 
-/// The lines of a card: the author or draft mark with the body's first lines, and a
-/// line for each reply.
-pub fn card(
-    comments: &[ReviewComment],
-    threads: &[Thread],
-    drafts: &Drafts,
-    reference: CommentRef,
-) -> Vec<String> {
+/// The lines of a card, with whether each heads it: the author or draft mark with the
+/// body's first lines and a line for each reply, or the question to the agent with all
+/// of its answer wrapped to `width` cells.
+pub fn card(cards: &Cards, reference: CommentRef, width: usize) -> Vec<(String, bool)> {
     let body_lines = |prefix: &str, body: &str| {
         let lines: Vec<&str> = body
             .lines()
@@ -286,13 +296,14 @@ pub fn card(
         }
         card
     };
+    let plain = |lines: Vec<String>| lines.into_iter().map(|line| (line, false)).collect();
     match reference {
         CommentRef::Thread(index) => {
-            let thread = &threads[index];
-            let first = &comments[thread.first];
+            let thread = &cards.threads[index];
+            let first = &cards.comments[thread.first];
             let mut card = body_lines(&format!("{}: ", first.author), &first.body);
             for &reply in &thread.replies {
-                let reply = &comments[reply];
+                let reply = &cards.comments[reply];
                 let line = reply
                     .body
                     .lines()
@@ -300,12 +311,30 @@ pub fn card(
                     .unwrap_or("");
                 card.push(format!("  ↳ {}: {line}", reply.author));
             }
+            plain(card)
+        }
+        CommentRef::Draft(id) => cards
+            .drafts
+            .get(id)
+            .map(|draft| plain(body_lines("✎ draft: ", &draft.body)))
+            .unwrap_or_default(),
+        CommentRef::Answer(id) => {
+            let Some(asked) = cards.answers.iter().find(|asked| asked.id == id) else {
+                return Vec::new();
+            };
+            let question = format!("{} · {}", cards.agent, asked.question);
+            let mut card: Vec<(String, bool)> = wrap(&question, width)
+                .into_iter()
+                .map(|line| (line, true))
+                .collect();
+            let answer = match &asked.answer {
+                None => vec![format!("Waiting for {}…", cards.agent)],
+                Some(Ok(reply)) => wrap_indented(reply, width),
+                Some(Err(error)) => wrap(error, width),
+            };
+            card.extend(answer.into_iter().map(|line| (line, false)));
             card
         }
-        CommentRef::Draft(id) => drafts
-            .get(id)
-            .map(|draft| body_lines("✎ draft: ", &draft.body))
-            .unwrap_or_default(),
     }
 }
 
@@ -317,6 +346,17 @@ fn anchors(line: &DiffLine, old: bool) -> Option<(bool, u32)> {
         false if line.kind != LineKind::Deleted => line.new.map(|number| (false, number)),
         _ => None,
     }
+}
+
+/// Whether the diff of the file at `at`, shown or not, still has the line with this
+/// number, on this side, with this code.
+pub fn has_line(code: &Code, at: usize, old_side: bool, line: u32, text: &str) -> bool {
+    code.get(at).into_iter().flatten().flatten().any(|hunk| {
+        hunk.lines.iter().any(|code_line| {
+            anchors(&code_line.line, old_side).is_some_and(|(_, number)| number == line)
+                && code_line.line.text == text
+        })
+    })
 }
 
 /// Whether `draft` fits a line of the diff of the file at `at`, shown or not: a line with
@@ -379,24 +419,30 @@ fn row_lines(row: &Row) -> Vec<(bool, u32, &str)> {
 /// A line of a file by its path, its side, and its number.
 type LineOf<'a> = (&'a str, bool, u32);
 
-/// Puts each thread and draft under the first row of its line. A draft fits a line only
+/// Puts each thread, draft, and answer under the first row of its line, and an answer about
+/// a draft under the draft. A draft fits a line only
 /// with the code it was written on, in the diff whether or not it is on screen, so one
 /// whose code moved or whose line is gone shows, in the file tree, under its file's header
 /// as outdated, and one whose file left the pull request at the top. A draft that fits
 /// a hidden line, such as in a collapsed file, hides with it. The item and hunk starts
 /// move with their rows.
-pub fn attach(
-    rows: &mut Rows,
-    files: &[ChangedFile],
-    code: &Code,
-    comments: &[ReviewComment],
-    threads: &[Thread],
-    drafts: &Drafts,
-    tree: bool,
-) {
-    if comments.is_empty() && drafts.drafts.is_empty() {
+pub fn attach(rows: &mut Rows, files: &[ChangedFile], code: &Code, cards: &Cards, tree: bool) {
+    let Cards {
+        comments,
+        threads,
+        drafts,
+        answers,
+        ..
+    } = *cards;
+    if comments.is_empty() && drafts.drafts.is_empty() && answers.is_empty() {
         return;
     }
+    // Answers wrap to the diff less the card's bar, or to a guess before the first frame.
+    let width = match rows.wrap_width {
+        0 => 80,
+        width => usize::from(width),
+    };
+    let width = width.saturating_sub(4).max(1);
     // Whether each draft fits its lines, decided once, so a draft goes either under its
     // line or with its file as outdated, and sending it agrees.
     let file_at: HashMap<&str, usize> = files
@@ -434,6 +480,13 @@ pub fn attach(
             .or_default()
             .push((CommentRef::Draft(draft.id), draft.text.as_deref()));
     }
+    for asked in answers.iter().filter(|asked| asked.draft.is_none()) {
+        let target = &asked.target;
+        by_line
+            .entry((target.path.as_str(), target.old_side, target.line))
+            .or_default()
+            .push((CommentRef::Answer(asked.id), Some(target.text.as_str())));
+    }
 
     // Then where each card goes: under the first row with its line.
     let mut under: HashMap<usize, Vec<CommentRef>> = HashMap::new();
@@ -466,20 +519,27 @@ pub fn attach(
     };
 
     // Then the rows with the cards among them.
-    let push_card = |rows: &mut Vec<Row>, reference: CommentRef, outdated: Option<String>| {
-        for (index, text) in card(comments, threads, drafts, reference)
-            .into_iter()
-            .enumerate()
-        {
-            let text = match (&outdated, index) {
+    let push_lines = |rows: &mut Vec<Row>, reference: CommentRef, outdated: &Option<String>| {
+        for (index, (text, heading)) in card(cards, reference, width).into_iter().enumerate() {
+            let text = match (outdated, index) {
                 (Some(note), 0) => format!("{text}  ({note})"),
                 _ => text,
             };
             rows.push(Row::Comment {
                 reference,
                 text,
+                heading,
                 outdated: outdated.is_some(),
             });
+        }
+    };
+    // An answer about a draft follows the draft wherever it shows.
+    let push_card = |rows: &mut Vec<Row>, reference: CommentRef, outdated: Option<String>| {
+        push_lines(rows, reference, &outdated);
+        if let CommentRef::Draft(id) = reference
+            && let Some(asked) = answers.iter().find(|asked| asked.draft == Some(id))
+        {
+            push_lines(rows, CommentRef::Answer(asked.id), &None);
         }
     };
     let old_rows = std::mem::take(&mut rows.rows);
@@ -550,12 +610,17 @@ mod tests {
         ];
         let threads = threads(&comments);
         assert_eq!(threads.len(), 2);
-        let card = card(
-            &comments,
-            &threads,
-            &Drafts::in_memory(),
-            CommentRef::Thread(0),
-        );
+        let cards = Cards {
+            comments: &comments,
+            threads: &threads,
+            drafts: &Drafts::in_memory(),
+            answers: &[],
+            agent: "codex",
+        };
+        let card: Vec<String> = card(&cards, CommentRef::Thread(0), 80)
+            .into_iter()
+            .map(|(line, _)| line)
+            .collect();
         assert_eq!(
             card,
             ["user1: one", "  two", "  three …", "  ↳ user2: agreed"]

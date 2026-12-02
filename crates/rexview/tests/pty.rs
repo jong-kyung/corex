@@ -809,13 +809,15 @@ fn a_question_about_a_line_gets_the_agents_answer() {
     session.send(b"ja");
     session.wait_for("Ask claude sonnet about src/app.rs:1");
     session.send("왜 바꿨나요?\r".as_bytes());
-    session.wait_for("This change names the top function.");
+    let screen = session.wait_for("This change names the top function.");
+    assert!(screen.contains("claude sonnet · 왜 바꿨나요?"), "{screen}");
     let prompt = std::fs::read_to_string(claude.path().join("prompt")).unwrap();
     assert!(prompt.contains("\"body\": \"왜 바꿨나요?\"") && prompt.contains("\"lineNumber\": 1"));
     let args = std::fs::read_to_string(claude.path().join("args")).unwrap();
     assert!(args.contains("\"reply\""), "the answer schema: {args}");
-    session.send(b"\x1b");
-    session.wait_until("the answer closed", |frame| {
+    // A goes to the answer, and d deletes it.
+    session.send(b"Ad");
+    session.wait_until("the answer deleted", |frame| {
         !frame.contains("This change names")
     });
     session.send(b"q");
@@ -1186,10 +1188,8 @@ fn a_question_typed_in_rex_palette_is_asked_at_once() {
     session.wait_for("fn pr() {}");
     // Nothing else happens after the palette answers, and nothing is pressed meanwhile.
     session.send(b"ja");
-    session.wait_for("Because of the new name.");
-    // The first key closes the answer.
-    session.send(b"\x1b");
-    session.wait_until("the answer closed", |frame| !frame.contains("Because of"));
+    let screen = session.wait_for("Because of the new name.");
+    assert!(screen.contains("claude sonnet · Why rename?"), "{screen}");
     session.send(b"q");
     assert!(session.wait_exit().success());
 }
