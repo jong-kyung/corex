@@ -122,3 +122,52 @@ fn an_empty_diff_says_where_the_walkthroughs_changes_went() {
         "{stderr}"
     );
 }
+
+#[test]
+fn check_says_whether_a_walkthrough_fits_without_opening_it() {
+    let repo = review();
+    let outside = tempfile::TempDir::new().unwrap();
+    let file = outside.path().join("walkthrough.json");
+    let path = file.to_str().unwrap();
+    let document = |hunk_id: &str| {
+        json!({ "version": 4, "kind": "narrative", "title": "T", "focus": "F", "chapters": [{ "id": "c", "title": "C", "icon": "path", "blurb": "B", "stops": [{ "id": "s", "hunkIds": [hunk_id], "importance": "normal", "prose": "p" }] }] }).to_string()
+    };
+    // Without a terminal, rexview would fail to open, so passing means it never tried.
+    std::fs::write(&file, document("b.txt:unstaged:h1")).unwrap();
+    let (ok, stdout, stderr) = rexview(&repo, &["--walkthrough-file", path, "--check"]);
+    assert!(ok, "{stderr}");
+    assert_eq!(stdout, "The walkthrough fits this diff.\n");
+
+    std::fs::write(&file, document("b.txt:unstaged:h2")).unwrap();
+    let (ok, stdout, stderr) = rexview(&repo, &["--walkthrough-file", path, "--check"]);
+    assert!(!ok && stdout.is_empty());
+    assert!(
+        stderr.contains(
+            "Unresolved hunk ids: b.txt:unstaged:h2. This diff's hunk ids: a.txt:unstaged:h1,"
+        ),
+        "{stderr}"
+    );
+
+    let (ok, _, stderr) = rexview(&repo, &["--check"]);
+    assert!(!ok && stderr.contains("--walkthrough-file"), "{stderr}");
+}
+
+#[test]
+fn the_guide_ends_with_the_schema_of_the_files_rexview_reads() {
+    let repo = review();
+    let (ok, guide, _) = rexview(&repo, &["--walkthrough-guide"]);
+    assert!(ok);
+    assert!(guide.contains("--check"));
+    let schema = guide
+        .split("```json\n")
+        .nth(1)
+        .unwrap()
+        .trim_end()
+        .trim_end_matches("```");
+    let schema: serde_json::Value = serde_json::from_str(schema).unwrap();
+    assert_eq!(schema["properties"]["version"]["const"], 4);
+    assert!(schema["properties"].get("commit").is_none());
+
+    let (ok, _, stderr) = rexview(&repo, &["--walkthrough-guide", "HEAD"]);
+    assert!(!ok, "{stderr}");
+}
