@@ -80,6 +80,20 @@ local function check_placement(placement)
   end
 end
 
+-- The arguments to start with, less -w when the words give a walkthrough file, which
+-- rexview takes in place of writing one.
+local function without_walkthrough_flag(args, words)
+  local file = false
+  for _, word in ipairs(words) do
+    if word == "--walkthrough-file" or word:sub(1, 19) == "--walkthrough-file=" then file = true end
+  end
+  local kept = {}
+  for _, arg in ipairs(args) do
+    if not (file and (arg == "-w" or arg == "--walkthrough")) then table.insert(kept, arg) end
+  end
+  return kept
+end
+
 local function open(ctx, opts, words)
   local cwd
   if ctx.block_id ~= nil then
@@ -87,13 +101,8 @@ local function open(ctx, opts, words)
     cwd = (p.foreground or {}).cwd or (p.child or {}).cwd
   end
   local command = { BIN }
-  -- A walkthrough file comes in place of one rexview would write, which -w asks for.
-  local file = false
-  for _, word in ipairs(words) do
-    if word == "--walkthrough-file" or word:sub(1, 19) == "--walkthrough-file=" then file = true end
-  end
-  for _, arg in ipairs(opts.args) do
-    if not (file and (arg == "-w" or arg == "--walkthrough")) then table.insert(command, arg) end
+  for _, arg in ipairs(without_walkthrough_flag(opts.args, words)) do
+    table.insert(command, arg)
   end
   for _, word in ipairs(words) do table.insert(command, word) end
   -- The shell flavor gives rexview the login environment, such as EDITOR and PATH.
@@ -156,7 +165,7 @@ return function(settings)
     end
   end
 
-  local function placed(args)
+  local function opts_for(args)
     local placement = args.placement or opts.placement
     check_placement(placement)
     return { placement = placement, direction = opts.direction, args = opts.args }
@@ -175,7 +184,7 @@ return function(settings)
         close(ctx, ids)
         return { closed = ids }
       end
-      local how = placed(args)
+      local options = opts_for(args)
       local target
       if args.target ~= nil then
         target = words(args.target)
@@ -183,7 +192,7 @@ return function(settings)
         target = ask_target()
         if target == nil then return end
       end
-      return open(ctx, how, target)
+      return open(ctx, options, target)
     end,
   }
 
@@ -195,12 +204,12 @@ return function(settings)
     keywords = "diff review git pull request walkthrough agent",
     args = { placement = "string?", target = "string?" },
     run = function(ctx, args)
-      local how = placed(args)
+      local options = opts_for(args)
       local target = words(args.target or "")
       -- The new review opens first, so the block it was asked from, which may be the
       -- review it replaces, can still tell where to open it.
       local ids = opened()
-      local result = open(ctx, how, target)
+      local result = open(ctx, options, target)
       close(ctx, ids)
       return result
     end,

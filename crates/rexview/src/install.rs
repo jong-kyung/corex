@@ -24,23 +24,27 @@ const ACTION_MARK: &str = "-- rexview writes this file.";
 const SKILL: &str = include_str!("skill/SKILL.md");
 const SKILL_MARK: &str = "<!-- \"rexview install\" wrote this skill.";
 
-fn directory(variable: &str, default: &str) -> Option<PathBuf> {
+fn env_or_home(variable: &str, default: &str) -> Option<PathBuf> {
     std::env::var_os(variable)
         .filter(|directory| !directory.is_empty())
         .map(PathBuf::from)
         .or_else(|| std::env::home_dir().map(|home| home.join(default)))
 }
 
-/// The agents rexview gives its skill to, each with the directory it keeps its settings
-/// in, whose being there tells the agent is installed.
-fn agents() -> Vec<(Agent, PathBuf)> {
+fn claude_settings() -> Option<PathBuf> {
+    env_or_home("CLAUDE_CONFIG_DIR", ".claude")
+}
+
+/// The agents that are installed, as each keeps a directory of its settings.
+fn installed_agents() -> Vec<Agent> {
     [
-        (Agent::Pi, directory("PI_CODING_AGENT_DIR", ".pi/agent")),
-        (Agent::Claude, directory("CLAUDE_CONFIG_DIR", ".claude")),
-        (Agent::Codex, directory("CODEX_HOME", ".codex")),
+        (Agent::Pi, env_or_home("PI_CODING_AGENT_DIR", ".pi/agent")),
+        (Agent::Claude, claude_settings()),
+        (Agent::Codex, env_or_home("CODEX_HOME", ".codex")),
     ]
     .into_iter()
-    .filter_map(|(agent, directory)| Some((agent, directory?)))
+    .filter(|(_, settings)| settings.as_deref().is_some_and(Path::is_dir))
+    .map(|(agent, _)| agent)
     .collect()
 }
 
@@ -51,10 +55,9 @@ fn shared_skill() -> Option<PathBuf> {
 
 /// Where Claude Code, which reads only its own skills, finds the skill through a link.
 fn claude_link() -> Option<PathBuf> {
-    directory("CLAUDE_CONFIG_DIR", ".claude").map(|directory| directory.join("skills/rexview"))
+    claude_settings().map(|settings| settings.join("skills/rexview"))
 }
 
-/// Whether `path` leads to the directory `to`.
 fn leads_to(path: &Path, to: &Path) -> bool {
     match (std::fs::canonicalize(path), std::fs::canonicalize(to)) {
         (Ok(path), Ok(to)) => path == to,
@@ -69,7 +72,7 @@ fn init_path() -> Result<PathBuf> {
         return Ok(PathBuf::from(path));
     }
     let base =
-        directory("XDG_CONFIG_HOME", ".config").context("Could not find the home directory.")?;
+        env_or_home("XDG_CONFIG_HOME", ".config").context("Could not find the home directory.")?;
     Ok(base.join("rex").join("init.lua"))
 }
 
@@ -238,7 +241,6 @@ fn and_list(names: &[&str]) -> String {
     }
 }
 
-/// Asks `question` and reads the answer, or nothing when the input ends.
 fn ask(question: &str) -> Result<Option<String>> {
     print!("{question}");
     std::io::stdout().flush()?;
@@ -249,34 +251,40 @@ fn ask(question: &str) -> Result<Option<String>> {
     }
 }
 
-/// What rexview put in place: its skill, and Claude Code's link to it.
-fn placed() -> Result<Vec<PathBuf>> {
-    let Some(directory) = shared_skill() else {
-        return Ok(Vec::new());
-    };
-    let skill = directory.join("SKILL.md");
-    if !read(&skill)?.contains(SKILL_MARK) {
-        return Ok(Vec::new());
+/// Removes `path`, which may be gone already.
+fn remove(path: &Path) -> Result<()> {
+    match std::fs::remove_file(path) {
+        Err(error) if error.kind() != ErrorKind::NotFound => {
+            Err(error).with_context(|| format!("Could not remove {}", path.display()))
+        }
+        _ => Ok(()),
     }
-    let mut placed = vec![skill];
-    if let Some(link) = claude_link()
-        && link.is_symlink()
-        && leads_to(&link, &directory)
-    {
-        placed.push(link);
-    }
-    Ok(placed)
 }
 
-/// Writes the skill anew when rexview wrote it, and offers it when there is none,
-/// asking first, for the agents that are installed.
+/// The skill rexview wrote, and Claude Code's link to it if rexview made one.
+struct RexviewSkill {
+    file: PathBuf,
+    link: Option<PathBuf>,
+}
+
+fn rexview_skill() -> Result<Option<RexviewSkill>> {
+    let Some(directory) = shared_skill() else {
+        return Ok(None);
+    };
+    let file = directory.join("SKILL.md");
+    if !read(&file)?.contains(SKILL_MARK) {
+        return Ok(None);
+    }
+    let link = claude_link().filter(|link| link.is_symlink() && leads_to(link, &directory));
+    Ok(Some(RexviewSkill { file, link }))
+}
+
 fn install_skills() -> Result<()> {
-    let installed: Vec<Agent> = agents()
-        .into_iter()
-        .filter(|(_, settings)| settings.is_dir())
-        .map(|(agent, _)| agent)
-        .collect();
-    let Some(directory) = shared_skill().filter(|_| !installed.is_empty()) else {
+    let installed = installed_agents();
+    if installed.is_empty() {
+        return Ok(());
+    }
+    let Some(directory) = shared_skill() else {
         return Ok(());
     };
     let skill = directory.join("SKILL.md");
@@ -322,9 +330,8 @@ fn install_skills() -> Result<()> {
     Ok(())
 }
 
-/// Links Claude Code's skill to the shared one, unless it reaches it already, as when
-/// Claude Code's skills are the shared ones, or something else has its place.
 fn link_for_claude(link: &Path, directory: &Path) -> Result<()> {
+    // Claude Code's skills may be the shared ones already.
     if leads_to(link, directory) {
         return Ok(());
     }
@@ -347,22 +354,19 @@ fn link_for_claude(link: &Path, directory: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Removes what rexview put in place, and the skill's directory unless something else is
-/// in it.
-fn remove_skills(placed: &[PathBuf]) -> Result<()> {
-    for path in placed {
-        match std::fs::remove_file(path) {
-            Err(error) if error.kind() != ErrorKind::NotFound => {
-                return Err(error).with_context(|| format!("Could not remove {}", path.display()));
-            }
-            _ => {}
-        }
-        if path.ends_with("SKILL.md")
-            && let Some(directory) = path.parent()
-        {
-            let _ = std::fs::remove_dir(directory);
-        }
-        println!("removed {}", path.display());
+/// Removes the skill, with its directory unless something else is in it, and its link.
+fn remove_skill(skill: Option<&RexviewSkill>) -> Result<()> {
+    let Some(RexviewSkill { file, link }) = skill else {
+        return Ok(());
+    };
+    remove(file)?;
+    if let Some(directory) = file.parent() {
+        let _ = std::fs::remove_dir(directory);
+    }
+    println!("removed {}", file.display());
+    if let Some(link) = link {
+        remove(link)?;
+        println!("removed {}", link.display());
     }
     Ok(())
 }
@@ -371,9 +375,9 @@ pub fn uninstall() -> Result<()> {
     for left in remove_from_rex(&init_path()?)? {
         println!("left {}, which isn't rexview's", left.display());
     }
-    println!("removed the rexview actions, their key, and their settings from Rex");
+    println!("removed the rexview actions, the key, and the settings from Rex");
     reload();
-    remove_skills(&placed()?)
+    remove_skill(rexview_skill()?.as_ref())
 }
 
 /// Removes the line that requires rexview first, so a failure never leaves Rex
@@ -392,12 +396,7 @@ fn remove_from_rex(init: &Path) -> Result<Vec<PathBuf>> {
             left.push(path);
             continue;
         }
-        match std::fs::remove_file(&path) {
-            Err(error) if error.kind() != ErrorKind::NotFound => {
-                return Err(error).with_context(|| format!("Could not remove {}", path.display()));
-            }
-            _ => {}
-        }
+        remove(&path)?;
     }
     Ok(left)
 }
@@ -485,7 +484,7 @@ pub fn implode(yes: bool) -> Result<()> {
         }
         directories
     });
-    let skills = placed()?;
+    let skill = rexview_skill()?;
     let Running {
         invoked,
         file: running,
@@ -500,8 +499,11 @@ pub fn implode(yes: bool) -> Result<()> {
     for (what, directory) in &directories {
         println!("  {what}: {}", directory.display());
     }
-    for path in &skills {
-        println!("  the rexview skill: {}", path.display());
+    if let Some(RexviewSkill { file, link }) = &skill {
+        println!("  the rexview skill: {}", file.display());
+        if let Some(link) = link {
+            println!("  Claude Code's link to it: {}", link.display());
+        }
     }
     if build {
         println!(
@@ -539,7 +541,7 @@ pub fn implode(yes: bool) -> Result<()> {
         std::fs::remove_dir_all(directory)
             .with_context(|| format!("Could not remove {}", directory.display()))?;
     }
-    remove_skills(&skills)?;
+    remove_skill(skill.as_ref())?;
     if !build && !brewed {
         if invoked != running && invoked.is_symlink() {
             std::fs::remove_file(&invoked)
