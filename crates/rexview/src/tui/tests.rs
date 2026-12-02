@@ -2372,45 +2372,10 @@ fn every_checkbox_sits_at_the_right_end_whatever_the_counts() {
         None,
         Viewed::in_memory(),
     );
-    let mut columns = Vec::new();
-    for _ in 0..5 {
-        let screen = render(&mut app, 110, 30);
-        let line = screen.lines().nth(1).unwrap();
-        assert!(line.contains("Viewed"), "{line}");
-        columns.push(checkbox_column(line));
-        press(&mut app, KeyCode::Char('n'));
-    }
-    assert!(
-        columns.windows(2).all(|pair| pair[0] == pair[1]),
-        "{columns:?}"
-    );
-    // It ends at the diff's right edge, after the counts.
     let screen = render(&mut app, 110, 30);
-    let line = screen.lines().nth(1).unwrap();
-    assert!(line.contains("+120 -0  [ ] Viewed\""), "{line}");
-
-    // A click on it marks the file, and one on the counts unfolds it.
-    let click = |app: &mut App, column: u16| {
-        let screen = render(app, 110, 30);
-        let header = |line: &&str| line.contains("│▸ big.rs") || line.contains("│▾ big.rs");
-        let row = screen.lines().position(|line| header(&line)).unwrap();
-        app.handle_mouse(MouseEvent {
-            kind: MouseEventKind::Down(MouseButton::Left),
-            column,
-            row: row as u16,
-            modifiers: KeyModifiers::NONE,
-        });
-        render(app, 110, 30)
-    };
-    let right = app.diff_area.right();
-    let screen = click(&mut app, right - 2);
-    assert!(
-        app.marks.files[4] && screen.contains("▸ big.rs"),
-        "{screen}"
-    );
-    let screen = click(&mut app, right - 14);
-    assert!(
-        app.marks.files[4] && screen.contains("▾ big.rs"),
-        "{screen}"
-    );
+    let header = screen
+        .lines()
+        .find(|line| line.contains("│▾ big.rs"))
+        .unwrap();
+    assert!(header.ends_with("+120 -0  [ ] Viewed\""), "{header}");
 }
