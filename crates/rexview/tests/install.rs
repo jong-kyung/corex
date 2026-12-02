@@ -13,13 +13,11 @@ fn rexview(config: &Path, rex: &Path, args: &[&str]) -> Output {
         .args(args)
         .env("REX_CONFIG", config.join("init.lua"))
         .env("REXVIEW_REX_PATH", rex);
-    agents_in(&mut command, &config.join("agents"));
+    sandbox_agents(&mut command, &config.join("agents"));
     command.output().unwrap()
 }
 
-/// Points each agent's settings into `directory`, so no test can change the skills the
-/// developer's own agents have.
-fn agents_in(command: &mut Command, directory: &Path) {
+fn sandbox_agents(command: &mut Command, directory: &Path) {
     for (variable, agent) in [
         ("PI_CODING_AGENT_DIR", "pi"),
         ("CLAUDE_CONFIG_DIR", "claude"),
@@ -94,7 +92,7 @@ fn rexview_with_init(init: &Path, rex: &Path, args: &[&str]) -> Output {
         .args(args)
         .env("REX_CONFIG", init)
         .env("REXVIEW_REX_PATH", rex);
-    agents_in(&mut command, &init.with_file_name("agents"));
+    sandbox_agents(&mut command, &init.with_file_name("agents"));
     command.output().unwrap()
 }
 
@@ -273,9 +271,9 @@ impl Home {
             .env("XDG_CACHE_HOME", self.path("cache"))
             .env("REX_CONFIG", self.path("rex/init.lua"))
             .env("REXVIEW_REX_PATH", fake_rex(&self.path("bin")))
-            .env("PI_CODING_AGENT_DIR", self.path("home/.pi/agent"))
-            .env("CLAUDE_CONFIG_DIR", self.path("home/.claude"))
-            .env("CODEX_HOME", self.path("home/.codex"))
+            .env_remove("PI_CODING_AGENT_DIR")
+            .env_remove("CLAUDE_CONFIG_DIR")
+            .env_remove("CODEX_HOME")
             .envs(env.iter().map(|(name, path)| (name, self.path(path))))
             .stdin(std::process::Stdio::null());
         // On Linux a copy just written can't run while another test's fork still holds
@@ -483,8 +481,8 @@ fn install_offers_the_skill_only_in_a_terminal_and_keeps_its_own_up_to_date() {
     let bin = TempDir::new().unwrap();
     let rex = fake_rex(bin.path());
     let agents = config.path().join("agents");
-    // Pi and Claude Code are installed, and Claude Code has a skill of that name of its own.
-    std::fs::create_dir_all(agents.join("pi")).unwrap();
+    let pi = agents.join("pi");
+    std::fs::create_dir_all(&pi).unwrap();
     let theirs = agents.join("claude/skills/rexview/SKILL.md");
     std::fs::create_dir_all(theirs.parent().unwrap()).unwrap();
     std::fs::write(&theirs, "mine").unwrap();
@@ -499,10 +497,9 @@ fn install_offers_the_skill_only_in_a_terminal_and_keeps_its_own_up_to_date() {
         stdout.contains(&format!("left {}, which isn't rexview's", theirs.display())),
         "{stdout}"
     );
-    let ours = agents.join("pi/skills/rexview/SKILL.md");
+    let ours = pi.join("skills/rexview/SKILL.md");
     assert!(!ours.exists() && !agents.join("codex").exists());
 
-    // A skill rexview wrote is written anew without asking.
     std::fs::create_dir_all(ours.parent().unwrap()).unwrap();
     std::fs::write(&ours, "<!-- \"rexview install\" wrote this skill. -->").unwrap();
     let output = rexview(config.path(), &rex, &["install"]);
@@ -511,9 +508,32 @@ fn install_offers_the_skill_only_in_a_terminal_and_keeps_its_own_up_to_date() {
     let skill = read(&ours);
     assert!(skill.starts_with("---\nname: rexview\n") && skill.contains("rex do rexview_open"));
 
+    // A file of the user's beside the skill keeps its directory.
+    let notes = ours.with_file_name("notes.md");
+    std::fs::write(&notes, "").unwrap();
     let output = rexview(config.path(), &rex, &["uninstall"]);
     assert!(output.status.success(), "{output:?}");
     assert!(String::from_utf8_lossy(&output.stdout).contains("removed the rexview skill for Pi"));
-    assert!(!ours.parent().unwrap().exists());
+    assert!(!ours.exists() && notes.exists());
     assert_eq!(read(&theirs), "mine");
+}
+
+#[test]
+fn uninstall_removes_a_skill_that_agents_share_once() {
+    let config = TempDir::new().unwrap();
+    let bin = TempDir::new().unwrap();
+    let rex = fake_rex(bin.path());
+    let agents = config.path().join("agents");
+    let shared = agents.join("claude/skills");
+    std::fs::create_dir_all(shared.join("rexview")).unwrap();
+    std::fs::create_dir(agents.join("codex")).unwrap();
+    std::os::unix::fs::symlink(&shared, agents.join("codex/skills")).unwrap();
+    std::fs::write(
+        shared.join("rexview/SKILL.md"),
+        "<!-- \"rexview install\" wrote this skill. -->",
+    )
+    .unwrap();
+    let output = rexview(config.path(), &rex, &["uninstall"]);
+    assert!(output.status.success(), "{output:?}");
+    assert!(!shared.join("rexview").exists());
 }

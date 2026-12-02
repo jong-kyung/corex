@@ -22,7 +22,7 @@ Write the walkthrough yourself, since you hold the conversation that produced th
 4. **Check it** against the diff, naming the repository so the check reads the right one:
 
    ```bash
-   rexview --walkthrough-file /tmp/rexview-walkthrough-<id>.json --check [target] /path/to/repository
+   rexview --walkthrough-file $TMPDIR/rexview-walkthrough-<id>.json --check [target] /path/to/repository
    ```
 
    When a hunk id doesn't resolve, the check fails and lists the diff's real ids. Fix the document and check it again until it says every hunk id resolves.
@@ -30,10 +30,10 @@ Write the walkthrough yourself, since you hold the conversation that produced th
 5. **Open it in Rex**, in place of a review rexview already shows, with the same words after `target=`:
 
    ```bash
-   rex do rexview_open target="--walkthrough-file /tmp/rexview-walkthrough-<id>.json [target] /path/to/repository"
+   rex do rexview_open target="--walkthrough-file $TMPDIR/rexview-walkthrough-<id>.json [target] /path/to/repository"
    ```
 
-   Quote a path with spaces inside `target`, as a shell would: `target="--walkthrough-file '/tmp/my walkthrough.json' '/path/my repository'"`. `placement=tab`, `placement=split`, or `placement=overlay` chooses where it opens.
+   Quote a path with spaces inside `target`, as a shell would: `target="--walkthrough-file '$TMPDIR/my walkthrough.json' '/path/my repository'"`. `placement=tab`, `placement=split`, or `placement=overlay` chooses where it opens.
 
    When `REX_BLOCK` is unset, or `rex do` fails because the action doesn't exist, you are not in Rex or rexview isn't installed there. Tell the user to run the same `rexview --walkthrough-file …` command without `--check` in a terminal, and stop.
 

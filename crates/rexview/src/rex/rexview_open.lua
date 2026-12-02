@@ -73,6 +73,13 @@ local function ask_target()
   return words(text)
 end
 
+local function check_placement(placement)
+  if not PLACEMENTS[placement] then
+    error("unknown placement " .. tostring(placement)
+      .. "; use overlay, tab, split, or zoomed", 0)
+  end
+end
+
 local function open(ctx, opts, words)
   local cwd
   if ctx.block_id ~= nil then
@@ -128,10 +135,7 @@ return function(settings)
     direction = settings.direction or "right",
     args = settings.args or {},
   }
-  if not PLACEMENTS[opts.placement] then
-    error("unknown placement " .. tostring(opts.placement)
-      .. "; use overlay, tab, split, or zoomed", 0)
-  end
+  check_placement(opts.placement)
   if not DIRECTIONS[opts.direction] then
     error("unknown direction " .. tostring(opts.direction) .. "; use right or down", 0)
   end
@@ -147,10 +151,7 @@ return function(settings)
 
   local function placed(args)
     local placement = args.placement or opts.placement
-    if not PLACEMENTS[placement] then
-      error("unknown placement " .. tostring(placement)
-        .. "; use overlay, tab, split, or zoomed", 0)
-    end
+    check_placement(placement)
     return { placement = placement, direction = opts.direction, args = opts.args }
   end
 
@@ -179,7 +180,6 @@ return function(settings)
     end,
   }
 
-  -- An agent opens a walkthrough it wrote with this, in place of a review rexview shows.
   rex.action{
     name = "rexview_open",
     title = "Open rexview",

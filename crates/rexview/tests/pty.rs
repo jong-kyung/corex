@@ -108,8 +108,6 @@ impl Session {
         command.env_remove("VISUAL");
         // Walkthroughs are cached under the config home unless a test shares a cache.
         command.env("XDG_CACHE_HOME", config_home.path().join("cache"));
-        // The agents' settings are under the config home too, so no test can change the
-        // skills the developer's own agents have.
         for (variable, agent) in [
             ("PI_CODING_AGENT_DIR", "pi"),
             ("CLAUDE_CONFIG_DIR", "claude"),
@@ -2171,12 +2169,17 @@ fn install_adds_the_skill_when_asked_in_a_terminal() {
         assert!(skill.contains("rexview --walkthrough-guide"), "{skill}");
     }
 
-    // Saying no leaves them, and asks again next time.
     std::fs::remove_dir_all(pi.join("skills")).unwrap();
     let mut session =
         Session::start_with(&repo, &["install"], None, &TempDir::new().unwrap(), &env);
     session.wait_for_output("Add the rexview skill for Pi, which");
     session.send(b"n\r");
+    session.wait_for_output("left Pi without the rexview skill");
+    assert!(session.wait_exit().success());
+    let mut session =
+        Session::start_with(&repo, &["install"], None, &TempDir::new().unwrap(), &env);
+    session.wait_for_output("Add the rexview skill for Pi, which");
+    session.send(b"\x04");
     session.wait_for_output("left Pi without the rexview skill");
     assert!(session.wait_exit().success());
     assert!(!pi.join("skills").exists());
