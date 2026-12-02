@@ -427,25 +427,27 @@ fn row_line(app: &App, row: &Row, width: usize) -> Line<'static> {
         Row::Comment {
             reference,
             text,
-            line: kind,
+            kind,
             ..
         } => {
-            let line = Line::from(fit(&format!("{CARD_BAR}{text}"), width));
+            let line = || Line::from(fit(&format!("{CARD_BAR}{text}"), width));
             let bar = || Span::raw(CARD_BAR).cyan();
-            let room = width.saturating_sub(super::text::width(CARD_BAR));
             match reference {
-                CommentRef::Draft(_) => line.yellow(),
-                CommentRef::Thread(_) => line.italic(),
+                CommentRef::Draft(_) => line().yellow(),
+                CommentRef::Thread(_) => line().italic(),
                 CommentRef::Answer(id) => {
                     let asked = app.answers.iter().find(|asked| asked.id == *id);
                     match (kind, asked.map(|asked| &asked.answer)) {
-                        (CardLine::Question, _) => line.cyan().bold(),
-                        (_, Some(Some(Err(_)))) => line.red(),
-                        (_, Some(None)) => line.cyan().dim(),
-                        (CardLine::Code, _) => Line::from(vec![
-                            bar(),
-                            Span::raw(fit(&format!("  {text}"), room)).cyan(),
-                        ]),
+                        (CardLine::Question, _) => line().cyan().bold(),
+                        (_, Some(Some(Err(_)))) => line().red(),
+                        (_, Some(None)) => line().cyan().dim(),
+                        (CardLine::Code, _) => {
+                            let room = width.saturating_sub(super::text::width(CARD_BAR));
+                            Line::from(vec![
+                                bar(),
+                                Span::raw(fit(&format!("  {text}"), room)).cyan(),
+                            ])
+                        }
                         (CardLine::Text, _) => Line::from(
                             std::iter::once(bar())
                                 .chain(inline(text))
@@ -544,21 +546,20 @@ fn stop_title(app: &App, index: usize, width: usize) -> Line<'static> {
     line
 }
 
-/// A line of an answer, with `code` in backticks set apart and **bold** in bold, the
-/// marks left out.
 fn inline(text: &str) -> Vec<Span<'static>> {
-    let mut spans = Vec::new();
-    for (index, part) in text.split('`').enumerate() {
-        if index % 2 == 1 {
-            spans.push(Span::raw(part.to_owned()).cyan());
-            continue;
-        }
-        for (index, part) in part.split("**").enumerate() {
-            let span = Span::raw(part.to_owned());
-            spans.push(if index % 2 == 1 { span.bold() } else { span });
-        }
-    }
-    spans
+    super::text::parts(text)
+        .into_iter()
+        .map(|part| {
+            let mut style = Style::new();
+            if part.code {
+                style = style.fg(Color::Cyan);
+            }
+            if part.bold {
+                style = style.add_modifier(Modifier::BOLD);
+            }
+            Span::styled(part.text, style)
+        })
+        .collect()
 }
 
 /// A line of prose, with `code` in backticks set apart.

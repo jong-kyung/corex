@@ -54,19 +54,16 @@ pub enum Row {
     Comment {
         reference: CommentRef,
         text: String,
-        line: CardLine,
+        kind: CardLine,
         /// Whether a draft's line is gone from the pull request.
         outdated: bool,
     },
 }
 
-/// What a line of a comment's card holds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CardLine {
     Text,
-    /// The question that heads an answer's card.
     Question,
-    /// A line of a code block in an answer.
     Code,
 }
 

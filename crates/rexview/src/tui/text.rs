@@ -122,39 +122,162 @@ pub fn wrap_indented(text: &str, cells: usize) -> Vec<String> {
     lines
 }
 
-/// An agent's answer in markdown, wrapped to `cells` cells, with whether each line is
-/// code. A fenced block's lines stay as they are, a heading turns bold, and each line
-/// closes the `code` and **bold** it leaves open and the next opens them again, so every
-/// line can be drawn alone.
+/// A piece of a line of markdown, and whether it is code or bold.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Part {
+    pub text: String,
+    pub code: bool,
+    pub bold: bool,
+}
+
+/// The pieces of a line of markdown, without their marks: a backtick starts or ends code,
+/// two asterisks outside code start or end bold, and a backslash takes either as it is.
+pub fn parts(line: &str) -> Vec<Part> {
+    scan(line).0
+}
+
+/// The pieces of a line of markdown, and where the code and the bold that nothing closes
+/// open.
+fn scan(line: &str) -> (Vec<Part>, Option<usize>, Option<usize>) {
+    let (mut parts, mut text) = (Vec::new(), String::new());
+    let (mut code, mut bold): (Option<usize>, Option<usize>) = (None, None);
+    let mut at = 0;
+    while let Some(character) = line[at..].chars().next() {
+        let rest = &line[at..];
+        if let Some(escaped @ ('`' | '*' | '\\')) =
+            rest.strip_prefix('\\').and_then(|rest| rest.chars().next())
+        {
+            text.push(escaped);
+            at += 2;
+            continue;
+        }
+        let mark = match character {
+            '`' => 1,
+            '*' if code.is_none() && rest.starts_with("**") => 2,
+            _ => 0,
+        };
+        if mark == 0 {
+            text.push(character);
+            at += character.len_utf8();
+            continue;
+        }
+        if !text.is_empty() {
+            let text = std::mem::take(&mut text);
+            parts.push(Part {
+                text,
+                code: code.is_some(),
+                bold: bold.is_some(),
+            });
+        }
+        let open = if mark == 1 { &mut code } else { &mut bold };
+        *open = match open {
+            Some(_) => None,
+            None => Some(at),
+        };
+        at += mark;
+    }
+    if !text.is_empty() {
+        parts.push(Part {
+            text,
+            code: code.is_some(),
+            bold: bold.is_some(),
+        });
+    }
+    (parts, code, bold)
+}
+
+/// `line` with each mark that nothing closes taken as it is, as markdown does.
+fn matched(line: &str) -> String {
+    let mut line = line.to_owned();
+    loop {
+        match scan(&line) {
+            (_, Some(at), _) => line.insert(at, '\\'),
+            (_, None, Some(at)) => line.replace_range(at..at + 2, "\\*\\*"),
+            (_, None, None) => return line,
+        }
+    }
+}
+
+/// A line that opens or closes a code block: its mark, how many, and what follows them.
+fn fence(line: &str) -> Option<(char, usize, &str)> {
+    let line = line.trim_start();
+    let mark = line
+        .chars()
+        .next()
+        .filter(|mark| matches!(mark, '`' | '~'))?;
+    let length = line
+        .chars()
+        .take_while(|character| *character == mark)
+        .count();
+    let rest = line[length..].trim();
+    (length >= 3 && !(mark == '`' && rest.contains('`'))).then_some((mark, length, rest))
+}
+
+/// `line` in pieces of at most `cells` cells, keeping its spaces.
+fn cut(line: &str, cells: usize) -> Vec<String> {
+    let mut pieces = vec![String::new()];
+    for character in line.chars() {
+        let cells_of = |text: &str| width(text) + width(character.encode_utf8(&mut [0; 4]));
+        if pieces
+            .last()
+            .is_some_and(|last| !last.is_empty() && cells_of(last) > cells)
+        {
+            pieces.push(String::new());
+        }
+        if let Some(last) = pieces.last_mut() {
+            last.push(character);
+        }
+    }
+    pieces
+}
+
+/// An agent's answer in markdown, as lines of at most `cells` cells, with whether each is
+/// code. A code block's lines leave two cells for the indent code takes. A heading turns
+/// bold, and each line closes the code and bold it leaves open and the next opens them
+/// again, so every line can be drawn alone.
 pub fn markdown(text: &str, cells: usize) -> Vec<(String, bool)> {
     let mut lines = Vec::new();
-    let mut fenced = false;
+    let mut fenced: Option<(char, usize)> = None;
     for line in text.lines() {
-        if line.trim_start().starts_with("```") {
-            fenced = !fenced;
-        } else if fenced {
-            lines.push((sanitize(line), true));
-        } else if line.trim().is_empty() {
-            lines.push((String::new(), false));
-        } else {
-            let body = line.trim_start();
-            let line = match body.trim_start_matches('#').strip_prefix(' ') {
-                Some(heading) if body.starts_with('#') => format!("**{}**", heading.trim()),
-                _ => line.to_owned(),
-            };
-            let mut open = [false; 2];
-            for mut part in wrap_indented(&line, cells) {
-                for (at, mark) in ["`", "**"].into_iter().enumerate() {
-                    if open[at] {
-                        let indent = part.len() - part.trim_start().len();
-                        part.insert_str(indent, mark);
+        match (fenced, fence(line)) {
+            (None, Some((mark, length, _))) => fenced = Some((mark, length)),
+            (Some((open, least)), Some((mark, length, ""))) if mark == open && length >= least => {
+                fenced = None
+            }
+            (Some(_), _) => lines.extend(
+                cut(&sanitize(line), cells.saturating_sub(2).max(1))
+                    .into_iter()
+                    .map(|piece| (piece, true)),
+            ),
+            (None, None) if line.trim().is_empty() => lines.push((String::new(), false)),
+            (None, None) => {
+                let body = line.trim_start();
+                let line = match body.trim_start_matches('#').strip_prefix(' ') {
+                    Some(heading) if body.starts_with('#') => {
+                        format!("**{}**", heading.trim().replace("**", ""))
                     }
-                    open[at] = part.matches(mark).count() % 2 == 1;
-                    if open[at] {
-                        part.push_str(mark);
+                    _ => line.to_owned(),
+                };
+                let (mut code, mut bold) = (false, false);
+                for mut part in wrap_indented(&matched(&line), cells) {
+                    let indent = part.len() - part.trim_start().len();
+                    let reopen = match (bold, code) {
+                        (true, true) => "**`",
+                        (true, false) => "**",
+                        (false, true) => "`",
+                        (false, false) => "",
+                    };
+                    part.insert_str(indent, reopen);
+                    let (_, open_code, open_bold) = scan(&part);
+                    (code, bold) = (open_code.is_some(), open_bold.is_some());
+                    if code {
+                        part.push('`');
                     }
+                    if bold {
+                        part.push_str("**");
+                    }
+                    lines.push((part, false));
                 }
-                lines.push((part, false));
             }
         }
     }
@@ -183,7 +306,7 @@ mod tests {
     #[test]
     fn reads_an_answers_markdown() {
         let lines = markdown(
-            "## Why\n\nRun `cargo test -q` first.\n**very long bold text**\n```rust\nfn main() {\n\trun();\n}\n```\n- one\n  - two",
+            "## Why\n\nRun `cargo test -q` first.\n**very long bold text**\n```rust\nfn x() {\n\trun();\n}\n```\n- one\n  - two",
             12,
         );
         let text = |code: bool, line: &str| (line.to_owned(), code);
@@ -197,12 +320,69 @@ mod tests {
                 text(false, "first."),
                 text(false, "**very long**"),
                 text(false, "**bold text**"),
-                text(true, "fn main() {"),
+                text(true, "fn x() {"),
                 text(true, "    run();"),
                 text(true, "}"),
                 text(false, "- one"),
                 text(false, "  - two"),
             ]
+        );
+    }
+
+    #[test]
+    fn code_and_bold_read_together() {
+        let part = |text: &str, code: bool, bold: bool| Part {
+            text: text.to_owned(),
+            code,
+            bold,
+        };
+        assert_eq!(
+            parts("**Use `run()` here**"),
+            [
+                part("Use ", false, true),
+                part("run()", true, true),
+                part(" here", false, true)
+            ]
+        );
+        assert_eq!(
+            parts("Pass `**kwargs` on"),
+            [
+                part("Pass ", false, false),
+                part("**kwargs", true, false),
+                part(" on", false, false)
+            ]
+        );
+        let lines = |text: &str, cells: usize| -> Vec<String> {
+            markdown(text, cells)
+                .into_iter()
+                .map(|(line, _)| line)
+                .collect()
+        };
+        assert_eq!(
+            lines("Pass `**kwargs` to the call, 2**10.", 12),
+            ["Pass", "`**kwargs`", "to the call,", "2\\*\\*10."]
+        );
+        assert_eq!(parts("2\\*\\*10."), [part("2**10.", false, false)]);
+        assert_eq!(lines("# Use **this**", 20), ["**Use this**"]);
+    }
+
+    #[test]
+    fn code_blocks_keep_their_text_and_fences() {
+        let code = |text: &str, cells: usize| -> Vec<(String, bool)> { markdown(text, cells) };
+        let line = |text: &str| (text.to_owned(), true);
+        // Each line breaks to leave room for the indent the card gives code.
+        assert_eq!(
+            code("```\n0123456789abcdef\n```", 12),
+            [line("0123456789"), line("abcdef")]
+        );
+        assert_eq!(code("~~~\n`x` and **y**\n~~~", 20), [line("`x` and **y**")]);
+        assert_eq!(
+            code("````\n```\nin\n````\nout", 20),
+            [line("```"), line("in"), ("out".to_owned(), false)]
+        );
+        assert_eq!(
+            code("```rust\na\n```rust\nb\n```", 20),
+            [line("a"), line("```rust"), line("b")]
         );
     }
 

@@ -273,9 +273,8 @@ pub fn threads(comments: &[ReviewComment]) -> Vec<Thread> {
     threads
 }
 
-/// The lines of a card: the author or draft mark with the body's first lines and a line
-/// for each reply, or the question to the agent with all of its answer wrapped to `width`
-/// cells.
+/// The lines of a card, which shows a comment's first lines but all of an answer, wrapped
+/// to `width` cells.
 pub fn card(cards: &Cards, reference: CommentRef, width: usize) -> Vec<(String, CardLine)> {
     let body_lines = |prefix: &str, body: &str| {
         let lines: Vec<&str> = body
@@ -336,12 +335,11 @@ pub fn card(cards: &Cards, reference: CommentRef, width: usize) -> Vec<(String, 
                 .collect();
             match &asked.answer {
                 None => card.push((format!("Waiting for {}…", cards.agent), CardLine::Text)),
-                Some(Ok(reply)) => card.extend(markdown(reply, width).into_iter().map(
-                    |(line, code)| match code {
-                        true => (line, CardLine::Code),
-                        false => (line, CardLine::Text),
-                    },
-                )),
+                Some(Ok(reply)) => {
+                    card.extend(markdown(reply, width).into_iter().map(|(line, code)| {
+                        (line, if code { CardLine::Code } else { CardLine::Text })
+                    }))
+                }
                 Some(Err(error)) => card.extend(plain(wrap(error, width))),
             }
             card
@@ -559,7 +557,7 @@ pub fn attach(rows: &mut Rows, files: &[ChangedFile], code: &Code, cards: &Cards
 
     // Then the rows with the cards among them.
     let push_lines = |rows: &mut Vec<Row>, reference: CommentRef, outdated: &Option<String>| {
-        for (index, (text, line)) in card(cards, reference, width).into_iter().enumerate() {
+        for (index, (text, kind)) in card(cards, reference, width).into_iter().enumerate() {
             let text = match (outdated, index) {
                 (Some(note), 0) => format!("{text}  ({note})"),
                 _ => text,
@@ -567,7 +565,7 @@ pub fn attach(rows: &mut Rows, files: &[ChangedFile], code: &Code, cards: &Cards
             rows.push(Row::Comment {
                 reference,
                 text,
-                line,
+                kind,
                 outdated: outdated.is_some(),
             });
         }

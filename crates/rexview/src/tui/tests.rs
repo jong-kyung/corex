@@ -444,17 +444,7 @@ fn changed_lines_get_syntax_colors_and_marked_words() {
     let buffer = terminal.backend().buffer();
     let palette = super::highlight::Palette::new(Mode::Light);
 
-    let row = |needle: &str| {
-        (0..buffer.area.height)
-            .find_map(|y| {
-                let line: String = (0..buffer.area.width)
-                    .map(|x| buffer[(x, y)].symbol())
-                    .collect();
-                line.find(needle)
-                    .map(|at| (line[..at].chars().count() as u16, y))
-            })
-            .unwrap()
-    };
+    let row = |needle: &str| locate(buffer, needle);
     let (x, y) = row("quantity");
     assert_eq!(
         buffer[(x, y)].bg,
@@ -2444,17 +2434,7 @@ fn an_answers_markdown_shows_without_its_marks() {
     let mut terminal = Terminal::new(TestBackend::new(110, 30)).unwrap();
     terminal.draw(|frame| view::draw(frame, &mut app)).unwrap();
     let buffer = terminal.backend().buffer();
-    let find = |needle: &str| {
-        (0..buffer.area.height)
-            .find_map(|y| {
-                let line: String = (0..buffer.area.width)
-                    .map(|x| buffer[(x, y)].symbol())
-                    .collect();
-                line.find(needle)
-                    .map(|at| (line[..at].chars().count() as u16, y))
-            })
-            .unwrap_or_else(|| panic!("{needle} isn't on screen"))
-    };
+    let find = |needle: &str| locate(buffer, needle);
     let (x, y) = find("Use run() and care.");
     let at = |offset: u16| &buffer[(x + offset, y)];
     assert_eq!(
@@ -2467,7 +2447,23 @@ fn an_answers_markdown_shows_without_its_marks() {
         at(14).modifier.contains(ratatui::style::Modifier::BOLD),
         "bold"
     );
-    // A code block keeps its backticks, set apart and indented.
     let (x, y) = find("  let x = `y`;");
-    assert_eq!(buffer[(x + 2, y)].fg, ratatui::style::Color::Cyan);
+    assert_eq!(
+        buffer[(x + 2, y)].fg,
+        ratatui::style::Color::Cyan,
+        "code block"
+    );
+}
+
+/// Where `needle` starts on the screen in `buffer`, as a column and a row.
+fn locate(buffer: &ratatui::buffer::Buffer, needle: &str) -> (u16, u16) {
+    (0..buffer.area.height)
+        .find_map(|y| {
+            let line: String = (0..buffer.area.width)
+                .map(|x| buffer[(x, y)].symbol())
+                .collect();
+            line.find(needle)
+                .map(|at| (line[..at].chars().count() as u16, y))
+        })
+        .unwrap_or_else(|| panic!("{needle} isn't on screen"))
 }
