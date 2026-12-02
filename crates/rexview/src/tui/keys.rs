@@ -87,7 +87,7 @@ impl Action {
         Action::Quit,
     ];
 
-    /// The name used in `[keys]`, and its default keys and help text.
+    /// The name used in `keys`, and its default keys and help text.
     fn spec(self) -> (&'static str, &'static [&'static str], &'static str) {
         match self {
             Action::MoveDown => (
@@ -194,7 +194,7 @@ impl Default for Keymap {
 }
 
 impl Keymap {
-    /// Builds the keymap from `[keys]` overrides. Listing an action replaces all of
+    /// Builds the keymap from `keys` overrides. Listing an action replaces all of
     /// its default keys, as in herdr.
     pub fn new(overrides: &HashMap<String, Binding>) -> Result<Self> {
         let mut labels: HashMap<Action, Vec<String>> = Action::ALL

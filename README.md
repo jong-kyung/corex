@@ -162,34 +162,42 @@ It lists what it will remove and goes ahead once you type `boom`, and `rexview i
 
 ## Settings
 
-rexview reads settings from `config.toml` in `$XDG_CONFIG_HOME/rexview`, or in `~/.config/rexview` when `XDG_CONFIG_HOME` is unset. Every setting is optional, and these are the defaults:
+rexview reads settings from `config.jsonc` in `$XDG_CONFIG_HOME/rexview`, or in `~/.config/rexview` when `XDG_CONFIG_HOME` is unset. The file is JSON that may hold comments and trailing commas. Every setting is optional, and these are the defaults:
 
-```toml
-diff_style = "split"     # or "unified"
-show_whitespace = false  # true shows whitespace-only changes, which also changes walkthrough hunk ids
-theme = "auto"           # or "dark" or "light", where auto follows the terminal's background
+```jsonc
+{
+  // Lets your editor complete and check the settings.
+  "$schema": "https://raw.githubusercontent.com/jong-kyung/rexview/main/crates/rexview/config.schema.json",
 
-agent = "codex"          # or "claude" or "pi", the agent that writes walkthroughs
-codex_model = "gpt-6.1-terra"
-codex_effort = "medium"  # none, minimal, low, medium, high, xhigh, max, or ultra, left to Codex for another model
-claude_model = "sonnet"
-# claude_effort = "high"  # low, medium, high, xhigh, or max
-# pi_model = "provider/model"
-# pi_thinking = "low"     # off, minimal, low, medium, high, xhigh, or max
-# walkthrough_prompt = "Write in Korean."
+  "diff_style": "split",      // or "unified"
+  "show_whitespace": false,   // true shows whitespace-only changes, which also changes walkthrough hunk ids
+  "theme": "auto",            // or "dark" or "light", where auto follows the terminal's background
+
+  "agent": "codex",           // or "claude" or "pi", the agent that writes walkthroughs
+  "codex_model": "gpt-6.1-terra",
+  "codex_effort": "medium",   // none, minimal, low, medium, high, xhigh, max, or ultra, left to Codex for another model
+  "claude_model": "sonnet",
+  // "claude_effort": "high", // low, medium, high, xhigh, or max
+  // "pi_model": "provider/model",
+  // "pi_thinking": "low",    // off, minimal, low, medium, high, xhigh, or max
+  // "walkthrough_prompt": "Write in Korean.",
+}
 ```
 
 ### Keys
 
-Key bindings go in the `[keys]` table of the same file. The format follows [herdr](https://github.com/herdrdev/herdr): each action takes one key or a list of keys, and listing an action replaces all of its default keys. An empty string or list unbinds the action.
+Key bindings go in the `keys` object of the same file. The format follows [herdr](https://github.com/herdrdev/herdr): each action takes one key or a list of keys, and listing an action replaces all of its default keys. An empty string or list unbinds the action.
 
-```toml
-[keys]
-move_down = ["j", "down"]  # the defaults for the cursor
-move_up = ["k", "up"]
-next_file = ["n", "f"]
-toggle_diff_style = "ctrl+s"
-help = ""
+```jsonc
+{
+  "keys": {
+    "move_down": ["j", "down"], // the defaults for the cursor
+    "move_up": ["k", "up"],
+    "next_file": ["n", "f"],
+    "toggle_diff_style": "ctrl+s",
+    "help": "",
+  },
+}
 ```
 
 A key is a character or a key name such as `enter`, `tab`, `down`, `pagedown`, or `f5`, with optional `ctrl`, `alt`, `shift`, or `cmd` modifiers joined by `+`. A capital letter means Shift. Press `?` in rexview to see every action and its keys, all of which can be rebound. A few keys stay fixed: Ctrl-C always quits, the question box takes Enter to ask, Esc to cancel, and Backspace to erase, and any key other than `move_down` and `move_up` closes a popup.
