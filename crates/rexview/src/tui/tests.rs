@@ -2429,3 +2429,45 @@ fn a_goes_to_the_answer_in_the_walkthrough_or_in_the_tree_when_a_fold_hides_it()
     press(&mut app, KeyCode::Char('A'));
     assert!(app.view == super::app::View::Tree && on_answer(&app));
 }
+
+#[test]
+fn an_answers_markdown_shows_without_its_marks() {
+    let mut app = app(DiffStyle::Unified);
+    app.agent = "claude".into();
+    render(&mut app, 110, 30);
+    ask_on(&mut app, SectionKind::Staged, "pub mod a;", "why");
+    let id = app.answers[0].id;
+    app.answer(
+        id,
+        Ok("Use `run()` and **care**.\n```\nlet x = `y`;\n```".into()),
+    );
+    let mut terminal = Terminal::new(TestBackend::new(110, 30)).unwrap();
+    terminal.draw(|frame| view::draw(frame, &mut app)).unwrap();
+    let buffer = terminal.backend().buffer();
+    let find = |needle: &str| {
+        (0..buffer.area.height)
+            .find_map(|y| {
+                let line: String = (0..buffer.area.width)
+                    .map(|x| buffer[(x, y)].symbol())
+                    .collect();
+                line.find(needle)
+                    .map(|at| (line[..at].chars().count() as u16, y))
+            })
+            .unwrap_or_else(|| panic!("{needle} isn't on screen"))
+    };
+    let (x, y) = find("Use run() and care.");
+    let at = |offset: u16| &buffer[(x + offset, y)];
+    assert_eq!(
+        at(0).fg,
+        ratatui::style::Color::Reset,
+        "the answer's own color"
+    );
+    assert_eq!(at(4).fg, ratatui::style::Color::Cyan, "code");
+    assert!(
+        at(14).modifier.contains(ratatui::style::Modifier::BOLD),
+        "bold"
+    );
+    // A code block keeps its backticks, set apart and indented.
+    let (x, y) = find("  let x = `y`;");
+    assert_eq!(buffer[(x + 2, y)].fg, ratatui::style::Color::Cyan);
+}

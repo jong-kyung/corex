@@ -122,6 +122,45 @@ pub fn wrap_indented(text: &str, cells: usize) -> Vec<String> {
     lines
 }
 
+/// An agent's answer in markdown, wrapped to `cells` cells, with whether each line is
+/// code. A fenced block's lines stay as they are, a heading turns bold, and each line
+/// closes the `code` and **bold** it leaves open and the next opens them again, so every
+/// line can be drawn alone.
+pub fn markdown(text: &str, cells: usize) -> Vec<(String, bool)> {
+    let mut lines = Vec::new();
+    let mut fenced = false;
+    for line in text.lines() {
+        if line.trim_start().starts_with("```") {
+            fenced = !fenced;
+        } else if fenced {
+            lines.push((sanitize(line), true));
+        } else if line.trim().is_empty() {
+            lines.push((String::new(), false));
+        } else {
+            let body = line.trim_start();
+            let line = match body.trim_start_matches('#').strip_prefix(' ') {
+                Some(heading) if body.starts_with('#') => format!("**{}**", heading.trim()),
+                _ => line.to_owned(),
+            };
+            let mut open = [false; 2];
+            for mut part in wrap_indented(&line, cells) {
+                for (at, mark) in ["`", "**"].into_iter().enumerate() {
+                    if open[at] {
+                        let indent = part.len() - part.trim_start().len();
+                        part.insert_str(indent, mark);
+                    }
+                    open[at] = part.matches(mark).count() % 2 == 1;
+                    if open[at] {
+                        part.push_str(mark);
+                    }
+                }
+                lines.push((part, false));
+            }
+        }
+    }
+    lines
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -137,6 +176,32 @@ mod tests {
                 "    too big\")",
                 "",
                 "    done"
+            ]
+        );
+    }
+
+    #[test]
+    fn reads_an_answers_markdown() {
+        let lines = markdown(
+            "## Why\n\nRun `cargo test -q` first.\n**very long bold text**\n```rust\nfn main() {\n\trun();\n}\n```\n- one\n  - two",
+            12,
+        );
+        let text = |code: bool, line: &str| (line.to_owned(), code);
+        assert_eq!(
+            lines,
+            [
+                text(false, "**Why**"),
+                text(false, ""),
+                text(false, "Run `cargo`"),
+                text(false, "`test -q`"),
+                text(false, "first."),
+                text(false, "**very long**"),
+                text(false, "**bold text**"),
+                text(true, "fn main() {"),
+                text(true, "    run();"),
+                text(true, "}"),
+                text(false, "- one"),
+                text(false, "  - two"),
             ]
         );
     }

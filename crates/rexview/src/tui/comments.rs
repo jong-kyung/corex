@@ -10,9 +10,9 @@ use rexview_core::repo::{ChangedFile, SectionKind};
 use serde::{Deserialize, Serialize};
 
 use super::app::Asked;
-use super::rows::{Code, CodeLine, Hunk, Row, Rows};
+use super::rows::{CardLine, Code, CodeLine, Hunk, Row, Rows};
 use super::store;
-use super::text::{wrap, wrap_indented};
+use super::text::{markdown, wrap};
 
 /// Lines of a comment's body a card shows before the rest waits for the popup.
 const CARD_LINES: usize = 3;
@@ -273,10 +273,10 @@ pub fn threads(comments: &[ReviewComment]) -> Vec<Thread> {
     threads
 }
 
-/// The lines of a card, with whether each heads it: the author or draft mark with the
-/// body's first lines and a line for each reply, or the question to the agent with all
-/// of its answer wrapped to `width` cells.
-pub fn card(cards: &Cards, reference: CommentRef, width: usize) -> Vec<(String, bool)> {
+/// The lines of a card: the author or draft mark with the body's first lines and a line
+/// for each reply, or the question to the agent with all of its answer wrapped to `width`
+/// cells.
+pub fn card(cards: &Cards, reference: CommentRef, width: usize) -> Vec<(String, CardLine)> {
     let body_lines = |prefix: &str, body: &str| {
         let lines: Vec<&str> = body
             .lines()
@@ -298,7 +298,12 @@ pub fn card(cards: &Cards, reference: CommentRef, width: usize) -> Vec<(String, 
         }
         card
     };
-    let plain = |lines: Vec<String>| lines.into_iter().map(|line| (line, false)).collect();
+    let plain = |lines: Vec<String>| {
+        lines
+            .into_iter()
+            .map(|line| (line, CardLine::Text))
+            .collect()
+    };
     match reference {
         CommentRef::Thread(index) => {
             let thread = &cards.threads[index];
@@ -325,16 +330,20 @@ pub fn card(cards: &Cards, reference: CommentRef, width: usize) -> Vec<(String, 
                 return Vec::new();
             };
             let question = format!("{} · {}", cards.agent, asked.question);
-            let mut card: Vec<(String, bool)> = wrap(&question, width)
+            let mut card: Vec<(String, CardLine)> = wrap(&question, width)
                 .into_iter()
-                .map(|line| (line, true))
+                .map(|line| (line, CardLine::Question))
                 .collect();
-            let answer = match &asked.answer {
-                None => vec![format!("Waiting for {}…", cards.agent)],
-                Some(Ok(reply)) => wrap_indented(reply, width),
-                Some(Err(error)) => wrap(error, width),
-            };
-            card.extend(answer.into_iter().map(|line| (line, false)));
+            match &asked.answer {
+                None => card.push((format!("Waiting for {}…", cards.agent), CardLine::Text)),
+                Some(Ok(reply)) => card.extend(markdown(reply, width).into_iter().map(
+                    |(line, code)| match code {
+                        true => (line, CardLine::Code),
+                        false => (line, CardLine::Text),
+                    },
+                )),
+                Some(Err(error)) => card.extend(plain(wrap(error, width))),
+            }
             card
         }
     }
@@ -550,7 +559,7 @@ pub fn attach(rows: &mut Rows, files: &[ChangedFile], code: &Code, cards: &Cards
 
     // Then the rows with the cards among them.
     let push_lines = |rows: &mut Vec<Row>, reference: CommentRef, outdated: &Option<String>| {
-        for (index, (text, heading)) in card(cards, reference, width).into_iter().enumerate() {
+        for (index, (text, line)) in card(cards, reference, width).into_iter().enumerate() {
             let text = match (outdated, index) {
                 (Some(note), 0) => format!("{text}  ({note})"),
                 _ => text,
@@ -558,7 +567,7 @@ pub fn attach(rows: &mut Rows, files: &[ChangedFile], code: &Code, cards: &Cards
             rows.push(Row::Comment {
                 reference,
                 text,
-                heading,
+                line,
                 outdated: outdated.is_some(),
             });
         }
