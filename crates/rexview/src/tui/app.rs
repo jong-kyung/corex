@@ -116,7 +116,6 @@ pub struct Asked {
     /// Tells this question's answer from a late one to a question it replaced.
     pub id: u64,
     pub target: Target,
-    /// The draft asked about, whose card the answer goes under.
     pub draft: Option<u64>,
     pub question: String,
     /// The reply, or why there is none.
@@ -562,13 +561,46 @@ impl App {
     /// Takes the answer to question `id`, unless a newer question replaced it or its card
     /// was deleted.
     pub fn answer(&mut self, id: u64, answer: Result<String, String>) {
-        if let Some(asked) = self.answers.iter_mut().find(|asked| asked.id == id) {
-            asked.answer = Some(answer);
-            self.rebuild();
+        let Some(asked) = self.answers.iter_mut().find(|asked| asked.id == id) else {
+            return;
+        };
+        asked.answer = Some(answer);
+        // Only the card changes length, so the rows below it move by as much, and the
+        // cursor, the view, and a selection stay on their lines.
+        let span = |rows: &Rows| {
+            let mut at = rows.rows.iter().enumerate().filter_map(|(at, row)| {
+                matches!(row, Row::Comment { reference: CommentRef::Answer(of), .. } if *of == id)
+                    .then_some(at)
+            });
+            let first = at.next()?;
+            Some((first, 1 + at.count()))
+        };
+        let moved =
+            |row: usize, old: Option<(usize, usize)>, new: Option<(usize, usize)>| match (old, new)
+            {
+                (Some((first, before)), Some((_, after))) if row >= first + before => {
+                    row + after - before
+                }
+                _ => row,
+            };
+        let old = span(&self.rows);
+        let (cursor, scroll, selection) = (self.cursor, self.scroll, self.selection);
+        let stashed = self
+            .stash
+            .as_ref()
+            .map(|stash| (span(&stash.rows), stash.cursor, stash.scroll));
+        self.rebuild();
+        let new = span(&self.rows);
+        self.cursor = moved(cursor, old, new);
+        self.scroll = moved(scroll, old, new);
+        self.selection = selection.map(|anchor| moved(anchor, old, new));
+        if let (Some(stash), Some((old, cursor, scroll))) = (&mut self.stash, stashed) {
+            let new = span(&stash.rows);
+            stash.cursor = moved(cursor, old, new);
+            stash.scroll = moved(scroll, old, new);
         }
     }
 
-    /// Whether question `id` still waits for its answer.
     pub fn waiting(&self, id: u64) -> bool {
         self.answers
             .iter()
@@ -1217,7 +1249,7 @@ impl App {
     /// Puts the cursor on the card of the last question asked, in the other view if this
     /// one doesn't show its line.
     fn show_last_answer(&mut self) {
-        let Some(id) = self.answers.iter().map(|asked| asked.id).max() else {
+        let Some(id) = self.answers.last().map(|asked| asked.id) else {
             self.notice = Some("No question asked yet.".to_owned());
             return;
         };
@@ -1243,8 +1275,7 @@ impl App {
         }
     }
 
-    /// Rewraps the walkthrough, or the answers in the file tree, for a new width, keeping
-    /// the place within the selected item.
+    /// Rewraps the walkthrough, or the answers in the file tree, for a new width.
     pub fn rewrap(&mut self, width: u16) {
         if self.rows.wrap_width == width {
             return;
@@ -1563,36 +1594,40 @@ impl App {
             Action::Regenerate => self.regenerate = self.may_regenerate(),
             Action::Refresh => self.refresh = true,
             Action::Ask => {
-                let waiting = |app: &Self, target: &Target, draft: Option<u64>| {
-                    app.asked_about(target, draft)
-                        .is_some_and(|asked| asked.answer.is_none())
-                };
                 // A draft is asked about as it is, as Codiff's Ask does, unless its line is gone.
                 if self.outdated_at_cursor() {
                     self.notice = Some("This draft's line is gone; edit or delete it.".to_owned());
-                } else if let Some(draft) =
-                    self.draft_at_cursor().and_then(|id| self.drafts.get(id))
+                    return;
+                }
+                let asking = match self.draft_at_cursor().and_then(|id| self.drafts.get(id)) {
+                    Some(draft) => {
+                        let target = Target {
+                            path: draft.path.clone(),
+                            section: 0,
+                            line: draft.line,
+                            old_side: draft.old_side,
+                            text: draft.text.clone().unwrap_or_default(),
+                        };
+                        Some((target, Some((draft.id, draft.body.clone()))))
+                    }
+                    None => self
+                        .target_at(self.cursor, self.cursor_old)
+                        .map(|target| (target, None)),
+                };
+                let Some((target, draft)) = asking else {
+                    return;
+                };
+                let id = draft.as_ref().map(|(id, _)| *id);
+                if self
+                    .asked_about(&target, id)
+                    .is_some_and(|asked| asked.answer.is_none())
                 {
-                    let target = Target {
-                        path: draft.path.clone(),
-                        section: 0,
-                        line: draft.line,
-                        old_side: draft.old_side,
-                        text: draft.text.clone().unwrap_or_default(),
-                    };
-                    let (id, question) = (draft.id, draft.body.clone());
-                    if waiting(self, &target, Some(id)) {
-                        self.notice = Some(format!("Still waiting for {}.", self.agent));
-                    } else {
-                        self.ask_about(target, Some(id), question);
-                    }
-                } else if let Some(target) = self.target_at(self.cursor, self.cursor_old) {
-                    if waiting(self, &target, None) {
-                        self.notice = Some(format!("Still waiting for {}.", self.agent));
-                    } else {
-                        let title = format!("Ask {} about {}", self.agent, target.label());
-                        self.request_input(Purpose::Ask(target), title, String::new());
-                    }
+                    self.notice = Some(format!("Still waiting for {}.", self.agent));
+                } else if let Some((id, question)) = draft {
+                    self.ask_about(target, Some(id), question);
+                } else {
+                    let title = format!("Ask {} about {}", self.agent, target.label());
+                    self.request_input(Purpose::Ask(target), title, String::new());
                 }
             }
             Action::Comment => match (&self.state.pull_request, self.selected_lines()) {
@@ -1648,7 +1683,6 @@ impl App {
                     self.drafts.remove(id);
                     self.rebuild();
                 }
-                // Its agent stops with it, if it is still at work.
                 Some(CommentRef::Answer(id)) => {
                     self.answers.retain(|asked| asked.id != id);
                     self.rebuild();
