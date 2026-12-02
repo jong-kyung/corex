@@ -4,6 +4,7 @@ mod app;
 pub mod comments;
 pub mod highlight;
 pub mod keys;
+mod markdown;
 mod narrative;
 mod rows;
 pub mod store;

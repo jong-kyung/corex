@@ -2232,7 +2232,7 @@ fn an_answer_coming_in_above_the_cursor_leaves_it_on_its_line() {
     press(&mut app, KeyCode::Char('k'));
     let (cursor, anchor) = (app.cursor, app.selection.unwrap());
     let id = app.answers[0].id;
-    app.answer(id, Ok("one\ntwo\nthree\nfour\nfive".into()));
+    app.answer(id, Ok("one\n\ntwo\n\nthree".into()));
     let grown = 4;
     assert_eq!(app.cursor, cursor + grown);
     assert_eq!(app.selection, Some(anchor + grown), "the selection stays");
@@ -2386,7 +2386,7 @@ fn an_answer_coming_in_behind_the_walkthrough_leaves_the_trees_cursor_on_its_lin
     move_on(&mut app, SectionKind::Unstaged, "pub mod c;");
     press(&mut app, KeyCode::Char('w'));
     let id = app.answers[0].id;
-    app.answer(id, Ok("one\ntwo\nthree".into()));
+    app.answer(id, Ok("one\n\ntwo\n\nthree".into()));
     let screen = render(&mut app, 110, 40);
     assert!(
         screen.contains("claude · why") && screen.contains("┃ three"),

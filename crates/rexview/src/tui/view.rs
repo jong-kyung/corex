@@ -18,6 +18,7 @@ use crate::agent::Progress;
 use unicode_width::UnicodeWidthChar;
 
 use super::highlight::Palette;
+use super::markdown::Part;
 use super::rows::{CardLine, CodeLine, DiffStyle, Row};
 use super::text::{fit, shown, width, wrap_indented};
 use super::tree::Entry;
@@ -448,11 +449,12 @@ fn row_line(app: &App, row: &Row, width: usize) -> Line<'static> {
                                 Span::raw(fit(&format!("  {text}"), room)).cyan(),
                             ])
                         }
-                        (CardLine::Text, _) => Line::from(
+                        (CardLine::Answer(parts), _) => Line::from(
                             std::iter::once(bar())
-                                .chain(inline(text))
+                                .chain(parts.iter().map(answer_span))
                                 .collect::<Vec<_>>(),
                         ),
+                        (CardLine::Text, _) => line(),
                     }
                 }
             }
@@ -546,20 +548,18 @@ fn stop_title(app: &App, index: usize, width: usize) -> Line<'static> {
     line
 }
 
-fn inline(text: &str) -> Vec<Span<'static>> {
-    super::text::parts(text)
-        .into_iter()
-        .map(|part| {
-            let mut style = Style::new();
-            if part.code {
-                style = style.fg(Color::Cyan);
-            }
-            if part.bold {
-                style = style.add_modifier(Modifier::BOLD);
-            }
-            Span::styled(part.text, style)
-        })
-        .collect()
+fn answer_span(part: &Part) -> Span<'static> {
+    let mut style = Style::new();
+    if part.look.code {
+        style = style.fg(Color::Cyan);
+    }
+    if part.look.bold {
+        style = style.add_modifier(Modifier::BOLD);
+    }
+    if part.look.italic {
+        style = style.add_modifier(Modifier::ITALIC);
+    }
+    Span::styled(part.text.clone(), style)
 }
 
 /// A line of prose, with `code` in backticks set apart.

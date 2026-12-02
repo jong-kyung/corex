@@ -10,9 +10,10 @@ use rexview_core::repo::{ChangedFile, SectionKind};
 use serde::{Deserialize, Serialize};
 
 use super::app::Asked;
+use super::markdown::{Shown, markdown};
 use super::rows::{CardLine, Code, CodeLine, Hunk, Row, Rows};
 use super::store;
-use super::text::{markdown, wrap};
+use super::text::wrap;
 
 /// Lines of a comment's body a card shows before the rest waits for the popup.
 const CARD_LINES: usize = 3;
@@ -336,8 +337,12 @@ pub fn card(cards: &Cards, reference: CommentRef, width: usize) -> Vec<(String, 
             match &asked.answer {
                 None => card.push((format!("Waiting for {}…", cards.agent), CardLine::Text)),
                 Some(Ok(reply)) => {
-                    card.extend(markdown(reply, width).into_iter().map(|(line, code)| {
-                        (line, if code { CardLine::Code } else { CardLine::Text })
+                    card.extend(markdown(reply, width).into_iter().map(|line| match line {
+                        Shown::Code(code) => (code, CardLine::Code),
+                        Shown::Text(parts) => {
+                            let text = parts.iter().map(|part| part.text.as_str()).collect();
+                            (text, CardLine::Answer(parts))
+                        }
                     }))
                 }
                 Some(Err(error)) => card.extend(plain(wrap(error, width))),

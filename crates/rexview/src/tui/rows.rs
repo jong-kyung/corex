@@ -8,6 +8,7 @@ use rexview_core::summary::LineCount;
 
 use super::comments::CommentRef;
 use super::highlight::{Highlighter, LineColors, changed_words};
+use super::markdown::Part;
 use super::text::{sanitize, width};
 use super::viewed::{Folds, Marks};
 
@@ -60,11 +61,13 @@ pub enum Row {
     },
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CardLine {
     Text,
     Question,
     Code,
+    /// A line of an answer, in its pieces.
+    Answer(Vec<Part>),
 }
 
 /// A hunk line with its syntax colors and the words that changed against its pair.
