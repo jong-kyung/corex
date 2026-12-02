@@ -25,12 +25,8 @@ pub struct Config {
     pub theme: Theme,
     /// The agent that writes walkthroughs, and the model and effort each one uses.
     pub agent: Agent,
-    pub codex_model: Option<String>,
-    pub codex_effort: Option<String>,
-    pub claude_model: Option<String>,
-    pub claude_effort: Option<String>,
-    pub pi_model: Option<String>,
-    pub pi_thinking: Option<String>,
+    pub model: Option<String>,
+    pub effort: Option<String>,
     /// Extra instructions for walkthroughs, such as the language to write in.
     pub walkthrough_prompt: Option<String>,
     /// Action names mapped to keys, in herdr's format.
@@ -72,27 +68,24 @@ impl Config {
         effort: Option<String>,
     ) -> Result<Settings> {
         let agent = agent.unwrap_or(self.agent);
+        // The settings' model and effort are their agent's, so another agent ignores them.
+        let (model, effort) = if agent == self.agent {
+            (
+                model.or_else(|| self.model.clone()),
+                effort.or_else(|| self.effort.clone()),
+            )
+        } else {
+            (model, effort)
+        };
         let (model, effort) = match agent {
             Agent::Codex => {
-                let model = model
-                    .or_else(|| self.codex_model.clone())
-                    .unwrap_or_else(|| CODEX_MODEL.to_owned());
+                let model = model.unwrap_or_else(|| CODEX_MODEL.to_owned());
                 // Codiff knows other models' efforts, and leaves the rest to Codex.
-                let effort = effort
-                    .or_else(|| self.codex_effort.clone())
-                    .or_else(|| (model == CODEX_MODEL).then(|| "medium".to_owned()));
+                let effort = effort.or_else(|| (model == CODEX_MODEL).then(|| "medium".to_owned()));
                 (Some(model), effort)
             }
-            Agent::Claude => (
-                model
-                    .or_else(|| self.claude_model.clone())
-                    .or(Some("sonnet".into())),
-                effort.or_else(|| self.claude_effort.clone()),
-            ),
-            Agent::Pi => (
-                model.or_else(|| self.pi_model.clone()),
-                effort.or_else(|| self.pi_thinking.clone()),
-            ),
+            Agent::Claude => (model.or(Some("sonnet".into())), effort),
+            Agent::Pi => (model, effort),
         };
         if let Some(effort) = &effort
             && !agent.efforts().contains(&effort.as_str())
@@ -233,10 +226,7 @@ mod tests {
 
     #[test]
     fn the_command_line_overrides_agent_settings() {
-        let config = parse(
-            r#"{"agent": "pi", "pi_model": "gpt", "pi_thinking": "low", "claude_effort": "high"}"#,
-        )
-        .unwrap();
+        let config = parse(r#"{"agent": "pi", "model": "gpt", "effort": "low"}"#).unwrap();
         let settings = |agent, model: Option<&str>, effort: Option<&str>| {
             config.agent_settings(agent, model.map(Into::into), effort.map(Into::into))
         };
@@ -250,10 +240,21 @@ mod tests {
             (pi.model.as_deref(), pi.effort.as_deref()),
             (Some("other"), Some("off"))
         );
+        let pi = settings(Some(Agent::Pi), None, None).unwrap();
+        assert_eq!(
+            (pi.model.as_deref(), pi.effort.as_deref()),
+            (Some("gpt"), Some("low"))
+        );
+        // Pi's model and thinking level aren't Claude's.
         let claude = settings(Some(Agent::Claude), None, None).unwrap();
         assert_eq!(
             (claude.model.as_deref(), claude.effort.as_deref()),
-            (Some("sonnet"), Some("high"))
+            (Some("sonnet"), None)
+        );
+        let claude = settings(Some(Agent::Claude), Some("opus"), Some("max")).unwrap();
+        assert_eq!(
+            (claude.model.as_deref(), claude.effort.as_deref()),
+            (Some("opus"), Some("max"))
         );
 
         let error = settings(Some(Agent::Claude), None, Some("off"))
@@ -285,10 +286,7 @@ mod tests {
             (other.model.as_deref(), other.effort),
             (Some("gpt-5.5"), None)
         );
-        let chosen = settings(
-            r#"{"codex_model": "gpt-5.5", "codex_effort": "high"}"#,
-            None,
-        );
+        let chosen = settings(r#"{"model": "gpt-5.5", "effort": "high"}"#, None);
         assert_eq!(
             (chosen.model.as_deref(), chosen.effort.as_deref()),
             (Some("gpt-5.5"), Some("high"))
@@ -298,6 +296,7 @@ mod tests {
     #[test]
     fn the_schema_matches_the_settings() {
         use crate::tui::keys::{Action, Keymap};
+        use clap::ValueEnum;
         use serde::Deserialize;
         use serde_json::{Value, json};
 
@@ -313,9 +312,9 @@ mod tests {
             let error = parse(text).unwrap_err().to_string();
             sorted(error.split('`').skip(3).step_by(2))
         };
-        let choices = |name: &str| {
+        let choices = |setting: &Value| {
             sorted(
-                settings[name]["enum"]
+                setting["enum"]
                     .as_array()
                     .unwrap()
                     .iter()
@@ -326,7 +325,7 @@ mod tests {
         assert_eq!(names(settings), serde_expects(r#"{"?": 0}"#));
         for name in ["diff_style", "theme", "agent"] {
             assert_eq!(
-                choices(name),
+                choices(&settings[name]),
                 serde_expects(&json!({ name: "?" }).to_string()),
                 "{name}"
             );
@@ -339,19 +338,24 @@ mod tests {
                 "{name}"
             );
         }
-        for (agent, model, effort) in [
-            (Agent::Codex, "codex_model", "codex_effort"),
-            (Agent::Claude, "claude_model", "claude_effort"),
-            (Agent::Pi, "pi_model", "pi_thinking"),
-        ] {
-            assert_eq!(choices(effort), sorted(agent.efforts()), "{effort}");
-            let chosen = Config::default()
-                .agent_settings(Some(agent), None, None)
-                .unwrap();
-            assert_eq!(chosen.model.as_deref(), settings[model]["default"].as_str());
+        let efforts: std::collections::BTreeSet<&str> = Agent::value_variants()
+            .iter()
+            .flat_map(|agent| agent.efforts().iter().copied())
+            .collect();
+        assert_eq!(choices(&settings["effort"]), sorted(efforts));
+        // Each agent narrows the efforts to its own.
+        for (rule, agent) in schema["allOf"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .zip(Agent::value_variants())
+        {
+            assert_eq!(rule["if"]["properties"]["agent"]["const"], agent.name());
             assert_eq!(
-                chosen.effort.as_deref(),
-                settings[effort]["default"].as_str()
+                choices(&rule["then"]["properties"]["effort"]),
+                sorted(agent.efforts()),
+                "{}",
+                agent.name()
             );
         }
 

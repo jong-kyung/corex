@@ -174,15 +174,13 @@ rexview reads settings from `config.jsonc` in `$XDG_CONFIG_HOME/rexview`, or in 
   "theme": "auto",            // or "dark" or "light", where auto follows the terminal's background
 
   "agent": "codex",           // or "claude" or "pi", the agent that writes walkthroughs
-  "codex_model": "gpt-6.1-terra",
-  "codex_effort": "medium",   // none, minimal, low, medium, high, xhigh, max, or ultra, left to Codex for another model
-  "claude_model": "sonnet",
-  // "claude_effort": "high", // low, medium, high, xhigh, or max
-  // "pi_model": "provider/model",
-  // "pi_thinking": "low",    // off, minimal, low, medium, high, xhigh, or max
+  // "model": "gpt-5.5",      // the agent's model
+  // "effort": "high",        // the agent's reasoning effort, or Pi's thinking level
   // "walkthrough_prompt": "Write in Korean.",
 }
 ```
+
+`model` and `effort` belong to `agent`. Unless they are set, Codex uses gpt-6.1-terra at medium effort, Claude Code uses Sonnet at the effort it picks, and Pi uses the model and thinking level it picks. Codex takes the efforts none, minimal, low, medium, high, xhigh, max, and ultra, Claude Code takes low, medium, high, xhigh, and max, and Pi takes off, minimal, low, medium, high, xhigh, and max. An agent picked with `--agent` other than the one in the settings uses its own defaults, so `--model` and `--effort` set its model and effort.
 
 ### Keys
 

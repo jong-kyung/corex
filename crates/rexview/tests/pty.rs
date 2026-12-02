@@ -487,7 +487,7 @@ fn an_agent_writes_the_walkthrough_while_the_diff_shows() {
     let mut session = start_generating(
         &repo,
         &claude,
-        Some(r#""claude_effort": "high", "walkthrough_prompt": "Answer in Korean.""#),
+        Some(r#""effort": "high", "walkthrough_prompt": "Answer in Korean.""#),
     );
     session.wait_for("Writing a walkthrough with claude sonnet: thinking");
     // The stand-in answers once the test has seen it thinking.

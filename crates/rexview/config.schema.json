@@ -41,14 +41,14 @@
       "default": "codex",
       "description": "The agent that writes walkthroughs."
     },
-    "codex_model": {
+    "model": {
       "type": "string",
-      "default": "gpt-6.1-terra",
-      "description": "Codex's model."
+      "description": "The agent's model: gpt-6.1-terra for Codex and sonnet for Claude Code unless set, and Pi's own choice for Pi, such as provider/model. Another agent picked on the command line doesn't use it."
     },
-    "codex_effort": {
+    "effort": {
       "enum": [
         "none",
+        "off",
         "minimal",
         "low",
         "medium",
@@ -57,39 +57,7 @@
         "max",
         "ultra"
       ],
-      "default": "medium",
-      "description": "Codex's effort. Medium for the default model, and left to Codex for another model."
-    },
-    "claude_model": {
-      "type": "string",
-      "default": "sonnet",
-      "description": "Claude Code's model."
-    },
-    "claude_effort": {
-      "enum": [
-        "low",
-        "medium",
-        "high",
-        "xhigh",
-        "max"
-      ],
-      "description": "Claude Code's effort, which Claude Code chooses when unset."
-    },
-    "pi_model": {
-      "type": "string",
-      "description": "Pi's model, such as provider/model, which Pi chooses when unset."
-    },
-    "pi_thinking": {
-      "enum": [
-        "off",
-        "minimal",
-        "low",
-        "medium",
-        "high",
-        "xhigh",
-        "max"
-      ],
-      "description": "Pi's thinking level, which Pi chooses when unset."
+      "description": "The agent's reasoning effort, or Pi's thinking level. Medium for Codex's default model, and the agent's own choice otherwise. Another agent picked on the command line doesn't use it."
     },
     "walkthrough_prompt": {
       "type": "string",
@@ -304,6 +272,85 @@
       }
     }
   },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "agent": {
+            "const": "codex"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "effort": {
+            "enum": [
+              "none",
+              "minimal",
+              "low",
+              "medium",
+              "high",
+              "xhigh",
+              "max",
+              "ultra"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "agent": {
+            "const": "claude"
+          }
+        },
+        "required": [
+          "agent"
+        ]
+      },
+      "then": {
+        "properties": {
+          "effort": {
+            "enum": [
+              "low",
+              "medium",
+              "high",
+              "xhigh",
+              "max"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "agent": {
+            "const": "pi"
+          }
+        },
+        "required": [
+          "agent"
+        ]
+      },
+      "then": {
+        "properties": {
+          "effort": {
+            "enum": [
+              "off",
+              "minimal",
+              "low",
+              "medium",
+              "high",
+              "xhigh",
+              "max"
+            ]
+          }
+        }
+      }
+    }
+  ],
   "definitions": {
     "binding": {
       "description": "A key such as j, G, ctrl+d, or shift+tab, or a list of keys.",
