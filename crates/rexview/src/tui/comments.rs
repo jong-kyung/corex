@@ -16,6 +16,8 @@ use super::text::{wrap, wrap_indented};
 
 /// Lines of a comment's body a card shows before the rest waits for the popup.
 const CARD_LINES: usize = 3;
+/// What a card's lines start with, under the line they are about.
+pub const CARD_BAR: &str = "  ┃ ";
 
 /// A comment the reviewer is writing, kept until it is sent.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -348,36 +350,34 @@ fn anchors(line: &DiffLine, old: bool) -> Option<(bool, u32)> {
     }
 }
 
+/// Whether `hunk` has the line with this number on this side, with `text` as its code
+/// when given.
+fn hunk_has(hunk: &Hunk, old_side: bool, line: u32, text: Option<&str>) -> bool {
+    hunk.lines.iter().any(|code_line| {
+        anchors(&code_line.line, old_side).is_some_and(|(_, number)| number == line)
+            && text.is_none_or(|text| text == code_line.line.text)
+    })
+}
+
+fn hunks(code: &Code, at: usize) -> impl Iterator<Item = &Hunk> {
+    code.get(at).into_iter().flatten().flatten()
+}
+
 /// Whether the diff of the file at `at`, shown or not, still has the line with this
 /// number, on this side, with this code.
 pub fn has_line(code: &Code, at: usize, old_side: bool, line: u32, text: &str) -> bool {
-    code.get(at).into_iter().flatten().flatten().any(|hunk| {
-        hunk.lines.iter().any(|code_line| {
-            anchors(&code_line.line, old_side).is_some_and(|(_, number)| number == line)
-                && code_line.line.text == text
-        })
-    })
+    hunks(code, at).any(|hunk| hunk_has(hunk, old_side, line, Some(text)))
 }
 
 /// Whether `draft` fits a line of the diff of the file at `at`, shown or not: a line with
 /// its number, on its side, with the code it was written on.
 pub fn fits(code: &Code, at: usize, draft: &Draft) -> bool {
-    let has = |hunk: &Hunk, old: bool, line: u32| {
-        hunk.lines.iter().any(|code_line| {
-            anchors(&code_line.line, old).is_some_and(|(_, number)| number == line)
-                && ((old, line) != (draft.old_side, draft.line)
-                    || draft
-                        .text
-                        .as_deref()
-                        .is_none_or(|text| text == code_line.line.text))
-        })
-    };
     // A range's first line must be in the same hunk too, as GitHub takes it.
-    code.get(at).into_iter().flatten().flatten().any(|hunk| {
-        has(hunk, draft.old_side, draft.line)
+    hunks(code, at).any(|hunk| {
+        hunk_has(hunk, draft.old_side, draft.line, draft.text.as_deref())
             && draft
                 .start_line
-                .is_none_or(|start| has(hunk, draft.start_old_side, start))
+                .is_none_or(|start| hunk_has(hunk, draft.start_old_side, start, None))
     })
 }
 
@@ -419,9 +419,8 @@ fn row_lines(row: &Row) -> Vec<(bool, u32, &str)> {
 /// A line of a file by its path, its side, and its number.
 type LineOf<'a> = (&'a str, bool, u32);
 
-/// Puts each thread, draft, and answer under the first row of its line, and an answer about
-/// a draft under the draft. A draft fits a line only
-/// with the code it was written on, in the diff whether or not it is on screen, so one
+/// Puts each thread, draft, and answer under the first row of its line, and an answer
+/// about a draft under the draft. A draft fits a line only with the code it was written on, in the diff whether or not it is on screen, so one
 /// whose code moved or whose line is gone shows, in the file tree, under its file's header
 /// as outdated, and one whose file left the pull request at the top. A draft that fits
 /// a hidden line, such as in a collapsed file, hides with it. The item and hunk starts
@@ -442,7 +441,7 @@ pub fn attach(rows: &mut Rows, files: &[ChangedFile], code: &Code, cards: &Cards
         0 => 80,
         width => usize::from(width),
     };
-    let width = width.saturating_sub(4).max(1);
+    let width = width.saturating_sub(super::text::width(CARD_BAR)).max(1);
     // Whether each draft fits its lines, decided once, so a draft goes either under its
     // line or with its file as outdated, and sending it agrees.
     let file_at: HashMap<&str, usize> = files
@@ -533,7 +532,6 @@ pub fn attach(rows: &mut Rows, files: &[ChangedFile], code: &Code, cards: &Cards
             });
         }
     };
-    // An answer about a draft follows the draft wherever it shows.
     let push_card = |rows: &mut Vec<Row>, reference: CommentRef, outdated: Option<String>| {
         push_lines(rows, reference, &outdated);
         if let CommentRef::Draft(id) = reference

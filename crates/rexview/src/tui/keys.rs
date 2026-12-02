@@ -137,11 +137,7 @@ impl Action {
                 &["E"],
                 "edit the draft in $EDITOR",
             ),
-            Action::DeleteComment => (
-                "delete_comment",
-                &["d"],
-                "delete the draft or answer at the cursor",
-            ),
+            Action::DeleteComment => ("delete_comment", &["d"], "delete the draft or answer"),
             Action::SelectRange => ("select_range", &["V"], "select lines to comment on"),
             Action::SendComment => ("send_comment", &["P"], "send the draft as a comment now"),
             Action::SubmitReview => (

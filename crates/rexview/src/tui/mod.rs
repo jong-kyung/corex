@@ -153,7 +153,7 @@ struct Session {
     narrative: Narrative,
     generation: Option<Generation>,
     watcher: Option<Watcher>,
-    /// The agent that answers questions, and the questions it is answering.
+    /// The agent that answers questions.
     settings: Settings,
     asking: Vec<Asking>,
     viewed_sync: ViewedSync,
@@ -507,11 +507,13 @@ async fn review(
                 ));
             }
         }
-        let answers: Vec<_> = session.asking.iter_mut().filter_map(Asking::poll).collect();
-        for (id, answer) in answers {
-            session.asking.retain(|asking| asking.id() != id);
-            app.answer(id, answer);
-        }
+        session.asking.retain_mut(|asking| match asking.poll() {
+            Some((id, answer)) => {
+                app.answer(id, answer);
+                false
+            }
+            None => true,
+        });
         if let Some(id) = app.external_edit.take()
             && let Some(draft) = app.drafts.get(id)
         {

@@ -11,7 +11,7 @@ use rexview_core::summary::LineCount;
 use rexview_core::walkthrough::Importance;
 
 use super::app::{App, Focus, Status, View};
-use super::comments::CommentRef;
+use super::comments::{CARD_BAR, CommentRef};
 use super::keys::Action;
 use super::narrative::{self, Outline};
 use crate::agent::Progress;
@@ -433,7 +433,7 @@ fn row_line(app: &App, row: &Row, width: usize) -> Line<'static> {
             heading,
             ..
         } => {
-            let line = Line::from(fit(&format!("  ┃ {text}"), width));
+            let line = Line::from(fit(&format!("{CARD_BAR}{text}"), width));
             match reference {
                 CommentRef::Draft(_) => line.yellow(),
                 CommentRef::Thread(_) => line.italic(),

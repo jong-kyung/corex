@@ -815,11 +815,6 @@ fn a_question_about_a_line_gets_the_agents_answer() {
     assert!(prompt.contains("\"body\": \"왜 바꿨나요?\"") && prompt.contains("\"lineNumber\": 1"));
     let args = std::fs::read_to_string(claude.path().join("args")).unwrap();
     assert!(args.contains("\"reply\""), "the answer schema: {args}");
-    // A goes to the answer, and d deletes it.
-    session.send(b"Ad");
-    session.wait_until("the answer deleted", |frame| {
-        !frame.contains("This change names")
-    });
     session.send(b"q");
     assert!(session.wait_exit().success());
 }

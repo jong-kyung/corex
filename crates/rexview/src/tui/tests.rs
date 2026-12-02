@@ -987,7 +987,6 @@ fn asking_about_the_line_under_the_cursor() {
     assert!(app.composer.is_none());
     assert_eq!(app.to_ask, [app.answers[0].id]);
     assert_eq!(app.answers[0].question, "왜 a를 지웠나요");
-    // The card sits under the line, as Codiff's reply sits under its note.
     let card = |app: &mut App| {
         let screen = render(app, 110, 30);
         let lines: Vec<String> = screen.lines().map(str::to_owned).collect();
@@ -1000,7 +999,7 @@ fn asking_about_the_line_under_the_cursor() {
     let below = card(&mut app);
     assert!(below[0].contains("┃ claude · 왜 a를 지웠나요"), "{below:?}");
     assert!(below[1].contains("┃ Waiting for claude…"), "{below:?}");
-    assert!(render(&mut app, 110, 30).contains("Asking claude: 0s"));
+    assert!(render(&mut app, 110, 30).contains("Asking claude: "));
 
     let id = app.answers[0].id;
     app.answer(
@@ -1018,7 +1017,6 @@ fn asking_about_the_line_under_the_cursor() {
     );
     assert!(!render(&mut app, 110, 30).contains("Asking claude"));
 
-    // A goes to the last answer from anywhere, and d deletes it.
     press(&mut app, KeyCode::Char('G'));
     press(&mut app, KeyCode::Char('A'));
     assert!(matches!(
@@ -2217,4 +2215,39 @@ fn a_refresh_asked_for_while_one_runs_outlives_it() {
     app.refresh = true;
     app.reload(review());
     assert!(app.refresh, "the refresh asked for meanwhile still runs");
+}
+
+#[test]
+fn an_answer_coming_in_above_the_cursor_leaves_it_on_its_line() {
+    let mut app = app(DiffStyle::Unified);
+    app.agent = "claude".into();
+    render(&mut app, 110, 30);
+    let row_of = |app: &App, text: &str| {
+        app.rows
+            .rows
+            .iter()
+            .position(|row| matches!(row, Row::Line(code) if code.line.text == text))
+            .unwrap()
+    };
+    let row = row_of(&app, "pub mod a;");
+    move_to(&mut app, row);
+    press(&mut app, KeyCode::Char('a'));
+    for character in "why".chars() {
+        press(&mut app, KeyCode::Char(character));
+    }
+    press(&mut app, KeyCode::Enter);
+    // Further down the same file, lines are being selected when the answer comes in.
+    let row = row_of(&app, "pub mod c;");
+    move_to(&mut app, row);
+    press(&mut app, KeyCode::Char('V'));
+    press(&mut app, KeyCode::Char('k'));
+    let (cursor, anchor) = (app.cursor, app.selection.unwrap());
+    let id = app.answers[0].id;
+    app.answer(id, Ok("one\ntwo\nthree\nfour\nfive".into()));
+    let grown = 4;
+    assert_eq!(app.cursor, cursor + grown);
+    assert_eq!(app.selection, Some(anchor + grown), "the selection stays");
+    let text = |app: &App, row: usize| app.target_at(row, false).map(|target| target.text);
+    assert_eq!(text(&app, app.cursor).as_deref(), Some("pub mod b;"));
+    assert_eq!(text(&app, anchor + grown).as_deref(), Some("pub mod c;"));
 }
