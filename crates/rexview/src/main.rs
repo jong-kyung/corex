@@ -63,6 +63,10 @@ fn upgrade_command(args: &[Option<&str>]) -> Result<()> {
 }
 
 async fn run(cli: Cli) -> Result<()> {
+    if cli.walkthrough_guide {
+        print!("{}", include_str!("walkthrough-guide.md"));
+        return Ok(());
+    }
     let target = parse_target(&cli.target, &std::env::current_dir()?).await?;
     let location = config::location();
     let config = location
@@ -70,10 +74,6 @@ async fn run(cli: Cli) -> Result<()> {
         .map(config::load)
         .transpose()?
         .unwrap_or_default();
-    let keymap = tui::keys::Keymap::new(&config.keys).with_context(|| match &location {
-        Some(path) => format!("invalid {}", path.display()),
-        None => "invalid config".to_owned(),
-    })?;
     let options = Options {
         show_whitespace: config.show_whitespace,
     };
@@ -83,6 +83,17 @@ async fn run(cli: Cli) -> Result<()> {
         let state = read_state(&target.repo, target.source.as_ref(), options).await?;
         (state, target.source)
     };
+    if cli.check
+        && let Some(path) = &cli.walkthrough_file
+    {
+        tui::read_walkthrough_file(path, &state).await?;
+        println!("Every hunk id resolves in this diff.");
+        return Ok(());
+    }
+    let keymap = tui::keys::Keymap::new(&config.keys).with_context(|| match &location {
+        Some(path) => format!("invalid {}", path.display()),
+        None => "invalid config".to_owned(),
+    })?;
     // shortcut: a change in the moment between reading the review and this baseline goes
     // unnoticed; take the baseline first if that bites.
     let watcher = match tui::watched(source.as_ref()) {

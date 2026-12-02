@@ -31,6 +31,14 @@ pub struct Cli {
     #[arg(long, value_name = "PATH", conflicts_with = "walkthrough")]
     pub walkthrough_file: Option<PathBuf>,
 
+    /// Check that the walkthrough file fits the diff, and exit.
+    #[arg(long, requires = "walkthrough_file")]
+    pub check: bool,
+
+    /// Print how to write a walkthrough file, with its JSON schema, and exit.
+    #[arg(long, exclusive = true)]
+    pub walkthrough_guide: bool,
+
     /// Override the agent backend for this session.
     #[arg(long, value_enum)]
     pub agent: Option<Agent>,

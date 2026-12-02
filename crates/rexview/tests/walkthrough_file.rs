@@ -122,3 +122,73 @@ fn an_empty_diff_says_where_the_walkthroughs_changes_went() {
         "{stderr}"
     );
 }
+
+#[test]
+fn check_says_whether_a_walkthrough_fits_without_opening_it() {
+    let repo = review();
+    let outside = tempfile::TempDir::new().unwrap();
+    let file = outside.path().join("walkthrough.json");
+    let path = file.to_str().unwrap();
+    let document = |hunk_id: &str| {
+        json!({ "version": 4, "kind": "narrative", "title": "T", "focus": "F", "chapters": [{ "id": "c", "title": "C", "icon": "path", "blurb": "B", "stops": [{ "id": "s", "hunkIds": [hunk_id], "importance": "normal", "prose": "p" }] }] }).to_string()
+    };
+    std::fs::write(&file, document("b.txt:unstaged:h1")).unwrap();
+    let (ok, stdout, stderr) = rexview(&repo, &["--walkthrough-file", path, "--check"]);
+    assert!(ok, "{stderr}");
+    assert_eq!(stdout, "Every hunk id resolves in this diff.\n");
+    let (opened, _, _) = rexview(&repo, &["--walkthrough-file", path]);
+    assert!(!opened, "with no terminal, opening fails");
+
+    std::fs::write(&file, document("b.txt:unstaged:h2")).unwrap();
+    let (ok, stdout, stderr) = rexview(&repo, &["--walkthrough-file", path, "--check"]);
+    assert!(!ok && stdout.is_empty());
+    assert!(
+        stderr.contains(
+            "Unresolved hunk ids: b.txt:unstaged:h2. This diff's hunk ids: a.txt:unstaged:h1,"
+        ),
+        "{stderr}"
+    );
+
+    let (ok, _, stderr) = rexview(&repo, &["--check"]);
+    assert!(!ok && stderr.contains("--walkthrough-file"), "{stderr}");
+}
+
+#[test]
+fn the_guide_ends_with_the_schema_of_the_files_rexview_reads() {
+    let repo = review();
+    let (ok, guide, _) = rexview(&repo, &["--walkthrough-guide"]);
+    assert!(ok);
+    assert!(guide.contains("--check"));
+    let schema = guide
+        .split("```json\n")
+        .nth(1)
+        .unwrap()
+        .trim_end()
+        .trim_end_matches("```");
+    let schema: serde_json::Value = serde_json::from_str(schema).unwrap();
+    assert!(schema["properties"].get("commit").is_none());
+    // The limits and choices are the ones an agent asked by rexview gets.
+    let answer = rexview_core::prompt::response_schema();
+    let chapter = "/properties/chapters/items/properties";
+    let stop = format!("{chapter}/stops/items/properties");
+    for pointer in [
+        "/properties/version".to_owned(),
+        "/properties/kind".to_owned(),
+        "/properties/chapters/maxItems".to_owned(),
+        format!("{chapter}/icon"),
+        format!("{chapter}/title"),
+        format!("{chapter}/stops/maxItems"),
+        format!("{stop}/importance"),
+        format!("{stop}/hunkIds"),
+    ] {
+        assert!(answer.pointer(&pointer).is_some(), "{pointer}");
+        assert_eq!(
+            schema.pointer(&pointer),
+            answer.pointer(&pointer),
+            "{pointer}"
+        );
+    }
+
+    let (ok, _, stderr) = rexview(&repo, &["--walkthrough-guide", "HEAD"]);
+    assert!(!ok && stderr.contains("cannot be used with"), "{stderr}");
+}
