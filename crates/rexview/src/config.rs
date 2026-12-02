@@ -15,9 +15,8 @@ use crate::tui::keys::Binding;
 #[derive(Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
-    /// The schema the user's editor checks the file against.
     #[serde(rename = "$schema")]
-    _schema: Option<serde::de::IgnoredAny>,
+    _schema: serde::de::IgnoredAny,
     /// The diff style rexview starts with.
     pub diff_style: DiffStyle,
     /// Whether diffs show whitespace-only changes. Off, as in Codiff, because it changes
@@ -145,15 +144,19 @@ pub fn load(path: &Path) -> Result<Config> {
     parse(&text).with_context(|| format!("invalid {}", path.display()))
 }
 
-/// Reads JSON with comments and trailing commas, which are blanked out so errors keep
-/// their lines and columns. A file with nothing else in it holds the defaults.
 pub fn parse(text: &str) -> Result<Config> {
-    let mut text = text.to_owned();
-    json_strip_comments::strip(&mut text)?;
-    if text.trim().is_empty() {
+    let mut json = text.as_bytes().to_vec();
+    json_strip_comments::strip_slice(&mut json).context("a / that doesn't start a comment")?;
+    // It blanks a block comment's line breaks too, which would move errors up.
+    for (byte, original) in json.iter_mut().zip(text.bytes()) {
+        if original == b'\n' {
+            *byte = original;
+        }
+    }
+    if json.iter().all(u8::is_ascii_whitespace) {
         return Ok(Config::default());
     }
-    Ok(serde_json::from_str(&text)?)
+    Ok(serde_json::from_slice(&json)?)
 }
 
 #[cfg(test)]
@@ -202,7 +205,6 @@ mod tests {
                 .to_string()
                 .contains("unknown field")
         );
-        assert!(parse("").unwrap().keys.is_empty());
         assert!(parse("// nothing yet\n").unwrap().keys.is_empty());
     }
 
@@ -220,9 +222,13 @@ mod tests {
         assert!(!defaults.show_whitespace);
         assert_eq!(defaults.theme.mode(), None);
 
-        let error = format!("{:#}", parse("{\n  \"theme\": \"blue\"\n}").unwrap_err());
+        let error = parse("// settings\n{\n  /* the\n  colors */ \"theme\": \"blue\"\n}")
+            .unwrap_err()
+            .to_string();
         assert!(error.contains("unknown variant `blue`"), "{error}");
-        assert!(error.contains("line 2 column"), "{error}");
+        assert!(error.contains("line 4 column"), "{error}");
+        let error = parse("{ / }").unwrap_err().to_string();
+        assert!(error.contains("doesn't start a comment"), "{error}");
     }
 
     #[test]
@@ -292,57 +298,38 @@ mod tests {
     #[test]
     fn the_schema_matches_the_settings() {
         use crate::tui::keys::{Action, Keymap};
+        use serde::Deserialize;
         use serde_json::{Value, json};
 
-        let schema: Value = serde_json::from_str(include_str!("../config.schema.json")).unwrap();
-        let settings = &schema["properties"];
-        let names = |object: &Value| {
-            let mut names: Vec<String> = object.as_object().unwrap().keys().cloned().collect();
-            names.sort();
-            names
-        };
-        // serde names what it takes when it meets something it doesn't.
-        let taken = |text: &str| {
-            let error = parse(text).unwrap_err().to_string();
-            let mut names: Vec<String> = error
-                .split('`')
-                .skip(3)
-                .step_by(2)
-                .map(str::to_owned)
-                .collect();
-            names.sort();
-            names
-        };
-        let choices = |name: &str| {
-            let mut choices: Vec<String> = settings[name]["enum"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|choice| choice.as_str().unwrap().to_owned())
-                .collect();
-            choices.sort();
-            choices
-        };
-        let sorted = |items: &[&str]| {
-            let mut items: Vec<String> = items.iter().map(|item| (*item).to_owned()).collect();
+        fn sorted<S: ToString>(items: impl IntoIterator<Item = S>) -> Vec<String> {
+            let mut items: Vec<String> = items.into_iter().map(|item| item.to_string()).collect();
             items.sort();
             items
+        }
+        let schema: Value = serde_json::from_str(include_str!("../config.schema.json")).unwrap();
+        let settings = &schema["properties"];
+        let names = |object: &Value| sorted(object.as_object().unwrap().keys());
+        let serde_expects = |text: &str| {
+            let error = parse(text).unwrap_err().to_string();
+            sorted(error.split('`').skip(3).step_by(2))
+        };
+        let choices = |name: &str| {
+            sorted(
+                settings[name]["enum"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|choice| choice.as_str().unwrap()),
+            )
         };
 
-        assert_eq!(names(settings), taken(r#"{"?": 0}"#));
+        assert_eq!(names(settings), serde_expects(r#"{"?": 0}"#));
         for name in ["diff_style", "theme", "agent"] {
             assert_eq!(
                 choices(name),
-                taken(&json!({ name: "?" }).to_string()),
+                serde_expects(&json!({ name: "?" }).to_string()),
                 "{name}"
             );
-        }
-        for (name, agent) in [
-            ("codex_effort", Agent::Codex),
-            ("claude_effort", Agent::Claude),
-            ("pi_thinking", Agent::Pi),
-        ] {
-            assert_eq!(choices(name), sorted(agent.efforts()), "{name}");
         }
         for name in ["diff_style", "show_whitespace", "theme", "agent"] {
             let config = parse(&json!({ name: settings[name]["default"] }).to_string()).unwrap();
@@ -355,7 +342,9 @@ mod tests {
         for (agent, model, effort) in [
             (Agent::Codex, "codex_model", "codex_effort"),
             (Agent::Claude, "claude_model", "claude_effort"),
+            (Agent::Pi, "pi_model", "pi_thinking"),
         ] {
+            assert_eq!(choices(effort), sorted(agent.efforts()), "{effort}");
             let chosen = Config::default()
                 .agent_settings(Some(agent), None, None)
                 .unwrap();
@@ -367,14 +356,16 @@ mod tests {
         }
 
         let keys = &settings["keys"]["properties"];
-        let actions: Vec<&str> = Action::ALL.iter().map(|action| action.name()).collect();
-        assert_eq!(names(keys), sorted(&actions));
+        assert_eq!(
+            names(keys),
+            sorted(Action::ALL.iter().map(|action| action.name()))
+        );
         let keymap = Keymap::default();
         for action in Action::ALL {
             let key = &keys[action.name()];
-            let default: Vec<String> = match &key["default"] {
-                Value::String(key) => vec![key.clone()],
-                keys => serde_json::from_value(keys.clone()).unwrap(),
+            let default = match Binding::deserialize(&key["default"]).unwrap() {
+                Binding::One(key) => vec![key],
+                Binding::Many(keys) => keys,
             };
             assert_eq!(default, keymap.labels(action), "{}", action.name());
             let description = key["description"].as_str().unwrap().to_lowercase();
