@@ -18,7 +18,7 @@ use crate::agent::Progress;
 use unicode_width::UnicodeWidthChar;
 
 use super::highlight::Palette;
-use super::markdown::Part;
+use super::markdown::{CODE_INDENT, Part};
 use super::rows::{CardLine, CodeLine, DiffStyle, Row};
 use super::text::{fit, shown, width, wrap_indented};
 use super::tree::Entry;
@@ -443,11 +443,7 @@ fn row_line(app: &App, row: &Row, width: usize) -> Line<'static> {
                         (_, Some(Some(Err(_)))) => line().red(),
                         (_, Some(None)) => line().cyan().dim(),
                         (CardLine::Code, _) => {
-                            let room = width.saturating_sub(super::text::width(CARD_BAR));
-                            Line::from(vec![
-                                bar(),
-                                Span::raw(fit(&format!("  {text}"), room)).cyan(),
-                            ])
+                            Line::from(fit(&format!("{CARD_BAR}{CODE_INDENT}{text}"), width)).cyan()
                         }
                         (CardLine::Answer(parts), _) => Line::from(
                             std::iter::once(bar())

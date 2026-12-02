@@ -66,7 +66,6 @@ pub enum CardLine {
     Text,
     Question,
     Code,
-    /// A line of an answer, in its pieces.
     Answer(Vec<Part>),
 }
 

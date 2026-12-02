@@ -1,11 +1,10 @@
-//! An agent's answer in markdown, as the lines a card shows: CommonMark read by
-//! pulldown-cmark, with its text wrapped to the card and set apart by how it looks.
-
 use pulldown_cmark::{Event, Parser, Tag, TagEnd};
+use unicode_width::UnicodeWidthChar;
 
 use super::text::{sanitize, width, wrap};
 
-/// How a piece of text looks.
+pub const CODE_INDENT: &str = "  ";
+
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct Look {
     pub code: bool,
@@ -19,28 +18,25 @@ pub struct Part {
     pub look: Look,
 }
 
-/// A line of an answer.
+impl Part {
+    fn plain(text: String) -> Self {
+        Self {
+            text,
+            look: Look::default(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Shown {
     Text(Vec<Part>),
-    /// A line of a code block, as it is.
     Code(String),
 }
 
-/// The lines of `text`, at most `cells` cells wide. A code block's lines leave two cells
-/// for the indent a card gives code.
 pub fn markdown(text: &str, cells: usize) -> Vec<Shown> {
     let mut writer = Writer {
         cells,
-        lines: Vec::new(),
-        line: Vec::new(),
-        first: None,
-        indents: Vec::new(),
-        lists: Vec::new(),
-        bold: 0,
-        italic: 0,
-        heading: false,
-        code_block: false,
+        ..Writer::default()
     };
     for event in Parser::new(text) {
         writer.take(event);
@@ -49,29 +45,35 @@ pub fn markdown(text: &str, cells: usize) -> Vec<Shown> {
     writer.lines
 }
 
+#[derive(Default)]
 struct Writer {
     cells: usize,
     lines: Vec<Shown>,
-    /// The text of the line being read, wrapped once it ends.
     line: Vec<Part>,
-    /// What starts the line being read, such as a list item's marker, when it isn't the
-    /// indent the lines after it take.
-    first: Option<String>,
-    /// What each list item and quote around the line puts before it.
+    pending_marker: Option<String>,
     indents: Vec<String>,
-    /// Each list around the line, by the number of its next item if it counts them.
     lists: Vec<Option<u64>>,
     bold: usize,
     italic: usize,
-    heading: bool,
     code_block: bool,
+}
+
+fn push(line: &mut Vec<Part>, text: &str, look: Look) {
+    match line.last_mut() {
+        Some(last) if last.look == look => last.text.push_str(text),
+        _ if text.is_empty() => {}
+        _ => line.push(Part {
+            text: text.to_owned(),
+            look,
+        }),
+    }
 }
 
 impl Writer {
     fn look(&self) -> Look {
         Look {
             code: false,
-            bold: self.bold > 0 || self.heading,
+            bold: self.bold > 0,
             italic: self.italic > 0,
         }
     }
@@ -80,54 +82,33 @@ impl Writer {
         self.indents.concat()
     }
 
-    fn push(&mut self, text: &str, look: Look) {
-        match self.line.last_mut() {
-            Some(last) if last.look == look => last.text.push_str(text),
-            _ if text.is_empty() => {}
-            _ => self.line.push(Part {
-                text: text.to_owned(),
-                look,
-            }),
-        }
+    fn text(&mut self, text: &str, look: Look) {
+        push(&mut self.line, text, look);
     }
 
-    /// Ends the line being read, wrapped to the card after what starts it. A list item's
-    /// marker waits for the item's text, which a paragraph's start comes before.
     fn flush(&mut self) {
         if self.line.is_empty() {
             return;
         }
         let rest = self.indent();
-        let first = self.first.take().unwrap_or_else(|| rest.clone());
+        let first = self.pending_marker.take().unwrap_or_else(|| rest.clone());
         let parts = std::mem::take(&mut self.line);
         let room = self.cells.saturating_sub(width(&rest)).max(1);
         for (index, mut line) in wrap_parts(&parts, room).into_iter().enumerate() {
             let prefix = if index == 0 { &first } else { &rest };
             if !prefix.is_empty() {
-                line.insert(
-                    0,
-                    Part {
-                        text: prefix.clone(),
-                        look: Look::default(),
-                    },
-                );
+                line.insert(0, Part::plain(prefix.clone()));
             }
             self.lines.push(Shown::Text(line));
         }
     }
 
-    /// Shows a list item's marker that no text took, on a line of its own.
-    fn marker(&mut self) {
-        if let Some(first) = self.first.take() {
-            self.lines.push(Shown::Text(vec![Part {
-                text: first,
-                look: Look::default(),
-            }]));
+    fn push_marker(&mut self) {
+        if let Some(marker) = self.pending_marker.take() {
+            self.lines.push(Shown::Text(vec![Part::plain(marker)]));
         }
     }
 
-    /// Leaves a blank line before a block, as markdown does between paragraphs, except
-    /// within a list, whose items follow each other.
     fn gap(&mut self) {
         self.flush();
         let blank = matches!(self.lines.last(), Some(Shown::Text(line)) if line.is_empty());
@@ -142,11 +123,11 @@ impl Writer {
             Event::End(TagEnd::Paragraph | TagEnd::HtmlBlock) => self.flush(),
             Event::Start(Tag::Heading { .. }) => {
                 self.gap();
-                self.heading = true;
+                self.bold += 1;
             }
             Event::End(TagEnd::Heading(_)) => {
                 self.flush();
-                self.heading = false;
+                self.bold -= 1;
             }
             Event::Start(Tag::BlockQuote(_)) => {
                 self.gap();
@@ -158,7 +139,7 @@ impl Writer {
             }
             Event::Start(Tag::CodeBlock(_)) => {
                 self.gap();
-                self.marker();
+                self.push_marker();
                 self.code_block = true;
             }
             Event::End(TagEnd::CodeBlock) => self.code_block = false,
@@ -172,20 +153,21 @@ impl Writer {
             }
             Event::Start(Tag::Item) => {
                 self.flush();
-                self.marker();
+                self.push_marker();
                 let marker = match self.lists.last_mut() {
                     Some(Some(number)) => {
+                        let marker = format!("{number}. ");
                         *number += 1;
-                        format!("{}. ", *number - 1)
+                        marker
                     }
                     _ => "- ".to_owned(),
                 };
-                self.first = Some(format!("{}{marker}", self.indent()));
+                self.pending_marker = Some(format!("{}{marker}", self.indent()));
                 self.indents.push(" ".repeat(width(&marker)));
             }
             Event::End(TagEnd::Item) => {
                 self.flush();
-                self.marker();
+                self.push_marker();
                 self.indents.pop();
             }
             Event::Start(Tag::Strong) => self.bold += 1,
@@ -194,7 +176,7 @@ impl Writer {
             Event::End(TagEnd::Emphasis) => self.italic -= 1,
             Event::Text(text) if self.code_block => {
                 let indent = self.indent();
-                let room = self.cells.saturating_sub(2).max(1);
+                let room = self.cells.saturating_sub(width(CODE_INDENT)).max(1);
                 for line in text.lines() {
                     for piece in cut(&sanitize(&format!("{indent}{line}")), room) {
                         self.lines.push(Shown::Code(piece));
@@ -202,10 +184,9 @@ impl Writer {
                 }
             }
             Event::Text(text) | Event::Html(text) | Event::InlineHtml(text) => {
-                // Raw HTML shows as its text, one line at a time.
                 let mut lines = text.split('\n').peekable();
                 while let Some(line) = lines.next() {
-                    self.push(line, self.look());
+                    self.text(line, self.look());
                     if lines.peek().is_some() {
                         self.flush();
                     }
@@ -216,42 +197,37 @@ impl Writer {
                     code: true,
                     ..self.look()
                 };
-                self.push(&code, look);
+                self.text(&code, look);
             }
-            Event::SoftBreak => self.push(" ", self.look()),
+            Event::SoftBreak => self.text(" ", self.look()),
             Event::HardBreak => self.flush(),
             Event::Rule => {
                 self.gap();
-                self.lines.push(Shown::Text(vec![Part {
-                    text: "───".to_owned(),
-                    look: Look::default(),
-                }]));
+                self.lines
+                    .push(Shown::Text(vec![Part::plain("───".to_owned())]));
             }
             _ => {}
         }
     }
 }
 
-/// `line` in pieces of at most `cells` cells, keeping its spaces.
 fn cut(line: &str, cells: usize) -> Vec<String> {
     let mut pieces = vec![String::new()];
+    let mut used = 0;
     for character in line.chars() {
-        let cells_of = |text: &str| width(text) + width(character.encode_utf8(&mut [0; 4]));
-        if pieces
-            .last()
-            .is_some_and(|last| !last.is_empty() && cells_of(last) > cells)
-        {
+        let size = character.width().unwrap_or(0);
+        if used + size > cells && pieces.last().is_some_and(|last| !last.is_empty()) {
             pieces.push(String::new());
+            used = 0;
         }
         if let Some(last) = pieces.last_mut() {
             last.push(character);
         }
+        used += size;
     }
     pieces
 }
 
-/// The text of `parts` wrapped to `cells` cells as [`wrap`] wraps it, each line in its
-/// pieces.
 fn wrap_parts(parts: &[Part], cells: usize) -> Vec<Vec<Part>> {
     // Code's spaces at its ends and in runs are its own, which wrapping must neither
     // break at nor fold, so they stand in as a character it takes for a letter.
@@ -281,15 +257,7 @@ fn wrap_parts(parts: &[Part], cells: usize) -> Vec<Vec<Part>> {
     let mut lines = Vec::new();
     for piece in wrap(&text, cells) {
         let mut line: Vec<Part> = Vec::new();
-        let mut push = |character: char, look: Look| match line.last_mut() {
-            Some(last) if last.look == look => last.text.push(character),
-            _ => line.push(Part {
-                text: character.to_string(),
-                look,
-            }),
-        };
         for character in piece.chars() {
-            // Wrapping joins words with one space and drops the rest between them.
             if character == ' '
                 && let Some(&(_, look)) = styled.get(at)
             {
@@ -299,21 +267,19 @@ fn wrap_parts(parts: &[Part], cells: usize) -> Vec<Vec<Part>> {
                 {
                     at += 1;
                 }
-                push(' ', look);
+                push(&mut line, " ", look);
                 continue;
             }
             while styled.get(at).is_some_and(|(other, _)| *other != character) {
                 at += 1;
             }
             if let Some(&(character, look)) = styled.get(at) {
-                push(
-                    if character == KEPT_SPACE {
-                        ' '
-                    } else {
-                        character
-                    },
-                    look,
-                );
+                let character = if character == KEPT_SPACE {
+                    ' '
+                } else {
+                    character
+                };
+                push(&mut line, character.encode_utf8(&mut [0; 4]), look);
                 at += 1;
             }
         }
@@ -326,8 +292,6 @@ fn wrap_parts(parts: &[Part], cells: usize) -> Vec<Vec<Part>> {
 mod tests {
     use super::*;
 
-    /// The lines as text, with code in backticks, bold in asterisks, italic in
-    /// underscores, and a code block's lines after a bar.
     fn shown(text: &str, cells: usize) -> Vec<String> {
         markdown(text, cells)
             .into_iter()
@@ -406,20 +370,15 @@ mod tests {
 
     #[test]
     fn keeps_what_commonmark_takes_as_it_is() {
-        // Asterisks set apart by spaces, or with nothing to pair with, are text.
         assert_eq!(
             shown("2 ** 10 + 3 ** 2, 2**10, and a **b** c", 60),
             ["2 ** 10 + 3 ** 2, 2**10, and a *b* c"]
         );
-        // Code takes backslashes and asterisks as they are, and backticks shorter than
-        // the run it starts with.
         assert_eq!(
             shown(r"`\*` and `\\srv`, `**kwargs`, `` `name` ``", 60),
             [r"`\*` and `\\srv`, `**kwargs`, ``name``"]
         );
-        // A heading turns bold and keeps its code as it is.
         assert_eq!(shown("# Pass `**kwargs`", 30), ["*Pass **`**kwargs`*"]);
-        // Code keeps its spaces, even when they are all it holds.
         assert_eq!(
             shown("Set it to ` `, or `a  b`.", 40),
             ["Set it to ` `, or `a  b`."]
@@ -428,10 +387,9 @@ mod tests {
 
     #[test]
     fn wraps_by_what_shows() {
-        // A mark where a long word breaks takes no room and stays whole.
         assert_eq!(shown("abcd**efgh**", 5), ["abcd*e*", "*fgh*"]);
         assert_eq!(shown("ab `cd` ef", 8), ["ab `cd` ef"]);
-        // Raw HTML keeps its lines.
+        assert_eq!(shown("a   b", 10), ["a b"]);
         assert_eq!(
             shown("<pre>\nfirst\nsecond\n</pre>", 30),
             ["<pre>", "first", "second", "</pre>"]
@@ -440,7 +398,6 @@ mod tests {
 
     #[test]
     fn code_blocks_keep_their_text_and_fences() {
-        // Each line breaks to leave room for the indent the card gives code.
         assert_eq!(
             shown("```\n0123456789abcdef\n```", 12),
             ["|0123456789", "|abcdef"]
@@ -450,7 +407,6 @@ mod tests {
             shown("````\n```\nin\n````\nout", 20),
             ["|```", "|in", "", "out"]
         );
-        // A fence indented four spaces is the block's text.
         assert_eq!(
             shown("```py\ns = \"\"\"\n    ```\n\"\"\"\n```\nafter", 30),
             ["|s = \"\"\"", "|    ```", "|\"\"\"", "", "after"]

@@ -102,7 +102,7 @@ pub fn wrap(text: &str, cells: usize) -> Vec<String> {
     lines
 }
 
-/// Like [`wrap`], but each line keeps its indentation, as code in an agent's answer needs.
+/// Like [`wrap`], but each line keeps its indentation.
 pub fn wrap_indented(text: &str, cells: usize) -> Vec<String> {
     let mut lines = Vec::new();
     for line in text.lines() {

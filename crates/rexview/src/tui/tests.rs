@@ -2455,7 +2455,6 @@ fn an_answers_markdown_shows_without_its_marks() {
     );
 }
 
-/// Where `needle` starts on the screen in `buffer`, as a column and a row.
 fn locate(buffer: &ratatui::buffer::Buffer, needle: &str) -> (u16, u16) {
     (0..buffer.area.height)
         .find_map(|y| {

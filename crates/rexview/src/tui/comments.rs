@@ -274,8 +274,6 @@ pub fn threads(comments: &[ReviewComment]) -> Vec<Thread> {
     threads
 }
 
-/// The lines of a card, which shows a comment's first lines but all of an answer, wrapped
-/// to `width` cells.
 pub fn card(cards: &Cards, reference: CommentRef, width: usize) -> Vec<(String, CardLine)> {
     let body_lines = |prefix: &str, body: &str| {
         let lines: Vec<&str> = body
