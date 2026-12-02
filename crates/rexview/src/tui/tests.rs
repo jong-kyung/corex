@@ -706,7 +706,6 @@ fn card_checkboxes_mark_hunks_and_the_rest_of_a_header_folds() {
         });
         render(app, 110, 40)
     };
-    // The checkbox comes before the line counts, so it is found by its text.
     let screen = render(&mut app, 110, 40);
     let checkbox = checkbox_column(screen.lines().find(|line| line.contains("Viewed")).unwrap());
     // The second stop has two cards for src/lib.rs: staged, then unstaged. Its title and
@@ -717,8 +716,8 @@ fn card_checkboxes_mark_hunks_and_the_rest_of_a_header_folds() {
     assert!(!app.marks.files[1], "only the staged card is viewed");
     assert!(screen.contains("▸ src/lib.rs · staged"), "{screen}");
 
-    // The line counts after the checkbox fold, as the rest of the header does.
-    let counts = app.diff_area.right() - 2;
+    // The line counts before the checkbox fold, as the rest of the header does.
+    let counts = checkbox - 4;
     let screen = click(&mut app, "▾ src/lib.rs · unstaged", counts);
     assert!(!app.marks.files[1] && screen.contains("▸ src/lib.rs · unstaged"));
     // The unstaged card's checkbox marks it, and with it the whole file.
@@ -2349,4 +2348,69 @@ fn a_resize_leaves_the_cursor_on_its_line_below_an_answer() {
         render(&mut app, width, 30);
         assert_eq!(text(&app).as_deref(), Some("pub mod c;"), "at {width}");
     }
+}
+
+#[test]
+fn every_checkbox_sits_at_the_right_end_whatever_the_counts() {
+    let mut state = review();
+    let added: String = (0..120).map(|n| format!("+line {n}\n")).collect();
+    state.files.push(file(
+        "big.rs",
+        FileStatus::Untracked,
+        vec![section(
+            "big.rs:unstaged",
+            SectionKind::Unstaged,
+            &format!("@@ -0,0 +1,120 @@\n{added}"),
+        )],
+    ));
+    let mut app = App::new(
+        state,
+        "Local changes".into(),
+        DiffStyle::Unified,
+        Keymap::default(),
+        Mode::Dark,
+        None,
+        Viewed::in_memory(),
+    );
+    let mut columns = Vec::new();
+    for _ in 0..5 {
+        let screen = render(&mut app, 110, 30);
+        let line = screen.lines().nth(1).unwrap();
+        assert!(line.contains("Viewed"), "{line}");
+        columns.push(checkbox_column(line));
+        press(&mut app, KeyCode::Char('n'));
+    }
+    assert!(
+        columns.windows(2).all(|pair| pair[0] == pair[1]),
+        "{columns:?}"
+    );
+    // It ends at the diff's right edge, after the counts.
+    let screen = render(&mut app, 110, 30);
+    let line = screen.lines().nth(1).unwrap();
+    assert!(line.contains("+120 -0  [ ] Viewed\""), "{line}");
+
+    // A click on it marks the file, and one on the counts unfolds it.
+    let click = |app: &mut App, column: u16| {
+        let screen = render(app, 110, 30);
+        let header = |line: &&str| line.contains("│▸ big.rs") || line.contains("│▾ big.rs");
+        let row = screen.lines().position(|line| header(&line)).unwrap();
+        app.handle_mouse(MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column,
+            row: row as u16,
+            modifiers: KeyModifiers::NONE,
+        });
+        render(app, 110, 30)
+    };
+    let right = app.diff_area.right();
+    let screen = click(&mut app, right - 2);
+    assert!(
+        app.marks.files[4] && screen.contains("▸ big.rs"),
+        "{screen}"
+    );
+    let screen = click(&mut app, right - 14);
+    assert!(
+        app.marks.files[4] && screen.contains("▾ big.rs"),
+        "{screen}"
+    );
 }

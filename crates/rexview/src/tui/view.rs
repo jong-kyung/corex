@@ -23,16 +23,15 @@ use super::text::{fit, shown, width, wrap_indented};
 use super::tree::Entry;
 
 const SIDEBAR_WIDTH: u16 = 34;
-/// The cells a header's checkbox takes, before the line counts.
+/// The cells a header's checkbox takes at its right end.
 const CHECKBOX_CELLS: u16 = 10;
-/// The cells between the checkbox and the line counts.
+/// The cells between the line counts and the checkbox.
 const CHECKBOX_GAP: u16 = 2;
 
 /// Whether the cell `from_right` cells from a header's right end, counting from 1, is on
-/// the checkbox of a header with `count`.
-pub fn on_checkbox(count: LineCount, from_right: u16) -> bool {
-    let after = counts(count).width() as u16 + CHECKBOX_GAP;
-    (after + 1..=after + CHECKBOX_CELLS).contains(&from_right)
+/// its checkbox.
+pub fn on_checkbox(from_right: u16) -> bool {
+    (1..=CHECKBOX_CELLS).contains(&from_right)
 }
 const ADDED: Color = Color::Green;
 const DELETED: Color = Color::Red;
@@ -575,8 +574,9 @@ fn card_header(
 }
 
 /// A file or card header on a band across the diff, with an arrow that says whether it
-/// is folded, and a checkbox that says whether it is viewed before the line counts at
-/// the right end, as in Codiff. A viewed one is dimmed.
+/// is folded, the line counts, and a checkbox that says whether it is viewed at the right
+/// end, where Codiff puts it so that every header has it in the same place. A viewed one
+/// is dimmed.
 fn header(
     title: &str,
     count: LineCount,
@@ -592,10 +592,11 @@ fn header(
     let mut line = Line::from(vec![
         if viewed { title } else { title.bold() },
         Span::raw(" "),
-        Span::raw(checkbox),
-        Span::raw(" ".repeat(usize::from(CHECKBOX_GAP))),
     ]);
     line.spans.extend(count.spans);
+    line.spans
+        .push(Span::raw(" ".repeat(usize::from(CHECKBOX_GAP))));
+    line.spans.push(Span::raw(checkbox));
     let line = line.bg(palette.header);
     if viewed { line.dim() } else { line }
 }

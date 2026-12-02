@@ -1867,12 +1867,7 @@ impl App {
                 // A header's checkbox marks it viewed, and the rest of it folds it.
                 if matches!(self.rows.rows[row], Row::File(_) | Row::Card { .. }) {
                     self.move_cursor(row);
-                    let count = match &self.rows.rows[row] {
-                        Row::Card { count, .. } => *count,
-                        Row::File(file) => self.counts[*file],
-                        _ => LineCount::default(),
-                    };
-                    match view::on_checkbox(count, self.diff_area.right() - mouse.column) {
+                    match view::on_checkbox(self.diff_area.right() - mouse.column) {
                         true => self.toggle_header_viewed(row),
                         false => self.toggle_fold(),
                     }
