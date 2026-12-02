@@ -67,17 +67,22 @@ impl Session {
         let config_home = TempDir::new().unwrap();
         // A test that stands in for Claude Code has it write, unless it picks an agent.
         let claude = env.iter().any(|(name, _)| *name == "REXVIEW_CLAUDE_PATH");
+        // The settings are given without their braces, so the agent can go first.
         let config = match config {
-            Some(config) if !claude || config.contains("agent = ") => Some(config.to_owned()),
+            Some(config) if !claude || config.contains("\"agent\"") => Some(config.to_owned()),
             config if claude => Some(format!(
-                "agent = \"claude\"\n{}",
+                "\"agent\": \"claude\", {}",
                 config.unwrap_or_default()
             )),
             _ => None,
         };
         if let Some(config) = config {
             std::fs::create_dir(config_home.path().join("rexview")).unwrap();
-            std::fs::write(config_home.path().join("rexview/config.toml"), config).unwrap();
+            std::fs::write(
+                config_home.path().join("rexview/config.jsonc"),
+                format!("{{{config}}}"),
+            )
+            .unwrap();
         }
         let size = PtySize {
             rows: ROWS,
@@ -336,7 +341,7 @@ fn help_opens_and_ctrl_c_quits_from_it() {
 #[test]
 fn an_invalid_config_stops_with_a_message() {
     let repo = review();
-    let mut session = Session::start(&repo, &[], Some("[keys]\nnext_file = \"j\"\n"));
+    let mut session = Session::start(&repo, &[], Some(r#""keys": {"next_file": "j"}"#));
     assert!(!session.wait_exit().success());
     session.wait_for_output("keys.move_down and keys.next_file both use \"j\"");
 }
@@ -410,7 +415,7 @@ fn the_config_sets_the_starting_diff_style() {
     let mut session = Session::start(
         &repo,
         &[],
-        Some("diff_style = \"unified\"\ntheme = \"light\"\n"),
+        Some(r#""diff_style": "unified", "theme": "light""#),
     );
     session.wait_for("unified");
     session.send(b"q");
@@ -482,7 +487,7 @@ fn an_agent_writes_the_walkthrough_while_the_diff_shows() {
     let mut session = start_generating(
         &repo,
         &claude,
-        Some("claude_effort = \"high\"\nwalkthrough_prompt = \"Answer in Korean.\"\n"),
+        Some(r#""effort": "high", "walkthrough_prompt": "Answer in Korean.""#),
     );
     session.wait_for("Writing a walkthrough with claude sonnet: thinking");
     // The stand-in answers once the test has seen it thinking.

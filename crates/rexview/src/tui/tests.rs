@@ -356,7 +356,7 @@ fn long_lines_scroll_sideways_to_their_end() {
 #[test]
 fn configured_keys_drive_actions_and_hints() {
     let config =
-        crate::config::parse("[keys]\nnext_file = [\"x\", \"ㅌ\"]\nhelp = \"\"\n").unwrap();
+        crate::config::parse(r#"{"keys": {"next_file": ["x", "ㅌ"], "help": ""}}"#).unwrap();
     let keymap = Keymap::new(&config.keys).unwrap();
     let mut app = App::new(
         review(),

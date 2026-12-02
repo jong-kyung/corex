@@ -1,0 +1,370 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://raw.githubusercontent.com/jong-kyung/rexview/main/crates/rexview/config.schema.json",
+  "title": "rexview settings",
+  "description": "rexview's config.jsonc, in $XDG_CONFIG_HOME/rexview or ~/.config/rexview. Every setting is optional.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "$schema": {
+      "type": "string",
+      "description": "The schema your editor checks this file against."
+    },
+    "diff_style": {
+      "enum": [
+        "split",
+        "unified"
+      ],
+      "default": "split",
+      "description": "The diff style rexview starts with."
+    },
+    "show_whitespace": {
+      "type": "boolean",
+      "default": false,
+      "description": "Whether diffs show whitespace-only changes, which also changes walkthrough hunk ids."
+    },
+    "theme": {
+      "enum": [
+        "auto",
+        "dark",
+        "light"
+      ],
+      "default": "auto",
+      "description": "The colors, where auto follows the terminal's background."
+    },
+    "agent": {
+      "enum": [
+        "codex",
+        "claude",
+        "pi"
+      ],
+      "default": "codex",
+      "description": "The agent that writes walkthroughs."
+    },
+    "model": {
+      "type": "string",
+      "description": "The agent's model: gpt-6.1-terra for Codex and sonnet for Claude Code unless set, and Pi's own choice for Pi, such as provider/model. Another agent picked on the command line doesn't use it."
+    },
+    "effort": {
+      "enum": [
+        "none",
+        "off",
+        "minimal",
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max",
+        "ultra"
+      ],
+      "description": "The agent's reasoning effort, or Pi's thinking level. Medium for Codex's default model, and the agent's own choice otherwise. Another agent picked on the command line doesn't use it."
+    },
+    "walkthrough_prompt": {
+      "type": "string",
+      "description": "Extra instructions for walkthroughs, such as \"Write in Korean.\""
+    },
+    "keys": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Key bindings. Each action takes one key or a list of keys, and listing an action replaces all of its default keys. An empty string or list unbinds it.",
+      "properties": {
+        "move_down": {
+          "$ref": "#/definitions/binding",
+          "description": "Move down, or select the next file.",
+          "default": [
+            "j",
+            "down"
+          ]
+        },
+        "move_up": {
+          "$ref": "#/definitions/binding",
+          "description": "Move up, or select the previous file.",
+          "default": [
+            "k",
+            "up"
+          ]
+        },
+        "scroll_left": {
+          "$ref": "#/definitions/binding",
+          "description": "Scroll the code left.",
+          "default": [
+            "h",
+            "left"
+          ]
+        },
+        "scroll_right": {
+          "$ref": "#/definitions/binding",
+          "description": "Scroll the code right.",
+          "default": [
+            "l",
+            "right"
+          ]
+        },
+        "half_page_down": {
+          "$ref": "#/definitions/binding",
+          "description": "Scroll half a page down.",
+          "default": "ctrl+d"
+        },
+        "half_page_up": {
+          "$ref": "#/definitions/binding",
+          "description": "Scroll half a page up.",
+          "default": "ctrl+u"
+        },
+        "page_down": {
+          "$ref": "#/definitions/binding",
+          "description": "Scroll a page down.",
+          "default": "pagedown"
+        },
+        "page_up": {
+          "$ref": "#/definitions/binding",
+          "description": "Scroll a page up.",
+          "default": "pageup"
+        },
+        "top": {
+          "$ref": "#/definitions/binding",
+          "description": "Jump to the top.",
+          "default": [
+            "g",
+            "home"
+          ]
+        },
+        "bottom": {
+          "$ref": "#/definitions/binding",
+          "description": "Jump to the bottom.",
+          "default": [
+            "G",
+            "end"
+          ]
+        },
+        "next_file": {
+          "$ref": "#/definitions/binding",
+          "description": "Next file or walkthrough stop.",
+          "default": "n"
+        },
+        "previous_file": {
+          "$ref": "#/definitions/binding",
+          "description": "Previous file or walkthrough stop.",
+          "default": "p"
+        },
+        "next_hunk": {
+          "$ref": "#/definitions/binding",
+          "description": "Next hunk.",
+          "default": "]"
+        },
+        "previous_hunk": {
+          "$ref": "#/definitions/binding",
+          "description": "Previous hunk.",
+          "default": "["
+        },
+        "next_chapter": {
+          "$ref": "#/definitions/binding",
+          "description": "Next walkthrough chapter.",
+          "default": "}"
+        },
+        "previous_chapter": {
+          "$ref": "#/definitions/binding",
+          "description": "Previous walkthrough chapter.",
+          "default": "{"
+        },
+        "toggle_view": {
+          "$ref": "#/definitions/binding",
+          "description": "Switch walkthrough and file tree.",
+          "default": "w"
+        },
+        "toggle_viewed": {
+          "$ref": "#/definitions/binding",
+          "description": "Mark the selected file or stop as viewed.",
+          "default": "v"
+        },
+        "toggle_collapse": {
+          "$ref": "#/definitions/binding",
+          "description": "Collapse or expand the file or card.",
+          "default": "z"
+        },
+        "regenerate": {
+          "$ref": "#/definitions/binding",
+          "description": "Write the walkthrough again.",
+          "default": "R"
+        },
+        "refresh": {
+          "$ref": "#/definitions/binding",
+          "description": "Read the changes again.",
+          "default": "r"
+        },
+        "ask": {
+          "$ref": "#/definitions/binding",
+          "description": "Ask the agent about the cursor's line.",
+          "default": "a"
+        },
+        "show_answer": {
+          "$ref": "#/definitions/binding",
+          "description": "Show the last answer again.",
+          "default": "A"
+        },
+        "switch_side": {
+          "$ref": "#/definitions/binding",
+          "description": "Move the cursor to the other side.",
+          "default": "o"
+        },
+        "comment": {
+          "$ref": "#/definitions/binding",
+          "description": "Comment on the cursor's line.",
+          "default": "c"
+        },
+        "edit_comment": {
+          "$ref": "#/definitions/binding",
+          "description": "Edit the draft under the cursor.",
+          "default": "e"
+        },
+        "edit_comment_externally": {
+          "$ref": "#/definitions/binding",
+          "description": "Edit the draft in $EDITOR.",
+          "default": "E"
+        },
+        "delete_comment": {
+          "$ref": "#/definitions/binding",
+          "description": "Delete the draft under the cursor.",
+          "default": "d"
+        },
+        "select_range": {
+          "$ref": "#/definitions/binding",
+          "description": "Select lines to comment on.",
+          "default": "V"
+        },
+        "send_comment": {
+          "$ref": "#/definitions/binding",
+          "description": "Send the draft as a comment now.",
+          "default": "P"
+        },
+        "submit_review": {
+          "$ref": "#/definitions/binding",
+          "description": "Submit a review of the pull request.",
+          "default": "S"
+        },
+        "toggle_diff_style": {
+          "$ref": "#/definitions/binding",
+          "description": "Switch split and unified.",
+          "default": "s"
+        },
+        "toggle_focus": {
+          "$ref": "#/definitions/binding",
+          "description": "Move between files and diff.",
+          "default": [
+            "tab",
+            "shift+tab"
+          ]
+        },
+        "select": {
+          "$ref": "#/definitions/binding",
+          "description": "Show the selected file.",
+          "default": "enter"
+        },
+        "help": {
+          "$ref": "#/definitions/binding",
+          "description": "Show this help.",
+          "default": "?"
+        },
+        "quit": {
+          "$ref": "#/definitions/binding",
+          "description": "Quit.",
+          "default": "q"
+        }
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "agent": {
+            "const": "codex"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "effort": {
+            "enum": [
+              "none",
+              "minimal",
+              "low",
+              "medium",
+              "high",
+              "xhigh",
+              "max",
+              "ultra"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "agent": {
+            "const": "claude"
+          }
+        },
+        "required": [
+          "agent"
+        ]
+      },
+      "then": {
+        "properties": {
+          "effort": {
+            "enum": [
+              "low",
+              "medium",
+              "high",
+              "xhigh",
+              "max"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "agent": {
+            "const": "pi"
+          }
+        },
+        "required": [
+          "agent"
+        ]
+      },
+      "then": {
+        "properties": {
+          "effort": {
+            "enum": [
+              "off",
+              "minimal",
+              "low",
+              "medium",
+              "high",
+              "xhigh",
+              "max"
+            ]
+          }
+        }
+      }
+    }
+  ],
+  "definitions": {
+    "binding": {
+      "description": "A key such as j, G, ctrl+d, or shift+tab, or a list of keys.",
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      ]
+    }
+  }
+}

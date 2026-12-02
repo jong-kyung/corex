@@ -1,4 +1,4 @@
-//! The user's `config.toml`, read from `$XDG_CONFIG_HOME/rexview` or `~/.config/rexview`.
+//! The user's `config.jsonc`, read from `$XDG_CONFIG_HOME/rexview` or `~/.config/rexview`.
 
 use std::collections::HashMap;
 use std::ffi::OsString;
@@ -15,6 +15,8 @@ use crate::tui::keys::Binding;
 #[derive(Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
+    #[serde(rename = "$schema")]
+    _schema: serde::de::IgnoredAny,
     /// The diff style rexview starts with.
     pub diff_style: DiffStyle,
     /// Whether diffs show whitespace-only changes. Off, as in Codiff, because it changes
@@ -23,12 +25,8 @@ pub struct Config {
     pub theme: Theme,
     /// The agent that writes walkthroughs, and the model and effort each one uses.
     pub agent: Agent,
-    pub codex_model: Option<String>,
-    pub codex_effort: Option<String>,
-    pub claude_model: Option<String>,
-    pub claude_effort: Option<String>,
-    pub pi_model: Option<String>,
-    pub pi_thinking: Option<String>,
+    pub model: Option<String>,
+    pub effort: Option<String>,
     /// Extra instructions for walkthroughs, such as the language to write in.
     pub walkthrough_prompt: Option<String>,
     /// Action names mapped to keys, in herdr's format.
@@ -70,27 +68,24 @@ impl Config {
         effort: Option<String>,
     ) -> Result<Settings> {
         let agent = agent.unwrap_or(self.agent);
+        // The settings' model and effort are their agent's, so another agent ignores them.
+        let (model, effort) = if agent == self.agent {
+            (
+                model.or_else(|| self.model.clone()),
+                effort.or_else(|| self.effort.clone()),
+            )
+        } else {
+            (model, effort)
+        };
         let (model, effort) = match agent {
             Agent::Codex => {
-                let model = model
-                    .or_else(|| self.codex_model.clone())
-                    .unwrap_or_else(|| CODEX_MODEL.to_owned());
+                let model = model.unwrap_or_else(|| CODEX_MODEL.to_owned());
                 // Codiff knows other models' efforts, and leaves the rest to Codex.
-                let effort = effort
-                    .or_else(|| self.codex_effort.clone())
-                    .or_else(|| (model == CODEX_MODEL).then(|| "medium".to_owned()));
+                let effort = effort.or_else(|| (model == CODEX_MODEL).then(|| "medium".to_owned()));
                 (Some(model), effort)
             }
-            Agent::Claude => (
-                model
-                    .or_else(|| self.claude_model.clone())
-                    .or(Some("sonnet".into())),
-                effort.or_else(|| self.claude_effort.clone()),
-            ),
-            Agent::Pi => (
-                model.or_else(|| self.pi_model.clone()),
-                effort.or_else(|| self.pi_thinking.clone()),
-            ),
+            Agent::Claude => (model.or(Some("sonnet".into())), effort),
+            Agent::Pi => (model, effort),
         };
         if let Some(effort) = &effort
             && !agent.efforts().contains(&effort.as_str())
@@ -119,7 +114,7 @@ pub fn path(xdg_config_home: Option<OsString>, home: Option<OsString>) -> Option
         home.filter(|home| !home.is_empty())
             .map(|home| Path::new(&home).join(".config"))
     })?;
-    Some(base.join("rexview").join("config.toml"))
+    Some(base.join("rexview").join("config.jsonc"))
 }
 
 /// The config file for this process's environment.
@@ -143,7 +138,18 @@ pub fn load(path: &Path) -> Result<Config> {
 }
 
 pub fn parse(text: &str) -> Result<Config> {
-    Ok(toml::from_str(text)?)
+    let mut json = text.as_bytes().to_vec();
+    json_strip_comments::strip_slice(&mut json).context("a / that doesn't start a comment")?;
+    // It blanks a block comment's line breaks too, which would move errors up.
+    for (byte, original) in json.iter_mut().zip(text.bytes()) {
+        if original == b'\n' {
+            *byte = original;
+        }
+    }
+    if json.iter().all(u8::is_ascii_whitespace) {
+        return Ok(Config::default());
+    }
+    Ok(serde_json::from_slice(&json)?)
 }
 
 #[cfg(test)]
@@ -156,15 +162,15 @@ mod tests {
             |xdg: Option<&str>, home: Option<&str>| path(xdg.map(Into::into), home.map(Into::into));
         assert_eq!(
             path(Some("/xdg"), Some("/home/me")),
-            Some("/xdg/rexview/config.toml".into())
+            Some("/xdg/rexview/config.jsonc".into())
         );
         assert_eq!(
             path(Some("relative"), Some("/home/me")),
-            Some("/home/me/.config/rexview/config.toml".into())
+            Some("/home/me/.config/rexview/config.jsonc".into())
         );
         assert_eq!(
             path(Some(""), Some("/home/me")),
-            Some("/home/me/.config/rexview/config.toml".into())
+            Some("/home/me/.config/rexview/config.jsonc".into())
         );
         assert_eq!(path(None, None), None);
     }
@@ -172,12 +178,13 @@ mod tests {
     #[test]
     fn reads_keys_like_herdr() {
         let config = parse(
-            r#"
-            # Each action takes one key or a list.
-            [keys]
-            next_file = ["n", "f"]
-            quit = "q"
-            "#,
+            r#"{
+              // Each action takes one key or a list.
+              "keys": {
+                "next_file": ["n", "f"],
+                "quit": "q", /* a trailing comma is fine */
+              },
+            }"#,
         )
         .unwrap();
         assert_eq!(
@@ -186,18 +193,19 @@ mod tests {
         );
         assert_eq!(config.keys["quit"], Binding::One("q".into()));
         assert!(
-            parse("[ui]\ntheme = \"dark\"\n")
+            parse(r#"{"ui": {"theme": "dark"}}"#)
                 .unwrap_err()
                 .to_string()
                 .contains("unknown field")
         );
-        assert!(parse("").unwrap().keys.is_empty());
+        assert!(parse("// nothing yet\n").unwrap().keys.is_empty());
     }
 
     #[test]
     fn reads_display_settings() {
         let config =
-            parse("diff_style = \"unified\"\nshow_whitespace = true\ntheme = \"light\"\n").unwrap();
+            parse(r#"{"diff_style": "unified", "show_whitespace": true, "theme": "light"}"#)
+                .unwrap();
         assert_eq!(config.diff_style, DiffStyle::Unified);
         assert!(config.show_whitespace);
         assert_eq!(config.theme.mode(), Some(Mode::Light));
@@ -207,16 +215,18 @@ mod tests {
         assert!(!defaults.show_whitespace);
         assert_eq!(defaults.theme.mode(), None);
 
-        let error = format!("{:#}", parse("theme = \"blue\"\n").unwrap_err());
+        let error = parse("// settings\n{\n  /* the\n  colors */ \"theme\": \"blue\"\n}")
+            .unwrap_err()
+            .to_string();
         assert!(error.contains("unknown variant `blue`"), "{error}");
+        assert!(error.contains("line 4 column"), "{error}");
+        let error = parse("{ / }").unwrap_err().to_string();
+        assert!(error.contains("doesn't start a comment"), "{error}");
     }
 
     #[test]
     fn the_command_line_overrides_agent_settings() {
-        let config = parse(
-            "agent = \"pi\"\npi_model = \"gpt\"\npi_thinking = \"low\"\nclaude_effort = \"high\"\n",
-        )
-        .unwrap();
+        let config = parse(r#"{"agent": "pi", "model": "gpt", "effort": "low"}"#).unwrap();
         let settings = |agent, model: Option<&str>, effort: Option<&str>| {
             config.agent_settings(agent, model.map(Into::into), effort.map(Into::into))
         };
@@ -230,10 +240,21 @@ mod tests {
             (pi.model.as_deref(), pi.effort.as_deref()),
             (Some("other"), Some("off"))
         );
+        let pi = settings(Some(Agent::Pi), None, None).unwrap();
+        assert_eq!(
+            (pi.model.as_deref(), pi.effort.as_deref()),
+            (Some("gpt"), Some("low"))
+        );
+        // Pi's model and thinking level aren't Claude's.
         let claude = settings(Some(Agent::Claude), None, None).unwrap();
         assert_eq!(
             (claude.model.as_deref(), claude.effort.as_deref()),
-            (Some("sonnet"), Some("high"))
+            (Some("sonnet"), None)
+        );
+        let claude = settings(Some(Agent::Claude), Some("opus"), Some("max")).unwrap();
+        assert_eq!(
+            (claude.model.as_deref(), claude.effort.as_deref()),
+            (Some("opus"), Some("max"))
         );
 
         let error = settings(Some(Agent::Claude), None, Some("off"))
@@ -243,7 +264,7 @@ mod tests {
             error.contains("claude does not take the effort \"off\""),
             "{error}"
         );
-        assert!(parse("agent = \"opencode\"\n").is_err());
+        assert!(parse(r#"{"agent": "opencode"}"#).is_err());
     }
 
     #[test]
@@ -265,10 +286,98 @@ mod tests {
             (other.model.as_deref(), other.effort),
             (Some("gpt-5.5"), None)
         );
-        let chosen = settings("codex_model = \"gpt-5.5\"\ncodex_effort = \"high\"\n", None);
+        let chosen = settings(r#"{"model": "gpt-5.5", "effort": "high"}"#, None);
         assert_eq!(
             (chosen.model.as_deref(), chosen.effort.as_deref()),
             (Some("gpt-5.5"), Some("high"))
         );
+    }
+
+    #[test]
+    fn the_schema_matches_the_settings() {
+        use crate::tui::keys::{Action, Keymap};
+        use clap::ValueEnum;
+        use serde::Deserialize;
+        use serde_json::{Value, json};
+
+        fn sorted<S: ToString>(items: impl IntoIterator<Item = S>) -> Vec<String> {
+            let mut items: Vec<String> = items.into_iter().map(|item| item.to_string()).collect();
+            items.sort();
+            items
+        }
+        let schema: Value = serde_json::from_str(include_str!("../config.schema.json")).unwrap();
+        let settings = &schema["properties"];
+        let names = |object: &Value| sorted(object.as_object().unwrap().keys());
+        let serde_expects = |text: &str| {
+            let error = parse(text).unwrap_err().to_string();
+            sorted(error.split('`').skip(3).step_by(2))
+        };
+        let choices = |setting: &Value| {
+            sorted(
+                setting["enum"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|choice| choice.as_str().unwrap()),
+            )
+        };
+
+        assert_eq!(names(settings), serde_expects(r#"{"?": 0}"#));
+        for name in ["diff_style", "theme", "agent"] {
+            assert_eq!(
+                choices(&settings[name]),
+                serde_expects(&json!({ name: "?" }).to_string()),
+                "{name}"
+            );
+        }
+        for name in ["diff_style", "show_whitespace", "theme", "agent"] {
+            let config = parse(&json!({ name: settings[name]["default"] }).to_string()).unwrap();
+            assert_eq!(
+                format!("{config:?}"),
+                format!("{:?}", Config::default()),
+                "{name}"
+            );
+        }
+        let efforts: std::collections::BTreeSet<&str> = Agent::value_variants()
+            .iter()
+            .flat_map(|agent| agent.efforts().iter().copied())
+            .collect();
+        assert_eq!(choices(&settings["effort"]), sorted(efforts));
+        // Each agent narrows the efforts to its own.
+        for (rule, agent) in schema["allOf"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .zip(Agent::value_variants())
+        {
+            assert_eq!(rule["if"]["properties"]["agent"]["const"], agent.name());
+            assert_eq!(
+                choices(&rule["then"]["properties"]["effort"]),
+                sorted(agent.efforts()),
+                "{}",
+                agent.name()
+            );
+        }
+
+        let keys = &settings["keys"]["properties"];
+        assert_eq!(
+            names(keys),
+            sorted(Action::ALL.iter().map(|action| action.name()))
+        );
+        let keymap = Keymap::default();
+        for action in Action::ALL {
+            let key = &keys[action.name()];
+            let default = match Binding::deserialize(&key["default"]).unwrap() {
+                Binding::One(key) => vec![key],
+                Binding::Many(keys) => keys,
+            };
+            assert_eq!(default, keymap.labels(action), "{}", action.name());
+            let description = key["description"].as_str().unwrap().to_lowercase();
+            assert!(
+                description.starts_with(&action.description().to_lowercase()),
+                "{}",
+                action.name()
+            );
+        }
     }
 }

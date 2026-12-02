@@ -220,7 +220,7 @@ impl Home {
     fn new() -> Self {
         let dir = TempDir::new().unwrap();
         for file in [
-            "config/rexview/config.toml",
+            "config/rexview/config.jsonc",
             "state/rexview/drafts.json",
             "cache/rexview/walkthroughs/w.json",
             "rex/rexview.lua",
@@ -350,7 +350,7 @@ fn implode_leaves_homebrews_rexview_to_homebrew() {
 #[test]
 fn implode_takes_xdg_directories_that_are_one() {
     let home = Home::new();
-    for file in ["shared/rexview/config.toml", "shared/rexview/drafts.json"] {
+    for file in ["shared/rexview/config.jsonc", "shared/rexview/drafts.json"] {
         std::fs::create_dir_all(home.path(file).parent().unwrap()).unwrap();
         std::fs::write(home.path(file), "").unwrap();
     }
