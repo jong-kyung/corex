@@ -1,7 +1,8 @@
-//! `rexview install` and `rexview uninstall`: the Rex action that opens and closes rexview.
+//! `rexview install` and `rexview uninstall`: the Rex actions that open and close rexview,
+//! and the skill that has an agent open its walkthroughs in rexview.
 //!
 //! Rex's `init.lua` requires `rexview.lua`, which holds the reviewer's settings and is
-//! written once, and which requires `rexview_open.lua`, the action, written anew each
+//! written once, and which requires `rexview_open.lua`, the actions, written anew each
 //! time with the path of this rexview.
 
 use std::io::{ErrorKind, IsTerminal, Write};
@@ -9,6 +10,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use anyhow::{Context, Result, bail};
+
+use crate::agent::Agent;
 
 const REQUIRE: &str = r#"require("rexview")"#;
 const SETTINGS: &str = "rexview.lua";
@@ -18,6 +21,49 @@ const ACTION_LUA: &str = include_str!("rex/rexview_open.lua");
 /// How the files rexview writes start, which tells them from files someone else wrote.
 const SETTINGS_MARK: &str = "-- \"rexview install\" wrote this file.";
 const ACTION_MARK: &str = "-- rexview writes this file.";
+const SKILL: &str = include_str!("skill/SKILL.md");
+const SKILL_MARK: &str = "<!-- \"rexview install\" wrote this skill.";
+
+fn env_or_home(variable: &str, default: &str) -> Option<PathBuf> {
+    std::env::var_os(variable)
+        .filter(|directory| !directory.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| std::env::home_dir().map(|home| home.join(default)))
+}
+
+fn claude_settings() -> Option<PathBuf> {
+    env_or_home("CLAUDE_CONFIG_DIR", ".claude")
+}
+
+/// The agents that are installed, as each keeps a directory of its settings.
+fn installed_agents() -> Vec<Agent> {
+    [
+        (Agent::Pi, env_or_home("PI_CODING_AGENT_DIR", ".pi/agent")),
+        (Agent::Claude, claude_settings()),
+        (Agent::Codex, env_or_home("CODEX_HOME", ".codex")),
+    ]
+    .into_iter()
+    .filter(|(_, settings)| settings.as_deref().is_some_and(Path::is_dir))
+    .map(|(agent, _)| agent)
+    .collect()
+}
+
+/// The skill's directory among the skills that agents share, which Pi and Codex read.
+fn shared_skill() -> Option<PathBuf> {
+    std::env::home_dir().map(|home| home.join(".agents/skills/rexview"))
+}
+
+/// Where Claude Code, which reads only its own skills, finds the skill through a link.
+fn claude_link() -> Option<PathBuf> {
+    claude_settings().map(|settings| settings.join("skills/rexview"))
+}
+
+fn leads_to(path: &Path, to: &Path) -> bool {
+    match (std::fs::canonicalize(path), std::fs::canonicalize(to)) {
+        (Ok(path), Ok(to)) => path == to,
+        _ => false,
+    }
+}
 
 /// Rex's configuration file: `REX_CONFIG`, or `rex/init.lua` in the configuration
 /// directory, as the Rex server reads it.
@@ -25,11 +71,8 @@ fn init_path() -> Result<PathBuf> {
     if let Some(path) = std::env::var_os("REX_CONFIG").filter(|path| !path.is_empty()) {
         return Ok(PathBuf::from(path));
     }
-    let base = std::env::var_os("XDG_CONFIG_HOME")
-        .filter(|path| !path.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| std::env::home_dir().map(|home| home.join(".config")))
-        .context("Could not find the home directory.")?;
+    let base =
+        env_or_home("XDG_CONFIG_HOME", ".config").context("Could not find the home directory.")?;
     Ok(base.join("rex").join("init.lua"))
 }
 
@@ -186,6 +229,145 @@ pub fn install() -> Result<()> {
     println!(
         "Press shift+cmd+r, or run \"Toggle rexview\" from the command palette, to open rexview."
     );
+    install_skills()
+}
+
+fn and_list(names: &[&str]) -> String {
+    match names {
+        [] => String::new(),
+        [one] => (*one).to_owned(),
+        [first, second] => format!("{first} and {second}"),
+        [rest @ .., last] => format!("{}, and {last}", rest.join(", ")),
+    }
+}
+
+fn ask(question: &str) -> Result<Option<String>> {
+    print!("{question}");
+    std::io::stdout().flush()?;
+    let mut answer = String::new();
+    match std::io::stdin().read_line(&mut answer)? {
+        0 => Ok(None),
+        _ => Ok(Some(answer.trim().to_owned())),
+    }
+}
+
+/// Removes `path`, which may be gone already.
+fn remove(path: &Path) -> Result<()> {
+    match std::fs::remove_file(path) {
+        Err(error) if error.kind() != ErrorKind::NotFound => {
+            Err(error).with_context(|| format!("Could not remove {}", path.display()))
+        }
+        _ => Ok(()),
+    }
+}
+
+/// The skill rexview wrote, and Claude Code's link to it if rexview made one.
+struct RexviewSkill {
+    file: PathBuf,
+    link: Option<PathBuf>,
+}
+
+fn rexview_skill() -> Result<Option<RexviewSkill>> {
+    let Some(directory) = shared_skill() else {
+        return Ok(None);
+    };
+    let file = directory.join("SKILL.md");
+    if !read(&file)?.contains(SKILL_MARK) {
+        return Ok(None);
+    }
+    let link = claude_link().filter(|link| link.is_symlink() && leads_to(link, &directory));
+    Ok(Some(RexviewSkill { file, link }))
+}
+
+fn install_skills() -> Result<()> {
+    let installed = installed_agents();
+    if installed.is_empty() {
+        return Ok(());
+    }
+    let Some(directory) = shared_skill() else {
+        return Ok(());
+    };
+    let skill = directory.join("SKILL.md");
+    let text = read(&skill)?;
+    let names = and_list(
+        &installed
+            .iter()
+            .map(|agent| agent.label())
+            .collect::<Vec<_>>(),
+    );
+    if text.contains(SKILL_MARK) {
+        write(&skill, SKILL)?;
+        println!("updated the rexview skill in {}", skill.display());
+    } else if !text.is_empty() {
+        println!("left {}, which isn't rexview's", skill.display());
+        return Ok(());
+    } else if !std::io::stdin().is_terminal() {
+        println!(
+            "Run rexview install in a terminal to add the rexview skill for {names}, which opens their walkthroughs in rexview."
+        );
+        return Ok(());
+    } else {
+        let question = format!(
+            "Add the rexview skill for {names}, which opens their walkthroughs in rexview? [Y/n] "
+        );
+        if !matches!(
+            ask(&question)?.as_deref(),
+            Some("" | "y" | "Y" | "yes" | "Yes")
+        ) {
+            println!("left {names} without the rexview skill");
+            return Ok(());
+        }
+        std::fs::create_dir_all(&directory)
+            .with_context(|| format!("Could not create {}", directory.display()))?;
+        write(&skill, SKILL)?;
+        println!("added the rexview skill for {names} in {}", skill.display());
+    }
+    if installed.contains(&Agent::Claude)
+        && let Some(link) = claude_link()
+    {
+        link_for_claude(&link, &directory)?;
+    }
+    Ok(())
+}
+
+fn link_for_claude(link: &Path, directory: &Path) -> Result<()> {
+    // Claude Code's skills may be the shared ones already.
+    if leads_to(link, directory) {
+        return Ok(());
+    }
+    if std::fs::symlink_metadata(link).is_ok() {
+        println!("left {}, which isn't rexview's", link.display());
+        return Ok(());
+    }
+    if let Some(parent) = link.parent() {
+        std::fs::create_dir_all(parent)
+            .with_context(|| format!("Could not create {}", parent.display()))?;
+    }
+    std::os::unix::fs::symlink(directory, link).with_context(|| {
+        format!(
+            "Could not link {} to {}",
+            link.display(),
+            directory.display()
+        )
+    })?;
+    println!("linked {} to the skill for Claude Code", link.display());
+    Ok(())
+}
+
+/// Removes the skill, with its directory unless something else is in it, and its link.
+fn remove_skill(skill: Option<&RexviewSkill>) -> Result<()> {
+    let Some(RexviewSkill { file, link }) = skill else {
+        return Ok(());
+    };
+    remove(file)?;
+    if let Some(directory) = file.parent() {
+        let _ = std::fs::remove_dir(directory);
+    }
+    println!("removed {}", file.display());
+    if let Some(link) = link {
+        remove(link)?;
+        println!("removed {}", link.display());
+    }
     Ok(())
 }
 
@@ -193,9 +375,9 @@ pub fn uninstall() -> Result<()> {
     for left in remove_from_rex(&init_path()?)? {
         println!("left {}, which isn't rexview's", left.display());
     }
-    println!("removed the rexview action, its key, and its settings from Rex");
+    println!("removed the rexview actions, the key, and the settings from Rex");
     reload();
-    Ok(())
+    remove_skill(rexview_skill()?.as_ref())
 }
 
 /// Removes the line that requires rexview first, so a failure never leaves Rex
@@ -214,12 +396,7 @@ fn remove_from_rex(init: &Path) -> Result<Vec<PathBuf>> {
             left.push(path);
             continue;
         }
-        match std::fs::remove_file(&path) {
-            Err(error) if error.kind() != ErrorKind::NotFound => {
-                return Err(error).with_context(|| format!("Could not remove {}", path.display()));
-            }
-            _ => {}
-        }
+        remove(&path)?;
     }
     Ok(left)
 }
@@ -307,6 +484,7 @@ pub fn implode(yes: bool) -> Result<()> {
         }
         directories
     });
+    let skill = rexview_skill()?;
     let Running {
         invoked,
         file: running,
@@ -316,10 +494,16 @@ pub fn implode(yes: bool) -> Result<()> {
 
     println!("rexview implode removes:");
     if in_rex {
-        println!("  the rexview action in Rex, beside {}", init.display());
+        println!("  the rexview actions in Rex, beside {}", init.display());
     }
     for (what, directory) in &directories {
         println!("  {what}: {}", directory.display());
+    }
+    if let Some(RexviewSkill { file, link }) = &skill {
+        println!("  the rexview skill: {}", file.display());
+        if let Some(link) = link {
+            println!("  Claude Code's link to it: {}", link.display());
+        }
     }
     if build {
         println!(
@@ -340,11 +524,8 @@ pub fn implode(yes: bool) -> Result<()> {
                 "Nothing was removed. Run `rexview implode --yes` to remove it all without asking."
             );
         }
-        print!("Type boom to remove them, or anything else to cancel: ");
-        std::io::stdout().flush()?;
-        let mut answer = String::new();
-        std::io::stdin().read_line(&mut answer)?;
-        if answer.trim() != "boom" {
+        if ask("Type boom to remove them, or anything else to cancel: ")?.as_deref() != Some("boom")
+        {
             println!("Cancelled. Nothing was removed.");
             return Ok(());
         }
@@ -360,6 +541,7 @@ pub fn implode(yes: bool) -> Result<()> {
         std::fs::remove_dir_all(directory)
             .with_context(|| format!("Could not remove {}", directory.display()))?;
     }
+    remove_skill(skill.as_ref())?;
     if !build && !brewed {
         if invoked != running && invoked.is_symlink() {
             std::fs::remove_file(&invoked)

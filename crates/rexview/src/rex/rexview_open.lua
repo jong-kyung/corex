@@ -73,6 +73,27 @@ local function ask_target()
   return words(text)
 end
 
+local function check_placement(placement)
+  if not PLACEMENTS[placement] then
+    error("unknown placement " .. tostring(placement)
+      .. "; use overlay, tab, split, or zoomed", 0)
+  end
+end
+
+-- The arguments to start with, less -w when the words give a walkthrough file, which
+-- rexview takes in place of writing one.
+local function without_walkthrough_flag(args, words)
+  local file = false
+  for _, word in ipairs(words) do
+    if word == "--walkthrough-file" or word:sub(1, 19) == "--walkthrough-file=" then file = true end
+  end
+  local kept = {}
+  for _, arg in ipairs(args) do
+    if not (file and (arg == "-w" or arg == "--walkthrough")) then table.insert(kept, arg) end
+  end
+  return kept
+end
+
 local function open(ctx, opts, words)
   local cwd
   if ctx.block_id ~= nil then
@@ -80,7 +101,9 @@ local function open(ctx, opts, words)
     cwd = (p.foreground or {}).cwd or (p.child or {}).cwd
   end
   local command = { BIN }
-  for _, arg in ipairs(opts.args) do table.insert(command, arg) end
+  for _, arg in ipairs(without_walkthrough_flag(opts.args, words)) do
+    table.insert(command, arg)
+  end
   for _, word in ipairs(words) do table.insert(command, word) end
   -- The shell flavor gives rexview the login environment, such as EDITOR and PATH.
   -- A rexview that fails within a minute, such as outside a repository, leaves
@@ -128,15 +151,24 @@ return function(settings)
     direction = settings.direction or "right",
     args = settings.args or {},
   }
-  if not PLACEMENTS[opts.placement] then
-    error("unknown placement " .. tostring(opts.placement)
-      .. "; use overlay, tab, split, or zoomed", 0)
-  end
+  check_placement(opts.placement)
   if not DIRECTIONS[opts.direction] then
     error("unknown direction " .. tostring(opts.direction) .. "; use right or down", 0)
   end
   if type(opts.args) ~= "table" then
     error("args must be a list, as in: args = { \"-w\" }", 0)
+  end
+
+  local function close(ctx, ids)
+    for _, id in ipairs(ids) do
+      must(rex.call("block.close", { session_id = ctx.session_id, block_id = id }))
+    end
+  end
+
+  local function opts_for(args)
+    local placement = args.placement or opts.placement
+    check_placement(placement)
+    return { placement = placement, direction = opts.direction, args = opts.args }
   end
 
   rex.action{
@@ -149,16 +181,10 @@ return function(settings)
     run = function(ctx, args)
       local ids = opened()
       if #ids > 0 then
-        for _, id in ipairs(ids) do
-          must(rex.call("block.close", { session_id = ctx.session_id, block_id = id }))
-        end
+        close(ctx, ids)
         return { closed = ids }
       end
-      local placement = args.placement or opts.placement
-      if not PLACEMENTS[placement] then
-        error("unknown placement " .. tostring(placement)
-          .. "; use overlay, tab, split, or zoomed", 0)
-      end
+      local options = opts_for(args)
       local target
       if args.target ~= nil then
         target = words(args.target)
@@ -166,11 +192,26 @@ return function(settings)
         target = ask_target()
         if target == nil then return end
       end
-      return open(ctx, {
-        placement = placement,
-        direction = opts.direction,
-        args = opts.args,
-      }, target)
+      return open(ctx, options, target)
+    end,
+  }
+
+  rex.action{
+    name = "rexview_open",
+    title = "Open rexview",
+    description = "Review changes, in place of a review rexview already shows",
+    category = "rexview",
+    keywords = "diff review git pull request walkthrough agent",
+    args = { placement = "string?", target = "string?" },
+    run = function(ctx, args)
+      local options = opts_for(args)
+      local target = words(args.target or "")
+      -- The new review opens first, so the block it was asked from, which may be the
+      -- review it replaces, can still tell where to open it.
+      local ids = opened()
+      local result = open(ctx, options, target)
+      close(ctx, ids)
+      return result
     end,
   }
   if key then rex.bind(key, "rexview_toggle") end

@@ -7,13 +7,22 @@ use std::process::{Command, Output};
 
 use tempfile::TempDir;
 
+/// The line that marks a skill as rexview's.
+const OURS: &str = "<!-- \"rexview install\" wrote this skill. -->";
+
 fn rexview(config: &Path, rex: &Path, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_rexview"))
-        .args(args)
-        .env("REX_CONFIG", config.join("init.lua"))
-        .env("REXVIEW_REX_PATH", rex)
-        .output()
-        .unwrap()
+    rexview_with_init(&config.join("init.lua"), rex, args)
+}
+
+fn sandbox_agents(command: &mut Command, directory: &Path) {
+    command.env("HOME", directory.join("home"));
+    for (variable, agent) in [
+        ("PI_CODING_AGENT_DIR", "pi"),
+        ("CLAUDE_CONFIG_DIR", "claude"),
+        ("CODEX_HOME", "codex"),
+    ] {
+        command.env(variable, directory.join(agent));
+    }
 }
 
 fn fake_rex(dir: &Path) -> std::path::PathBuf {
@@ -76,12 +85,13 @@ fn install_keeps_the_settings_and_uninstall_removes_everything() {
 
 /// Runs rexview with `REX_CONFIG` at `init` itself.
 fn rexview_with_init(init: &Path, rex: &Path, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_rexview"))
+    let mut command = Command::new(env!("CARGO_BIN_EXE_rexview"));
+    command
         .args(args)
         .env("REX_CONFIG", init)
-        .env("REXVIEW_REX_PATH", rex)
-        .output()
-        .unwrap()
+        .env("REXVIEW_REX_PATH", rex);
+    sandbox_agents(&mut command, &init.with_file_name("agents"));
+    command.output().unwrap()
 }
 
 #[test]
@@ -171,12 +181,13 @@ fn install_keeps_the_link_rexview_was_run_by() {
     let line = format!("local BIN = \"{}\"\n", link.display());
 
     // Run by its path, and found on PATH.
-    let output = Command::new(&link)
+    let mut command = Command::new(&link);
+    command
         .arg("install")
         .env("REX_CONFIG", config.path().join("init.lua"))
-        .env("REXVIEW_REX_PATH", &rex)
-        .output()
-        .unwrap();
+        .env("REXVIEW_REX_PATH", &rex);
+    sandbox_agents(&mut command, &config.path().join("agents"));
+    let output = command.output().unwrap();
     assert!(output.status.success(), "{output:?}");
     assert!(read(&config.path().join("rexview_open.lua")).contains(&line));
     std::fs::remove_file(config.path().join("rexview_open.lua")).unwrap();
@@ -185,13 +196,14 @@ fn install_keeps_the_link_rexview_was_run_by() {
         bin.path().display(),
         std::env::var("PATH").unwrap()
     );
-    let output = Command::new("rexview")
+    let mut command = Command::new("rexview");
+    command
         .arg("install")
         .env("PATH", path)
         .env("REX_CONFIG", config.path().join("init.lua"))
-        .env("REXVIEW_REX_PATH", &rex)
-        .output()
-        .unwrap();
+        .env("REXVIEW_REX_PATH", &rex);
+    sandbox_agents(&mut command, &config.path().join("agents"));
+    let output = command.output().unwrap();
     assert!(output.status.success(), "{output:?}");
     assert!(read(&config.path().join("rexview_open.lua")).contains(&line));
 }
@@ -259,6 +271,9 @@ impl Home {
             .env("XDG_CACHE_HOME", self.path("cache"))
             .env("REX_CONFIG", self.path("rex/init.lua"))
             .env("REXVIEW_REX_PATH", fake_rex(&self.path("bin")))
+            .env_remove("PI_CODING_AGENT_DIR")
+            .env_remove("CLAUDE_CONFIG_DIR")
+            .env_remove("CODEX_HOME")
             .envs(env.iter().map(|(name, path)| (name, self.path(path))))
             .stdin(std::process::Stdio::null());
         // On Linux a copy just written can't run while another test's fork still holds
@@ -289,6 +304,11 @@ fn implode_removes_rexview_and_everything_it_keeps() {
     let rexview = home.copy_rexview("local/rexview");
     let link = home.path("bin/rexview");
     std::os::unix::fs::symlink(&rexview, &link).unwrap();
+    let skill = home.path("home/.agents/skills/rexview");
+    std::fs::create_dir_all(&skill).unwrap();
+    std::fs::write(skill.join("SKILL.md"), OURS).unwrap();
+    std::fs::create_dir_all(home.path("home/.claude/skills")).unwrap();
+    std::os::unix::fs::symlink(&skill, home.path("home/.claude/skills/rexview")).unwrap();
 
     let output = home.run(&link, &["implode", "--yes"]);
     assert!(output.status.success(), "{output:?}");
@@ -298,6 +318,8 @@ fn implode_removes_rexview_and_everything_it_keeps() {
         "cache/rexview",
         "rex/rexview.lua",
         "rex/rexview_open.lua",
+        "home/.agents/skills/rexview",
+        "home/.claude/skills/rexview",
     ] {
         assert!(!home.path(gone).exists(), "{gone} is gone");
     }
@@ -454,4 +476,101 @@ fn install_keeps_a_link_whose_file_is_gone_and_says_so() {
     assert!(init.is_symlink(), "the link stays");
     assert!(!target.exists());
     assert!(!config.path().join("rexview_open.lua").exists());
+}
+
+#[test]
+fn install_offers_the_skill_only_in_a_terminal_and_keeps_its_own_up_to_date() {
+    let config = TempDir::new().unwrap();
+    let bin = TempDir::new().unwrap();
+    let rex = fake_rex(bin.path());
+    let agents = config.path().join("agents");
+    for agent in ["pi", "claude"] {
+        std::fs::create_dir_all(agents.join(agent)).unwrap();
+    }
+    let output = rexview(config.path(), &rex, &["install"]);
+    assert!(output.status.success(), "{output:?}");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains(
+            "Run rexview install in a terminal to add the rexview skill for Pi and Claude Code,"
+        ),
+        "{stdout}"
+    );
+    let shared = agents.join("home/.agents/skills/rexview");
+    assert!(!shared.exists() && !agents.join("codex").exists());
+
+    std::fs::create_dir_all(&shared).unwrap();
+    std::fs::write(shared.join("SKILL.md"), OURS).unwrap();
+    let output = rexview(config.path(), &rex, &["install"]);
+    assert!(output.status.success(), "{output:?}");
+    assert!(String::from_utf8_lossy(&output.stdout).contains("updated the rexview skill in"));
+    let skill = read(&shared.join("SKILL.md"));
+    assert!(skill.starts_with("---\nname: rexview\n") && skill.contains("rex do rexview_open"));
+    let link = agents.join("claude/skills/rexview");
+    assert_eq!(std::fs::read_link(&link).unwrap(), shared);
+
+    std::fs::write(shared.join("notes.md"), "").unwrap();
+    let output = rexview(config.path(), &rex, &["uninstall"]);
+    assert!(output.status.success(), "{output:?}");
+    assert!(!shared.join("SKILL.md").exists() && shared.join("notes.md").exists());
+    assert!(!link.is_symlink());
+}
+
+#[test]
+fn install_leaves_a_skill_of_the_same_name_that_isnt_rexviews() {
+    let config = TempDir::new().unwrap();
+    let bin = TempDir::new().unwrap();
+    let rex = fake_rex(bin.path());
+    let agents = config.path().join("agents");
+    let shared = agents.join("home/.agents/skills/rexview");
+    let link = agents.join("claude/skills/rexview");
+    std::fs::create_dir_all(&shared).unwrap();
+    std::fs::create_dir_all(&link).unwrap();
+    std::fs::write(shared.join("SKILL.md"), "theirs").unwrap();
+    let output = rexview(config.path(), &rex, &["install"]);
+    assert!(output.status.success(), "{output:?}");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains(&format!(
+            "left {}, which isn't rexview's",
+            shared.join("SKILL.md").display()
+        )),
+        "{stdout}"
+    );
+    assert_eq!(read(&shared.join("SKILL.md")), "theirs");
+
+    std::fs::write(shared.join("SKILL.md"), OURS).unwrap();
+    let output = rexview(config.path(), &rex, &["install"]);
+    assert!(output.status.success(), "{output:?}");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains(&format!("left {}, which isn't rexview's", link.display())),
+        "{stdout}"
+    );
+    assert!(link.is_dir() && !link.is_symlink());
+}
+
+#[test]
+fn a_skill_reached_through_claude_codes_skills_is_linked_and_removed_once() {
+    let config = TempDir::new().unwrap();
+    let bin = TempDir::new().unwrap();
+    let rex = fake_rex(bin.path());
+    let agents = config.path().join("agents");
+    let shared = agents.join("home/.agents/skills");
+    std::fs::create_dir_all(shared.join("rexview")).unwrap();
+    std::fs::create_dir(agents.join("claude")).unwrap();
+    std::os::unix::fs::symlink(&shared, agents.join("claude/skills")).unwrap();
+    std::fs::write(shared.join("rexview/SKILL.md"), OURS).unwrap();
+    let output = rexview(config.path(), &rex, &["install"]);
+    assert!(output.status.success(), "{output:?}");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        !stdout.contains("linked") && !stdout.contains("isn't rexview's"),
+        "{stdout}"
+    );
+    let output = rexview(config.path(), &rex, &["uninstall"]);
+    assert!(output.status.success(), "{output:?}");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(!stdout.contains("claude"), "{stdout}");
+    assert!(!shared.join("rexview").exists() && agents.join("claude/skills").is_symlink());
 }

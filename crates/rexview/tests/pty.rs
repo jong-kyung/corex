@@ -108,6 +108,14 @@ impl Session {
         command.env_remove("VISUAL");
         // Walkthroughs are cached under the config home unless a test shares a cache.
         command.env("XDG_CACHE_HOME", config_home.path().join("cache"));
+        command.env("HOME", config_home.path().join("home"));
+        for (variable, agent) in [
+            ("PI_CODING_AGENT_DIR", "pi"),
+            ("CLAUDE_CONFIG_DIR", "claude"),
+            ("CODEX_HOME", "codex"),
+        ] {
+            command.env(variable, config_home.path().join("agents").join(agent));
+        }
         for (name, value) in env {
             command.env(name, value);
         }
@@ -2132,4 +2140,46 @@ fn a_mark_is_refused_once_the_pull_request_has_new_changes() {
     );
     session.send(b"q");
     assert!(session.wait_exit().success());
+}
+
+#[test]
+fn install_adds_the_skill_when_asked_in_a_terminal() {
+    let repo = review();
+    let rex = TempDir::new().unwrap();
+    let (_fake, fake_rex) = fake_program("rex", "");
+    let agents = TempDir::new().unwrap();
+    for agent in ["pi", "codex"] {
+        std::fs::create_dir(agents.path().join(agent)).unwrap();
+    }
+    let init = rex.path().join("init.lua");
+    let (home, pi, codex) = (
+        agents.path().join("home"),
+        agents.path().join("pi"),
+        agents.path().join("codex"),
+    );
+    let env = [
+        ("REX_CONFIG", init.to_str().unwrap()),
+        ("REXVIEW_REX_PATH", fake_rex.as_str()),
+        ("HOME", home.to_str().unwrap()),
+        ("PI_CODING_AGENT_DIR", pi.to_str().unwrap()),
+        ("CODEX_HOME", codex.to_str().unwrap()),
+    ];
+    let skill = home.join(".agents/skills/rexview/SKILL.md");
+    let install = |answer: &[u8], said: &str| {
+        let mut session =
+            Session::start_with(&repo, &["install"], None, &TempDir::new().unwrap(), &env);
+        session.wait_for_output("Add the rexview skill for Pi and Codex, which");
+        session.send(answer);
+        session.wait_for_output(said);
+        assert!(session.wait_exit().success());
+    };
+    install(b"n\r", "left Pi and Codex without the rexview skill");
+    install(b"\x04", "left Pi and Codex without the rexview skill");
+    assert!(!skill.exists());
+    install(b"\r", "added the rexview skill for Pi and Codex");
+    assert!(
+        std::fs::read_to_string(&skill)
+            .unwrap()
+            .contains("rexview --walkthrough-guide")
+    );
 }
