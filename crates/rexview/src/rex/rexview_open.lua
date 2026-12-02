@@ -87,7 +87,14 @@ local function open(ctx, opts, words)
     cwd = (p.foreground or {}).cwd or (p.child or {}).cwd
   end
   local command = { BIN }
-  for _, arg in ipairs(opts.args) do table.insert(command, arg) end
+  -- A walkthrough file comes in place of one rexview would write, which -w asks for.
+  local file = false
+  for _, word in ipairs(words) do
+    if word == "--walkthrough-file" or word:sub(1, 19) == "--walkthrough-file=" then file = true end
+  end
+  for _, arg in ipairs(opts.args) do
+    if not (file and (arg == "-w" or arg == "--walkthrough")) then table.insert(command, arg) end
+  end
   for _, word in ipairs(words) do table.insert(command, word) end
   -- The shell flavor gives rexview the login environment, such as EDITOR and PATH.
   -- A rexview that fails within a minute, such as outside a repository, leaves
@@ -190,8 +197,12 @@ return function(settings)
     run = function(ctx, args)
       local how = placed(args)
       local target = words(args.target or "")
-      close(ctx, opened())
-      return open(ctx, how, target)
+      -- The new review opens first, so the block it was asked from, which may be the
+      -- review it replaces, can still tell where to open it.
+      local ids = opened()
+      local result = open(ctx, how, target)
+      close(ctx, ids)
+      return result
     end,
   }
   if key then rex.bind(key, "rexview_toggle") end
