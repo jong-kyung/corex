@@ -31,6 +31,8 @@ fn directory(variable: &str, default: &str) -> Option<PathBuf> {
         .or_else(|| std::env::home_dir().map(|home| home.join(default)))
 }
 
+/// The agents rexview gives its skill to, each with the directory it keeps its settings
+/// in, whose being there tells the agent is installed.
 fn agents() -> Vec<(Agent, PathBuf)> {
     [
         (Agent::Pi, directory("PI_CODING_AGENT_DIR", ".pi/agent")),
@@ -42,8 +44,22 @@ fn agents() -> Vec<(Agent, PathBuf)> {
     .collect()
 }
 
-fn skill_in(directory: &Path) -> PathBuf {
-    directory.join("skills/rexview/SKILL.md")
+/// The skill's directory among the skills that agents share, which Pi and Codex read.
+fn shared_skill() -> Option<PathBuf> {
+    std::env::home_dir().map(|home| home.join(".agents/skills/rexview"))
+}
+
+/// Where Claude Code, which reads only its own skills, finds the skill through a link.
+fn claude_link() -> Option<PathBuf> {
+    directory("CLAUDE_CONFIG_DIR", ".claude").map(|directory| directory.join("skills/rexview"))
+}
+
+/// Whether `path` leads to the directory `to`.
+fn leads_to(path: &Path, to: &Path) -> bool {
+    match (std::fs::canonicalize(path), std::fs::canonicalize(to)) {
+        (Ok(path), Ok(to)) => path == to,
+        _ => false,
+    }
 }
 
 /// Rex's configuration file: `REX_CONFIG`, or `rex/init.lua` in the configuration
@@ -233,96 +249,120 @@ fn ask(question: &str) -> Result<Option<String>> {
     }
 }
 
-fn our_skills() -> Result<Vec<(Agent, PathBuf)>> {
-    let mut ours = Vec::new();
-    for (agent, directory) in agents() {
-        let path = skill_in(&directory);
-        if read(&path)?.contains(SKILL_MARK) {
-            ours.push((agent, path));
-        }
+/// What rexview put in place: its skill, and Claude Code's link to it.
+fn placed() -> Result<Vec<PathBuf>> {
+    let Some(directory) = shared_skill() else {
+        return Ok(Vec::new());
+    };
+    let skill = directory.join("SKILL.md");
+    if !read(&skill)?.contains(SKILL_MARK) {
+        return Ok(Vec::new());
     }
-    Ok(ours)
+    let mut placed = vec![skill];
+    if let Some(link) = claude_link()
+        && link.is_symlink()
+        && leads_to(&link, &directory)
+    {
+        placed.push(link);
+    }
+    Ok(placed)
 }
 
+/// Writes the skill anew when rexview wrote it, and offers it when there is none,
+/// asking first, for the agents that are installed.
 fn install_skills() -> Result<()> {
-    let mut missing = Vec::new();
-    let installed = agents()
+    let installed: Vec<Agent> = agents()
         .into_iter()
-        .filter(|(_, settings)| settings.is_dir());
-    for (agent, settings) in installed {
-        let path = skill_in(&settings);
-        let text = read(&path)?;
-        if text.is_empty() {
-            missing.push((agent, path));
-        } else if text.contains(SKILL_MARK) {
-            write(&path, SKILL)?;
-            println!(
-                "updated the rexview skill for {} in {}",
-                agent.label(),
-                path.display()
-            );
-        } else {
-            println!("left {}, which isn't rexview's", path.display());
-        }
-    }
-    if missing.is_empty() {
+        .filter(|(_, settings)| settings.is_dir())
+        .map(|(agent, _)| agent)
+        .collect();
+    let Some(directory) = shared_skill().filter(|_| !installed.is_empty()) else {
         return Ok(());
-    }
+    };
+    let skill = directory.join("SKILL.md");
+    let text = read(&skill)?;
     let names = and_list(
-        &missing
+        &installed
             .iter()
-            .map(|(agent, _)| agent.label())
+            .map(|agent| agent.label())
             .collect::<Vec<_>>(),
     );
-    if !std::io::stdin().is_terminal() {
+    if text.contains(SKILL_MARK) {
+        write(&skill, SKILL)?;
+        println!("updated the rexview skill in {}", skill.display());
+    } else if !text.is_empty() {
+        println!("left {}, which isn't rexview's", skill.display());
+        return Ok(());
+    } else if !std::io::stdin().is_terminal() {
         println!(
             "Run rexview install in a terminal to add the rexview skill for {names}, which opens their walkthroughs in rexview."
         );
         return Ok(());
-    }
-    let question = format!(
-        "Add the rexview skill for {names}, which opens their walkthroughs in rexview? [Y/n] "
-    );
-    if !matches!(
-        ask(&question)?.as_deref(),
-        Some("" | "y" | "Y" | "yes" | "Yes")
-    ) {
-        println!("left {names} without the rexview skill");
-        return Ok(());
-    }
-    for (agent, path) in missing {
-        if let Some(directory) = path.parent() {
-            std::fs::create_dir_all(directory)
-                .with_context(|| format!("Could not create {}", directory.display()))?;
-        }
-        write(&path, SKILL)?;
-        println!(
-            "added the rexview skill for {} in {}",
-            agent.label(),
-            path.display()
+    } else {
+        let question = format!(
+            "Add the rexview skill for {names}, which opens their walkthroughs in rexview? [Y/n] "
         );
+        if !matches!(
+            ask(&question)?.as_deref(),
+            Some("" | "y" | "Y" | "yes" | "Yes")
+        ) {
+            println!("left {names} without the rexview skill");
+            return Ok(());
+        }
+        std::fs::create_dir_all(&directory)
+            .with_context(|| format!("Could not create {}", directory.display()))?;
+        write(&skill, SKILL)?;
+        println!("added the rexview skill for {names} in {}", skill.display());
+    }
+    if installed.contains(&Agent::Claude)
+        && let Some(link) = claude_link()
+    {
+        link_for_claude(&link, &directory)?;
     }
     Ok(())
 }
 
-/// Removes the skills rexview wrote, and their directories unless something else is in
-/// them. Agents that share one directory of skills share the skill too.
-fn remove_skills(skills: &[(Agent, PathBuf)]) -> Result<()> {
-    for (agent, path) in skills {
+/// Links Claude Code's skill to the shared one, unless it reaches it already, as when
+/// Claude Code's skills are the shared ones, or something else has its place.
+fn link_for_claude(link: &Path, directory: &Path) -> Result<()> {
+    if leads_to(link, directory) {
+        return Ok(());
+    }
+    if std::fs::symlink_metadata(link).is_ok() {
+        println!("left {}, which isn't rexview's", link.display());
+        return Ok(());
+    }
+    if let Some(parent) = link.parent() {
+        std::fs::create_dir_all(parent)
+            .with_context(|| format!("Could not create {}", parent.display()))?;
+    }
+    std::os::unix::fs::symlink(directory, link).with_context(|| {
+        format!(
+            "Could not link {} to {}",
+            link.display(),
+            directory.display()
+        )
+    })?;
+    println!("linked {} to the skill for Claude Code", link.display());
+    Ok(())
+}
+
+/// Removes what rexview put in place, and the skill's directory unless something else is
+/// in it.
+fn remove_skills(placed: &[PathBuf]) -> Result<()> {
+    for path in placed {
         match std::fs::remove_file(path) {
             Err(error) if error.kind() != ErrorKind::NotFound => {
                 return Err(error).with_context(|| format!("Could not remove {}", path.display()));
             }
             _ => {}
         }
-        if let Some(directory) = path.parent() {
+        if path.ends_with("SKILL.md")
+            && let Some(directory) = path.parent()
+        {
             let _ = std::fs::remove_dir(directory);
         }
-        println!(
-            "removed the rexview skill for {} from {}",
-            agent.label(),
-            path.display()
-        );
+        println!("removed {}", path.display());
     }
     Ok(())
 }
@@ -333,7 +373,7 @@ pub fn uninstall() -> Result<()> {
     }
     println!("removed the rexview actions, their key, and their settings from Rex");
     reload();
-    remove_skills(&our_skills()?)
+    remove_skills(&placed()?)
 }
 
 /// Removes the line that requires rexview first, so a failure never leaves Rex
@@ -445,7 +485,7 @@ pub fn implode(yes: bool) -> Result<()> {
         }
         directories
     });
-    let skills = our_skills()?;
+    let skills = placed()?;
     let Running {
         invoked,
         file: running,
@@ -460,12 +500,8 @@ pub fn implode(yes: bool) -> Result<()> {
     for (what, directory) in &directories {
         println!("  {what}: {}", directory.display());
     }
-    for (agent, path) in &skills {
-        println!(
-            "  the rexview skill for {}: {}",
-            agent.label(),
-            path.display()
-        );
+    for path in &skills {
+        println!("  the rexview skill: {}", path.display());
     }
     if build {
         println!(

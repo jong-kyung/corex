@@ -108,6 +108,7 @@ impl Session {
         command.env_remove("VISUAL");
         // Walkthroughs are cached under the config home unless a test shares a cache.
         command.env("XDG_CACHE_HOME", config_home.path().join("cache"));
+        command.env("HOME", config_home.path().join("home"));
         for (variable, agent) in [
             ("PI_CODING_AGENT_DIR", "pi"),
             ("CLAUDE_CONFIG_DIR", "claude"),
@@ -2151,36 +2152,34 @@ fn install_adds_the_skill_when_asked_in_a_terminal() {
         std::fs::create_dir(agents.path().join(agent)).unwrap();
     }
     let init = rex.path().join("init.lua");
-    let (pi, codex) = (agents.path().join("pi"), agents.path().join("codex"));
+    let (home, pi, codex) = (
+        agents.path().join("home"),
+        agents.path().join("pi"),
+        agents.path().join("codex"),
+    );
     let env = [
         ("REX_CONFIG", init.to_str().unwrap()),
         ("REXVIEW_REX_PATH", fake_rex.as_str()),
+        ("HOME", home.to_str().unwrap()),
         ("PI_CODING_AGENT_DIR", pi.to_str().unwrap()),
         ("CODEX_HOME", codex.to_str().unwrap()),
     ];
-    let mut session =
-        Session::start_with(&repo, &["install"], None, &TempDir::new().unwrap(), &env);
-    session.wait_for_output("Add the rexview skill for Pi and Codex");
-    session.send(b"\r");
-    session.wait_for_output("added the rexview skill for Codex");
-    assert!(session.wait_exit().success());
-    for agent in [&pi, &codex] {
-        let skill = std::fs::read_to_string(agent.join("skills/rexview/SKILL.md")).unwrap();
-        assert!(skill.contains("rexview --walkthrough-guide"), "{skill}");
-    }
-
-    std::fs::remove_dir_all(pi.join("skills")).unwrap();
-    let mut session =
-        Session::start_with(&repo, &["install"], None, &TempDir::new().unwrap(), &env);
-    session.wait_for_output("Add the rexview skill for Pi, which");
-    session.send(b"n\r");
-    session.wait_for_output("left Pi without the rexview skill");
-    assert!(session.wait_exit().success());
-    let mut session =
-        Session::start_with(&repo, &["install"], None, &TempDir::new().unwrap(), &env);
-    session.wait_for_output("Add the rexview skill for Pi, which");
-    session.send(b"\x04");
-    session.wait_for_output("left Pi without the rexview skill");
-    assert!(session.wait_exit().success());
-    assert!(!pi.join("skills").exists());
+    let skill = home.join(".agents/skills/rexview/SKILL.md");
+    let install = |answer: &[u8], said: &str| {
+        let mut session =
+            Session::start_with(&repo, &["install"], None, &TempDir::new().unwrap(), &env);
+        session.wait_for_output("Add the rexview skill for Pi and Codex, which");
+        session.send(answer);
+        session.wait_for_output(said);
+        assert!(session.wait_exit().success());
+    };
+    install(b"n\r", "left Pi and Codex without the rexview skill");
+    install(b"\x04", "left Pi and Codex without the rexview skill");
+    assert!(!skill.exists());
+    install(b"\r", "added the rexview skill for Pi and Codex");
+    assert!(
+        std::fs::read_to_string(&skill)
+            .unwrap()
+            .contains("rexview --walkthrough-guide")
+    );
 }
