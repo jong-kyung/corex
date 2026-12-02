@@ -706,7 +706,6 @@ fn card_checkboxes_mark_hunks_and_the_rest_of_a_header_folds() {
         });
         render(app, 110, 40)
     };
-    // The checkbox comes before the line counts, so it is found by its text.
     let screen = render(&mut app, 110, 40);
     let checkbox = checkbox_column(screen.lines().find(|line| line.contains("Viewed")).unwrap());
     // The second stop has two cards for src/lib.rs: staged, then unstaged. Its title and
@@ -717,8 +716,8 @@ fn card_checkboxes_mark_hunks_and_the_rest_of_a_header_folds() {
     assert!(!app.marks.files[1], "only the staged card is viewed");
     assert!(screen.contains("▸ src/lib.rs · staged"), "{screen}");
 
-    // The line counts after the checkbox fold, as the rest of the header does.
-    let counts = app.diff_area.right() - 2;
+    // The line counts before the checkbox fold, as the rest of the header does.
+    let counts = checkbox - 4;
     let screen = click(&mut app, "▾ src/lib.rs · unstaged", counts);
     assert!(!app.marks.files[1] && screen.contains("▸ src/lib.rs · unstaged"));
     // The unstaged card's checkbox marks it, and with it the whole file.
@@ -2349,4 +2348,34 @@ fn a_resize_leaves_the_cursor_on_its_line_below_an_answer() {
         render(&mut app, width, 30);
         assert_eq!(text(&app).as_deref(), Some("pub mod c;"), "at {width}");
     }
+}
+
+#[test]
+fn every_checkbox_sits_at_the_right_end_whatever_the_counts() {
+    let mut state = review();
+    let added: String = (0..120).map(|n| format!("+line {n}\n")).collect();
+    state.files.push(file(
+        "big.rs",
+        FileStatus::Untracked,
+        vec![section(
+            "big.rs:unstaged",
+            SectionKind::Unstaged,
+            &format!("@@ -0,0 +1,120 @@\n{added}"),
+        )],
+    ));
+    let mut app = App::new(
+        state,
+        "Local changes".into(),
+        DiffStyle::Unified,
+        Keymap::default(),
+        Mode::Dark,
+        None,
+        Viewed::in_memory(),
+    );
+    let screen = render(&mut app, 110, 30);
+    let header = screen
+        .lines()
+        .find(|line| line.contains("│▾ big.rs"))
+        .unwrap();
+    assert!(header.ends_with("+120 -0  [ ] Viewed\""), "{header}");
 }
