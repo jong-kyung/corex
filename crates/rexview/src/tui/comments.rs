@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use super::app::Asked;
 use super::markdown::{Shown, markdown};
-use super::rows::{CardLine, Code, CodeLine, Hunk, Row, Rows};
+use super::rows::{CardLine, Code, CodeLine, Hunk, Row, Rows, side_cells};
 use super::store;
 use super::text::wrap;
 
@@ -621,20 +621,15 @@ pub fn attach(rows: &mut Rows, files: &[ChangedFile], code: &Code, cards: &Cards
     if comments.is_empty() && drafts.drafts.is_empty() && answers.is_empty() {
         return;
     }
-    // Answers wrap to the diff, or in split style to their line's half, less the card's
-    // bar, or to a guess before the first frame.
+    // Answers wrap to the diff less the card's bar, or to a guess before the first frame.
     let full = match rows.wrap_width {
         0 => 80,
         width => usize::from(width),
     };
     let width = |old_side: Option<bool>| {
-        let half = full.saturating_sub(1) / 2;
-        let cells = match old_side {
-            None => full,
-            Some(true) => half,
-            Some(false) => full.saturating_sub(half + 1),
-        };
-        cells.saturating_sub(super::text::width(CARD_BAR)).max(1)
+        side_cells(full, old_side)
+            .saturating_sub(super::text::width(CARD_BAR))
+            .max(1)
     };
     // Whether each draft fits its lines, decided once, so a draft goes either under its
     // line or with its file as outdated, and sending it agrees.

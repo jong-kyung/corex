@@ -817,7 +817,6 @@ fn a_question_about_a_line_gets_the_agents_answer() {
     session.send(b"ja");
     session.wait_for("Ask claude sonnet about src/app.rs:1");
     session.send("왜 바꿨나요?\r".as_bytes());
-    // The answer wraps to the half of the split diff its line is in.
     let screen = session.wait_for("This change names the top");
     assert!(screen.contains("claude sonnet · 왜 바꿨나요?"), "{screen}");
     let prompt = std::fs::read_to_string(claude.path().join("prompt")).unwrap();

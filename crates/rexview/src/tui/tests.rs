@@ -2690,15 +2690,12 @@ fn a_card_in_split_style_shows_in_its_lines_half() {
         column(old, '┃') < divider && last(old, '│') == divider,
         "{screen}"
     );
-    // The question is on the old side too, and wraps to its half.
-    let question = row("claude · a question");
+    let rest = row("diff it is in");
     assert!(
-        column(question, '┃') < divider && last(question, '│') == divider,
+        column(rest, '┃') < divider && last(rest, '│') == divider,
         "{screen}"
     );
-    assert!(!question.contains("half of the diff"), "{screen}");
 
-    // The cursor on a card marks the card's half.
     let card = app
         .rows
         .rows

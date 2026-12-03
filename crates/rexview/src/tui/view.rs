@@ -19,7 +19,7 @@ use unicode_width::UnicodeWidthChar;
 
 use super::highlight::Palette;
 use super::markdown::Part;
-use super::rows::{CardLine, CodeLine, DiffStyle, Row};
+use super::rows::{CardLine, CodeLine, DiffStyle, Row, side_cells};
 use super::text::{fit, shown, width, wrap_indented};
 use super::tree::Entry;
 
@@ -432,12 +432,7 @@ fn row_line(app: &App, row: &Row, width: usize) -> Line<'static> {
             old_side,
             ..
         } => {
-            let half = width.saturating_sub(1) / 2;
-            let cells = match old_side {
-                None => width,
-                Some(true) => half,
-                Some(false) => width.saturating_sub(half + 1),
-            };
+            let cells = side_cells(width, *old_side);
             let line = || Line::from(fit(&format!("{CARD_BAR}{text}"), cells));
             let bar = || Span::raw(CARD_BAR).cyan();
             let card = match reference {
@@ -459,11 +454,11 @@ fn row_line(app: &App, row: &Row, width: usize) -> Line<'static> {
                     }
                 }
             };
-            // In split style a card shows in its line's half, as GitHub's does.
             let Some(old_side) = old_side else {
                 return card;
             };
-            let style = card.style;
+            let (style, used) = (card.style, card.width());
+            let half = side_cells(width, Some(true));
             let mut spans: Vec<Span> = card
                 .spans
                 .into_iter()
@@ -477,8 +472,6 @@ fn row_line(app: &App, row: &Row, width: usize) -> Line<'static> {
                 spans.insert(0, blank(half));
                 spans.insert(1, Span::raw("│").dim());
             } else {
-                // An answer's line may be short of the half.
-                let used: usize = spans.iter().map(|span| span.width()).sum();
                 spans.push(blank(half.saturating_sub(used)));
                 spans.push(Span::raw("│").dim());
             }
@@ -528,12 +521,12 @@ fn draw_cursor(frame: &mut Frame, app: &App, area: Rect) {
     };
     let y = area.y + offset as u16;
     let numbers = app.rows.number_width as u16;
+    let right = area.x + area.width.saturating_sub(1) / 2 + 1;
     let (from, cells) = match app.rows.rows.get(app.cursor) {
         Some(Row::Line(_)) => (area.x, 2 * numbers + 1),
         Some(Row::Pair(..)) if app.cursor_old => (area.x, numbers),
-        Some(Row::Pair(..)) => (area.x + area.width.saturating_sub(1) / 2 + 1, numbers),
+        Some(Row::Pair(..)) => (right, numbers),
         row => {
-            let right = area.x + area.width.saturating_sub(1) / 2 + 1;
             let x = match row {
                 Some(Row::Comment {
                     old_side: Some(false),

@@ -200,6 +200,17 @@ pub struct Rows {
     pub wrap_width: u16,
 }
 
+/// The cells a card has in a diff `width` cells wide: all of them, or in split style
+/// those of its line's half.
+pub fn side_cells(width: usize, old_side: Option<bool>) -> usize {
+    let half = width.saturating_sub(1) / 2;
+    match old_side {
+        None => width,
+        Some(true) => half,
+        Some(false) => width.saturating_sub(half + 1),
+    }
+}
+
 /// The rows of the file tree view. A folded file is only its header.
 pub fn build(
     files: &[ChangedFile],
