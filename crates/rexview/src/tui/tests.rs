@@ -1628,10 +1628,7 @@ fn a_comment_popup_takes_the_mouse() {
         row,
         modifiers: KeyModifiers::NONE,
     });
-    assert!(
-        app.composer.is_none() && app.input.is_none(),
-        "the click stays in the popup"
-    );
+    assert!(app.composer.is_none(), "the click stays in the popup");
     assert_eq!(
         (app.cursor, app.scroll),
         (cursor, scroll),
@@ -2281,9 +2278,6 @@ fn a_click_on_a_line_still_waiting_asks_nothing_new() {
         "no second question while the first waits"
     );
     assert_eq!(app.notice.as_deref(), Some("Still waiting for claude."));
-    // Nor does one typed meanwhile, such as in Rex's palette, replace it.
-    let target = app.answers[0].target.clone();
-    app.finish_input(super::app::Purpose::Ask(target), "second".into());
     assert_eq!(
         app.answers.iter().map(|asked| asked.id).collect::<Vec<_>>(),
         [first]

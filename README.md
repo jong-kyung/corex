@@ -92,7 +92,7 @@ rexview keeps every walkthrough it receives, so the same review with the same se
 
 ### Asking the agent
 
-Press `a` to ask the agent about the line under the cursor, or click a line of code. Type the question and press Enter. In Rex, rexview asks for the question in Rex's command palette. The agent answers from the file's changes and the list of changed files, and the question and its answer show under the line, as in Codiff, with the answer's markdown shown: code, bold and italic text, headings, lists, quotes, and code blocks. Each line keeps its last question until rexview quits, `d` on the answer deletes it, or the line's number or code changes, and asking about the line again replaces it once the answer is in. Questions about different lines can wait at once. `A` goes to the last answer.
+Press `a` to ask the agent about the line under the cursor, or click a line of code. Type the question and press Enter. The agent answers from the file's changes and the list of changed files, and the question and its answer show under the line, as in Codiff, with the answer's markdown shown: code, bold and italic text, headings, lists, quotes, and code blocks. Each line keeps its last question until rexview quits, `d` on the answer deletes it, or the line's number or code changes, and asking about the line again replaces it once the answer is in. Questions about different lines can wait at once. `A` goes to the last answer.
 
 ### Marking files viewed
 
@@ -127,7 +127,7 @@ You can write comments as drafts, which rexview keeps until you send them:
 | `P` | Send the draft under the cursor as a comment now |
 | `S` | Submit a review with every draft |
 
-In Rex, rexview asks for a comment's text in Rex's command palette, which takes it through the system's input method. Otherwise it asks in a box at the bottom of the screen.
+rexview asks for a comment's text in a box at the bottom of the screen.
 
 `S` asks whether the review comments, approves, or requests changes, and then for a summary, which may be empty. Every draft that still fits its line goes with the review. A draft whose line is gone from the pull request shows under its file as outdated, and it stays behind until you edit or delete it. Once GitHub has the comments, rexview clears their drafts and reads the pull request again to show them.
 

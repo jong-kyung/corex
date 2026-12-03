@@ -41,13 +41,11 @@ use tokio::sync::{Notify, oneshot};
 pub use rows::DiffStyle;
 
 use self::app::App;
-use self::app::InputRequest;
 use self::comments::{Draft, Drafts};
 use crate::agent::{Progress, Settings};
 use crate::ask::Asking;
 use crate::config::Config;
 use crate::generation::{Generation, Generator, Update};
-use crate::palette;
 use crate::viewed_sync::ViewedSync;
 use crate::watcher::Watcher;
 
@@ -107,7 +105,6 @@ pub async fn run(
         Ok(()) => {
             let mut app = App::new(state, label, style, keymap, mode, None, viewed);
             app.can_regenerate = matches!(narrative, Narrative::Agent(_));
-            app.rex_palette = palette::available();
             app.comments_prefix = config.review_comments_prefix.clone();
             if let Some(pull_request) = &app.state.pull_request {
                 let url = pull_request.reference.url();
@@ -128,7 +125,6 @@ pub async fn run(
                 settings,
                 asking: Vec::new(),
                 viewed_sync: ViewedSync::start(),
-                palette: None,
                 sending: None,
                 refreshing: None,
                 marks_sent: 0,
@@ -159,8 +155,6 @@ struct Session {
     settings: Settings,
     asking: Vec<Asking>,
     viewed_sync: ViewedSync,
-    /// What Rex's palette is asking for.
-    palette: Option<(Asked, palette::Asking)>,
     /// What is on its way to GitHub.
     /// The look for a newer rexview, until it answers.
     upgrade: Option<Receiver<String>>,
@@ -181,12 +175,6 @@ type Reread = (Option<Watcher>, Refreshed);
 
 /// GitHub's answer to what was sent.
 type Sent = Result<(), String>;
-
-/// What a palette question is for: text, or a choice.
-enum Asked {
-    Text(InputRequest),
-    Choice(app::Choice),
-}
 
 impl Session {
     /// Gives the review on screen its walkthrough. An agent gets the one it replaces.
@@ -416,51 +404,6 @@ async fn review(
             }
             app.update(update);
         }
-        // Text from the palette comes first, since it can be a question to start below.
-        if session.palette.is_none()
-            && let Some(request) = app.input.take()
-        {
-            let asking = palette::Asking::start(&request.title, &request.value);
-            session.palette = Some((Asked::Text(request), asking));
-        }
-        if session.palette.is_none()
-            && let Some(choice) = app.pick.take()
-        {
-            let items: Vec<(String, String)> = choice
-                .options
-                .iter()
-                .map(|(_, id, label)| (id.clone(), label.clone()))
-                .collect();
-            let asking = palette::Asking::pick(&choice.title, &items);
-            session.palette = Some((Asked::Choice(choice), asking));
-        }
-        if let Some(answer) = session
-            .palette
-            .as_ref()
-            .and_then(|(_, asking)| asking.poll())
-        {
-            let (asked, _) = session.palette.take().expect("asking");
-            match (answer, asked) {
-                (palette::Answer::Text(text), Asked::Text(request)) => {
-                    app.finish_input(request.purpose, text)
-                }
-                (palette::Answer::Text(id), Asked::Choice(_)) => app.finish_pick(&id),
-                (palette::Answer::Cancelled, _) => {}
-                // Rex couldn't ask, so rexview asks itself from now on.
-                (palette::Answer::Unavailable(reason), asked) => {
-                    app.rex_palette = false;
-                    match asked {
-                        Asked::Text(request) => {
-                            app.open_composer(request.purpose, request.title, request.value)
-                        }
-                        Asked::Choice(choice) => app.chooser = Some(choice),
-                    }
-                    app.notice = Some(format!(
-                        "Rex couldn't ask ({reason}), so rexview asks here."
-                    ));
-                }
-            }
-        }
         if session.sending.is_none()
             && let Some(send) = app.send.take()
             && let Some(pull_request) = app.state.pull_request.clone()
@@ -536,12 +479,8 @@ async fn review(
             app.changed = true;
         }
         // A refresh builds the review anew, which would drop text being written or a choice
-        // being made, here or in Rex's palette, so it waits for them.
-        let typing = app.composer.is_some()
-            || app.chooser.is_some()
-            || app.input.is_some()
-            || app.pick.is_some()
-            || session.palette.is_some();
+        // being made, so it waits for them.
+        let typing = app.composer.is_some() || app.chooser.is_some();
         // A reading that is in goes first, so a refresh asked for meanwhile can start now.
         if !typing {
             session.take_refreshed(app).await;
@@ -568,15 +507,12 @@ async fn review(
         let drawn = terminal.draw(|frame| view::draw(frame, app));
         execute!(stdout(), EndSynchronizedUpdate)?;
         drawn?;
-        // A request made while taking the last answers, such as the summary a chosen
-        // review asks for, starts before the loop waits for a key. One that must wait, such
-        // as text while the palette still asks, waits with the keys.
-        let palette_free = session.palette.is_none();
+        // A request made while taking the last answers starts before the loop waits for a
+        // key.
         let startable = !app.to_ask.is_empty()
             || refreshable
             || app.regenerate
             || app.external_edit.is_some()
-            || (palette_free && (app.input.is_some() || app.pick.is_some()))
             || (session.sending.is_none()
                 && app.send.is_some()
                 && app.state.pull_request.is_some());

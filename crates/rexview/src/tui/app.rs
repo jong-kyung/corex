@@ -83,7 +83,7 @@ pub enum Purpose {
     ReviewBody(ReviewEvent),
 }
 
-/// A choice to ask for: in Rex's palette, or in rexview's own chooser with a key each.
+/// A choice to ask for, with a key each.
 pub struct Choice {
     pub title: String,
     /// Each option's key, id, and label.
@@ -101,13 +101,6 @@ pub enum Send {
         body: String,
         drafts: Vec<u64>,
     },
-}
-
-/// Text to ask for, which the event loop asks Rex's palette for.
-pub struct InputRequest {
-    pub purpose: Purpose,
-    pub title: String,
-    pub value: String,
 }
 
 /// A question asked this session, and its answer once it comes, which a card under its
@@ -214,9 +207,6 @@ pub struct App {
     /// The agent and model that answer questions, such as `claude sonnet`.
     pub agent: String,
     pub composer: Option<Composer>,
-    /// Text the event loop is to ask Rex's palette for, and whether the palette can ask.
-    pub input: Option<InputRequest>,
-    pub rex_palette: bool,
     /// The pull request's review threads, and the reviewer's drafts.
     pub threads: Vec<Thread>,
     pub drafts: Drafts,
@@ -230,8 +220,6 @@ pub struct App {
     pub upgrade: Option<String>,
     /// The row a range of lines to comment on starts at.
     pub selection: Option<usize>,
-    /// A choice the event loop is to ask Rex's palette for, and rexview's own chooser.
-    pub pick: Option<Choice>,
     pub chooser: Option<Choice>,
     /// What to send to GitHub, whether something is on its way, and why the last
     /// sending failed.
@@ -405,8 +393,6 @@ impl App {
             viewed_error: None,
             agent: String::new(),
             composer: None,
-            input: None,
-            rex_palette: false,
             threads,
             drafts: Drafts::in_memory(),
             external_edit: None,
@@ -415,7 +401,6 @@ impl App {
             notice: None,
             upgrade: None,
             selection: None,
-            pick: None,
             chooser: None,
             send: None,
             sending: false,
@@ -462,7 +447,6 @@ impl App {
         next.agent = std::mem::take(&mut self.agent);
         next.comments_prefix = self.comments_prefix.take();
         next.to_copy = self.to_copy.take();
-        next.rex_palette = self.rex_palette;
         next.upgrade = self.upgrade.take();
         next.sending = self.sending;
         next.review_summary = std::mem::take(&mut self.review_summary);
@@ -1109,10 +1093,7 @@ impl App {
                 ('r', "REQUEST_CHANGES".into(), "Request changes".into()),
             ],
         };
-        match self.rex_palette {
-            true => self.pick = Some(choice),
-            false => self.chooser = Some(choice),
-        }
+        self.chooser = Some(choice);
     }
 
     /// Takes what GitHub accepted: its drafts are gone, and a refresh shows the comments.
@@ -1142,7 +1123,7 @@ impl App {
     }
 
     /// Takes the review chosen, and asks for its summary.
-    pub fn finish_pick(&mut self, id: &str) {
+    fn finish_pick(&mut self, id: &str) {
         let event = match id {
             "COMMENT" => ReviewEvent::Comment,
             "APPROVE" => ReviewEvent::Approve,
@@ -1151,7 +1132,7 @@ impl App {
         };
         let title = "Review summary, which may be empty".to_owned();
         let summary = self.review_summary.clone();
-        self.request_input(Purpose::ReviewBody(event), title, summary);
+        self.open_composer(Purpose::ReviewBody(event), title, summary);
     }
 
     fn outdated_at_cursor(&self) -> bool {
@@ -1165,20 +1146,6 @@ impl App {
         match self.comment_at_cursor()? {
             CommentRef::Draft(id) => Some(id),
             CommentRef::Thread(_) | CommentRef::Answer(_) => None,
-        }
-    }
-
-    /// Asks for text: in Rex's palette when it can ask, or else in the composer.
-    fn request_input(&mut self, purpose: Purpose, title: String, value: String) {
-        match self.rex_palette {
-            true => {
-                self.input = Some(InputRequest {
-                    purpose,
-                    title,
-                    value,
-                })
-            }
-            false => self.open_composer(purpose, title, value),
         }
     }
 
@@ -1257,7 +1224,7 @@ impl App {
     fn ask_line(&mut self, target: Target) {
         if !self.still_waiting(&target, None) {
             let title = format!("Ask {} about {}", self.agent, target.label());
-            self.request_input(Purpose::Ask(target), title, String::new());
+            self.open_composer(Purpose::Ask(target), title, String::new());
         }
     }
 
@@ -1741,7 +1708,7 @@ impl App {
                     };
                     self.selection = None;
                     let title = format!("Comment on {label}");
-                    self.request_input(Purpose::NewDraft(last, first), title, String::new());
+                    self.open_composer(Purpose::NewDraft(last, first), title, String::new());
                 }
                 None => {
                     if self.selection.take().is_some() {
@@ -1793,7 +1760,7 @@ impl App {
                 if let Some(draft) = self.draft_at_cursor().and_then(|id| self.drafts.get(id)) {
                     let title = format!("Edit the comment on {}", draft.label());
                     let (id, body) = (draft.id, draft.body.clone());
-                    self.request_input(Purpose::EditDraft(id), title, body);
+                    self.open_composer(Purpose::EditDraft(id), title, body);
                 }
             }
             Action::EditCommentExternally => self.external_edit = self.draft_at_cursor(),
