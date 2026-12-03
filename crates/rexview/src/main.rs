@@ -26,6 +26,8 @@ async fn main() -> ExitCode {
     let ran = match args.iter().map(|arg| arg.to_str()).collect::<Vec<_>>()[..] {
         [Some("install")] => install::install(),
         [Some("uninstall")] => install::uninstall(),
+        [Some("skill")] => install::skill(false),
+        [Some("skill"), Some("--remove")] => install::skill(true),
         [Some("implode")] => install::implode(false),
         [Some("implode"), Some("--yes" | "-y")] => install::implode(true),
         [Some("upgrade"), ref rest @ ..] if rest.len() <= 2 => upgrade_command(rest),

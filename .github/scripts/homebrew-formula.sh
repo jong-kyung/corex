@@ -55,6 +55,13 @@ $(asset x86_64-unknown-linux-musl)
     bin.install "rexview"
   end
 
+  def caveats
+    <<~TEXT
+      Run "rexview install" to open rexview from Rex with shift+cmd+r,
+      or "rexview skill" for the agent skill alone.
+    TEXT
+  end
+
   test do
     assert_match version.to_s, shell_output("#{bin}/rexview --version")
   end

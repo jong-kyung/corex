@@ -2120,3 +2120,28 @@ fn a_link_in_a_comment_opens_from_the_terminal() {
             .expect("its text follows");
     assert!(output[text..].contains("\x1b]8;;\x1b\\"), "{output:?}");
 }
+
+#[test]
+fn the_skill_command_adds_the_skill_without_rex_when_asked_in_a_terminal() {
+    let repo = review();
+    let rex = TempDir::new().unwrap();
+    let agents = TempDir::new().unwrap();
+    std::fs::create_dir(agents.path().join("pi")).unwrap();
+    let init = rex.path().join("init.lua");
+    let (home, pi) = (agents.path().join("home"), agents.path().join("pi"));
+    let env = [
+        ("REX_CONFIG", init.to_str().unwrap()),
+        ("HOME", home.to_str().unwrap()),
+        ("PI_CODING_AGENT_DIR", pi.to_str().unwrap()),
+    ];
+    let mut session = Session::start_with(&repo, &["skill"], None, &TempDir::new().unwrap(), &env);
+    session.wait_for_output("Add the rexview skill for Pi, which");
+    session.send(b"\r");
+    session.wait_for_output("added the rexview skill for Pi");
+    assert!(session.wait_exit().success());
+    let skill = std::fs::read_to_string(home.join(".agents/skills/rexview/SKILL.md")).unwrap();
+    assert!(
+        skill.contains("rexview --walkthrough-guide") && !skill.contains("rex do"),
+        "{skill}"
+    );
+}

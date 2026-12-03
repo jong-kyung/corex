@@ -1,0 +1,24 @@
+// rexview's settings. Every setting below is at its default and commented out, so
+// remove the slashes in front of one to change it.
+{
+  // Lets your editor complete and check the settings.
+  "$schema": "https://raw.githubusercontent.com/jong-kyung/rexview/main/crates/rexview/config.schema.json",
+
+  // "diff_style": "split",      // or "unified"
+  // "show_whitespace": false,   // true shows whitespace-only changes, which also changes walkthrough hunk ids
+  // "theme": "auto",            // or "dark" or "light", where auto follows the terminal's background
+
+  // The agent that writes walkthroughs and answers questions, "codex", "claude", or "pi".
+  // Unless set, it is the first of those that is installed.
+  // "agent": "codex",
+  // "model": "gpt-6.1-terra",   // the agent's model, Codex's unless set, and Sonnet for Claude Code
+  // "effort": "medium",         // the agent's reasoning effort, or Pi's thinking level
+  // "walkthrough_prompt": "Write in Korean.",
+  // "review_comments_prefix": "# Address these Review Comments",
+
+  // Key bindings: each action takes one key or a list of keys. Press ? in rexview to see
+  // every action and its keys.
+  // "keys": {
+  //   "next_file": ["n", "x"],
+  // },
+}
