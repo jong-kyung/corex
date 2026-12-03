@@ -40,6 +40,7 @@ pub enum Action {
     SelectRange,
     SendComment,
     SubmitReview,
+    CopyComments,
     ToggleDiffStyle,
     ToggleFocus,
     Select,
@@ -48,7 +49,7 @@ pub enum Action {
 }
 
 impl Action {
-    pub const ALL: [Action; 36] = [
+    pub const ALL: [Action; 37] = [
         Action::MoveDown,
         Action::MoveUp,
         Action::ScrollLeft,
@@ -80,6 +81,7 @@ impl Action {
         Action::SelectRange,
         Action::SendComment,
         Action::SubmitReview,
+        Action::CopyComments,
         Action::ToggleDiffStyle,
         Action::ToggleFocus,
         Action::Select,
@@ -145,6 +147,7 @@ impl Action {
                 &["S"],
                 "submit a review of the pull request",
             ),
+            Action::CopyComments => ("copy_comments", &["Y"], "copy the comments for an agent"),
             Action::ToggleDiffStyle => ("toggle_diff_style", &["s"], "switch split and unified"),
             Action::ToggleFocus => (
                 "toggle_focus",

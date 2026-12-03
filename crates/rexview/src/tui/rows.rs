@@ -85,6 +85,7 @@ pub struct CodeLine {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Hunk {
     pub range: HunkRange,
+    pub header: String,
     pub lines: Vec<CodeLine>,
 }
 
@@ -110,6 +111,7 @@ pub fn highlight(files: &[ChangedFile], highlighter: &Highlighter) -> Code {
                         .map(|hunk| Hunk {
                             range: hunk.range,
                             lines: code_lines(&file.path, hunk.lines(), highlighter),
+                            header: hunk.header,
                         })
                         .collect(),
                 })

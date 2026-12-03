@@ -241,6 +241,8 @@ pub struct App {
     /// The summary of a review GitHub refused, to start the next try with.
     pub review_summary: String,
     pub answers: Vec<Asked>,
+    pub to_copy: Option<String>,
+    pub comments_prefix: Option<String>,
     /// The questions no agent has taken yet, by id.
     pub to_ask: Vec<u64>,
     questions: u64,
@@ -415,6 +417,8 @@ impl App {
             send_error: None,
             review_summary: String::new(),
             answers: Vec::new(),
+            to_copy: None,
+            comments_prefix: None,
             to_ask: Vec::new(),
             questions: 0,
             mode,
@@ -451,6 +455,8 @@ impl App {
         // The questions stay, since their answers may still be on their way, and so do the
         // drafts, which may sit on lines the new diff still has.
         next.agent = std::mem::take(&mut self.agent);
+        next.comments_prefix = self.comments_prefix.take();
+        next.to_copy = self.to_copy.take();
         next.rex_palette = self.rex_palette;
         next.upgrade = self.upgrade.take();
         next.sending = self.sending;
@@ -1178,6 +1184,11 @@ impl App {
         match purpose {
             Purpose::Ask(target) => self.ask_about(target, None, text),
             Purpose::NewDraft(target, start) => {
+                let section = self
+                    .state
+                    .pull_request
+                    .is_none()
+                    .then(|| self.section_of(&target));
                 self.drafts.add(Draft {
                     id: 0,
                     path: target.path,
@@ -1187,6 +1198,7 @@ impl App {
                     start_old_side: start.is_some_and(|start| start.old_side),
                     text: Some(target.text),
                     body: text,
+                    section,
                 });
                 self.rebuild();
             }
@@ -1660,9 +1672,20 @@ impl App {
                 }
                 let asking = match self.draft_at_cursor().and_then(|id| self.drafts.get(id)) {
                     Some(draft) => {
+                        let sections = self
+                            .state
+                            .files
+                            .iter()
+                            .find(|file| file.path == draft.path)
+                            .map(|file| &file.sections[..])
+                            .unwrap_or_default();
+                        let section = sections
+                            .iter()
+                            .position(|section| Some(section.kind) == draft.section)
+                            .unwrap_or_default();
                         let target = Target {
                             path: draft.path.clone(),
-                            section: 0,
+                            section,
                             line: draft.line,
                             old_side: draft.old_side,
                             text: draft.text.clone().unwrap_or_default(),
@@ -1681,9 +1704,8 @@ impl App {
                     None => self.ask_line(target),
                 }
             }
-            Action::Comment => match (&self.state.pull_request, self.selected_lines()) {
-                (None, _) => self.notice = Some("Comments are for pull requests.".to_owned()),
-                (Some(_), Some((last, first))) => {
+            Action::Comment => match self.selected_lines() {
+                Some((last, first)) => {
                     let label = match &first {
                         Some(first) if first.line != last.line => {
                             format!("{}:{}-{}", last.path, first.line, last.line)
@@ -1694,7 +1716,7 @@ impl App {
                     let title = format!("Comment on {label}");
                     self.request_input(Purpose::NewDraft(last, first), title, String::new());
                 }
-                (Some(_), None) => {
+                None => {
                     if self.selection.take().is_some() {
                         self.notice = Some("A comment's lines stay within one hunk.".to_owned());
                     }
@@ -1709,6 +1731,13 @@ impl App {
                 };
             }
             Action::SendComment => match self.draft_at_cursor() {
+                Some(_) if self.state.pull_request.is_none() => {
+                    let notice = "Comments go to GitHub only on a pull request.";
+                    self.notice = Some(match self.keymap.labels(Action::CopyComments).first() {
+                        Some(key) => format!("{notice} {key} copies them."),
+                        None => notice.to_owned(),
+                    });
+                }
                 _ if self.sending => self.notice = Some("Still sending.".to_owned()),
                 Some(_) if self.outdated_at_cursor() => {
                     self.notice = Some("This draft's line is gone; edit or delete it.".to_owned())
@@ -1721,6 +1750,18 @@ impl App {
                 Some(_) if self.sending => self.notice = Some("Still sending.".to_owned()),
                 Some(_) => self.choose_review(),
             },
+            Action::CopyComments => {
+                let prefix = self.comments_prefix.as_deref();
+                match comments::review_comments(&self.state.files, &self.code, &self.drafts, prefix)
+                {
+                    Some((count, markdown)) => {
+                        let unit = if count == 1 { "comment" } else { "comments" };
+                        self.notice = Some(format!("Copied {count} {unit}."));
+                        self.to_copy = Some(markdown);
+                    }
+                    None => self.notice = Some("No comments to copy.".to_owned()),
+                }
+            }
             Action::EditComment => {
                 if let Some(draft) = self.draft_at_cursor().and_then(|id| self.drafts.get(id)) {
                     let title = format!("Edit the comment on {}", draft.label());

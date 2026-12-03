@@ -29,6 +29,7 @@ pub struct Config {
     pub effort: Option<String>,
     /// Extra instructions for walkthroughs, such as the language to write in.
     pub walkthrough_prompt: Option<String>,
+    pub review_comments_prefix: Option<String>,
     /// Action names mapped to keys, in herdr's format.
     pub keys: HashMap<String, Binding>,
 }
