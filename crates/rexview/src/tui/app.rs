@@ -241,9 +241,7 @@ pub struct App {
     /// The summary of a review GitHub refused, to start the next try with.
     pub review_summary: String,
     pub answers: Vec<Asked>,
-    /// Text to put on the clipboard, which the event loop sends to the terminal.
-    pub clipboard: Option<String>,
-    /// What heads copied comments, from the settings.
+    pub to_copy: Option<String>,
     pub comments_prefix: Option<String>,
     /// The questions no agent has taken yet, by id.
     pub to_ask: Vec<u64>,
@@ -419,7 +417,7 @@ impl App {
             send_error: None,
             review_summary: String::new(),
             answers: Vec::new(),
-            clipboard: None,
+            to_copy: None,
             comments_prefix: None,
             to_ask: Vec::new(),
             questions: 0,
@@ -458,6 +456,7 @@ impl App {
         // drafts, which may sit on lines the new diff still has.
         next.agent = std::mem::take(&mut self.agent);
         next.comments_prefix = self.comments_prefix.take();
+        next.to_copy = self.to_copy.take();
         next.rex_palette = self.rex_palette;
         next.upgrade = self.upgrade.take();
         next.sending = self.sending;
@@ -1185,6 +1184,11 @@ impl App {
         match purpose {
             Purpose::Ask(target) => self.ask_about(target, None, text),
             Purpose::NewDraft(target, start) => {
+                let section = self
+                    .state
+                    .pull_request
+                    .is_none()
+                    .then(|| self.section_of(&target));
                 self.drafts.add(Draft {
                     id: 0,
                     path: target.path,
@@ -1194,6 +1198,7 @@ impl App {
                     start_old_side: start.is_some_and(|start| start.old_side),
                     text: Some(target.text),
                     body: text,
+                    section,
                 });
                 self.rebuild();
             }
@@ -1716,9 +1721,11 @@ impl App {
             }
             Action::SendComment => match self.draft_at_cursor() {
                 Some(_) if self.state.pull_request.is_none() => {
-                    self.notice = Some(
-                        "Comments go to GitHub only on a pull request. Y copies them.".to_owned(),
-                    )
+                    let notice = "Comments go to GitHub only on a pull request.";
+                    self.notice = Some(match self.keymap.labels(Action::CopyComments).first() {
+                        Some(key) => format!("{notice} {key} copies them."),
+                        None => notice.to_owned(),
+                    });
                 }
                 _ if self.sending => self.notice = Some("Still sending.".to_owned()),
                 Some(_) if self.outdated_at_cursor() => {
@@ -1736,16 +1743,10 @@ impl App {
                 let prefix = self.comments_prefix.as_deref();
                 match comments::review_comments(&self.state.files, &self.code, &self.drafts, prefix)
                 {
-                    Some(markdown) => {
-                        let count = self
-                            .drafts
-                            .drafts
-                            .iter()
-                            .filter(|draft| !draft.body.trim().is_empty())
-                            .count();
+                    Some((count, markdown)) => {
                         let unit = if count == 1 { "comment" } else { "comments" };
                         self.notice = Some(format!("Copied {count} {unit}."));
-                        self.clipboard = Some(markdown);
+                        self.to_copy = Some(markdown);
                     }
                     None => self.notice = Some("No comments to copy.".to_owned()),
                 }

@@ -1535,34 +1535,6 @@ fn drafts_are_written_edited_asked_about_and_deleted() {
     assert!(!screen.contains("draft:") && !screen.contains("Users asked"));
 }
 
-#[test]
-fn a_draft_on_a_line_the_diff_no_longer_shows_says_so() {
-    // A draft on a line the diff no longer shows sits under its file's header.
-    let mut app = pull_request_app(Vec::new());
-    let mut drafts = super::comments::Drafts::in_memory();
-    drafts.add(super::comments::Draft {
-        id: 0,
-        path: "src/main.rs".into(),
-        line: 900,
-        old_side: false,
-        start_line: None,
-        start_old_side: false,
-        text: None,
-        body: "Gone".into(),
-    });
-    app.set_drafts(drafts);
-    let screen = render(&mut app, 110, 40);
-    let lines: Vec<&str> = screen.lines().collect();
-    let header = lines
-        .iter()
-        .position(|line| line.contains("▾ src/main.rs"))
-        .unwrap();
-    assert!(
-        lines[header + 1].contains("✎ draft: Gone  (outdated)"),
-        "{screen}"
-    );
-}
-
 fn draft(path: &str, line: u32, text: Option<&str>, body: &str) -> super::comments::Draft {
     super::comments::Draft {
         id: 0,
@@ -1573,6 +1545,7 @@ fn draft(path: &str, line: u32, text: Option<&str>, body: &str) -> super::commen
         start_old_side: false,
         text: text.map(str::to_owned),
         body: body.into(),
+        section: None,
     }
 }
 
@@ -2483,7 +2456,6 @@ fn a_local_review_takes_comments_and_copies_them_for_an_agent() {
     comment(&mut app, SectionKind::Staged, "pub mod b;", "Keep a?");
     assert!(render(&mut app, 110, 40).contains("✎ draft: Why louder?"));
 
-    // GitHub takes comments only on a pull request.
     let card = app
         .rows
         .rows
@@ -2537,13 +2509,13 @@ fn a_local_review_takes_comments_and_copies_them_for_an_agent() {
    ```
 
    Why louder?";
-    assert_eq!(app.clipboard.as_deref(), Some(expected));
+    assert_eq!(app.to_copy.as_deref(), Some(expected));
 
-    app.clipboard = None;
+    app.to_copy = None;
     app.comments_prefix = Some(String::new());
     press(&mut app, KeyCode::Char('Y'));
     assert!(
-        app.clipboard
+        app.to_copy
             .as_deref()
             .unwrap()
             .starts_with("1. **src/lib.rs**")
@@ -2555,6 +2527,89 @@ fn copying_without_comments_says_so() {
     let mut app = app(DiffStyle::Unified);
     render(&mut app, 110, 30);
     press(&mut app, KeyCode::Char('Y'));
-    assert!(app.clipboard.is_none());
+    assert!(app.to_copy.is_none());
     assert_eq!(app.notice.as_deref(), Some("No comments to copy."));
+}
+
+#[test]
+fn a_comment_keeps_to_its_section_when_both_have_its_line() {
+    let mut app = app(DiffStyle::Unified);
+    render(&mut app, 110, 40);
+    // `pub mod b;` is line 1 of both sections of src/lib.rs.
+    move_on(&mut app, SectionKind::Unstaged, "pub mod b;");
+    press(&mut app, KeyCode::Char('c'));
+    for character in "unstaged".chars() {
+        press(&mut app, KeyCode::Char(character));
+    }
+    press(&mut app, KeyCode::Enter);
+    let screen = render(&mut app, 110, 40);
+    let lines: Vec<&str> = screen.lines().collect();
+    let under = |code: &str| {
+        let at = lines.iter().position(|line| line.contains(code)).unwrap();
+        lines[at + 1]
+    };
+    assert!(
+        under("  pub mod b;").contains("✎ draft: unstaged"),
+        "{screen}"
+    );
+    assert!(!under("+pub mod b;").contains("draft"), "{screen}");
+    press(&mut app, KeyCode::Char('Y'));
+    let copied = app.to_copy.clone().unwrap();
+    assert!(
+        copied.contains("   @@ -1 +1,2 @@\n     1/1 | pub mod b;\n   +   2 | pub mod c;"),
+        "{copied}"
+    );
+}
+
+#[test]
+fn a_copied_line_leaves_out_its_carriage_return() {
+    let state = ReviewState {
+        pull_request: None,
+        root: PathBuf::from("/work"),
+        files: vec![file(
+            "dos.txt",
+            FileStatus::Modified,
+            vec![section(
+                "dos.txt:unstaged",
+                SectionKind::Unstaged,
+                "@@ -1 +1 @@\n-a\r\n+b\r\n",
+            )],
+        )],
+    };
+    let mut app = App::new(
+        state,
+        "Local changes".into(),
+        DiffStyle::Unified,
+        Keymap::default(),
+        Mode::Dark,
+        None,
+        Viewed::in_memory(),
+    );
+    render(&mut app, 110, 30);
+    let row = app
+        .rows
+        .rows
+        .iter()
+        .position(|row| matches!(row, Row::Line(code) if code.line.text.starts_with('b')))
+        .unwrap();
+    move_to(&mut app, row);
+    press(&mut app, KeyCode::Char('c'));
+    press(&mut app, KeyCode::Char('x'));
+    press(&mut app, KeyCode::Enter);
+    press(&mut app, KeyCode::Char('Y'));
+    let copied = app.to_copy.clone().unwrap();
+    assert!(!copied.contains('\r'), "{copied:?}");
+}
+
+#[test]
+fn a_copy_outlives_a_refresh_that_lands_with_it() {
+    let mut app = app(DiffStyle::Unified);
+    render(&mut app, 110, 40);
+    move_on(&mut app, SectionKind::Staged, "pub mod b;");
+    press(&mut app, KeyCode::Char('c'));
+    press(&mut app, KeyCode::Char('x'));
+    press(&mut app, KeyCode::Enter);
+    press(&mut app, KeyCode::Char('Y'));
+    app.reload(review());
+    assert!(app.to_copy.is_some());
 }

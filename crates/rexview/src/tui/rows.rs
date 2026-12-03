@@ -85,7 +85,6 @@ pub struct CodeLine {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Hunk {
     pub range: HunkRange,
-    /// The patch's line that starts the hunk, such as `@@ -1,4 +1,4 @@ fn main()`.
     pub header: String,
     pub lines: Vec<CodeLine>,
 }
@@ -111,8 +110,8 @@ pub fn highlight(files: &[ChangedFile], highlighter: &Highlighter) -> Code {
                         .into_iter()
                         .map(|hunk| Hunk {
                             range: hunk.range,
-                            header: hunk.header.clone(),
                             lines: code_lines(&file.path, hunk.lines(), highlighter),
+                            header: hunk.header,
                         })
                         .collect(),
                 })

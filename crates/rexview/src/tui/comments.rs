@@ -37,6 +37,10 @@ pub struct Draft {
     #[serde(default)]
     pub text: Option<String>,
     pub body: String,
+    /// The kind of section a local review's draft is on, since a staged and an unstaged
+    /// change may have the same line. A pull request has one section.
+    #[serde(skip)]
+    pub section: Option<SectionKind>,
 }
 
 impl Draft {
@@ -360,17 +364,39 @@ fn anchors(line: &DiffLine, old: bool) -> Option<(bool, u32)> {
     }
 }
 
+fn on_line(code_line: &CodeLine, old_side: bool, line: u32) -> bool {
+    anchors(&code_line.line, old_side).is_some_and(|(_, number)| number == line)
+}
+
 /// Whether `hunk` has the line with this number on this side, with `text` as its code
 /// when given.
 fn hunk_has(hunk: &Hunk, old_side: bool, line: u32, text: Option<&str>) -> bool {
     hunk.lines.iter().any(|code_line| {
-        anchors(&code_line.line, old_side).is_some_and(|(_, number)| number == line)
-            && text.is_none_or(|text| text == code_line.line.text)
+        on_line(code_line, old_side, line) && text.is_none_or(|text| text == code_line.line.text)
     })
 }
 
-fn hunks(code: &Code, at: usize) -> impl Iterator<Item = &Hunk> {
-    code.get(at).into_iter().flatten().flatten()
+/// The hunks of the file at `at` that `draft` can be on: those of its section, when it has
+/// one.
+fn draft_hunks<'a>(
+    files: &'a [ChangedFile],
+    code: &'a Code,
+    at: usize,
+    draft: &'a Draft,
+) -> impl Iterator<Item = &'a Hunk> {
+    let sections = &files[at].sections;
+    code.get(at)
+        .into_iter()
+        .flatten()
+        .enumerate()
+        .filter(move |(index, _)| {
+            draft.section.is_none_or(|kind| {
+                sections
+                    .get(*index)
+                    .is_some_and(|section| section.kind == kind)
+            })
+        })
+        .flat_map(|(_, hunks)| hunks)
 }
 
 /// Whether section `section` of the file at `at`, shown or not, still has the line with
@@ -391,9 +417,9 @@ pub fn has_line(
 
 /// Whether `draft` fits a line of the diff of the file at `at`, shown or not: a line with
 /// its number, on its side, with the code it was written on.
-pub fn fits(code: &Code, at: usize, draft: &Draft) -> bool {
+pub fn fits(files: &[ChangedFile], code: &Code, at: usize, draft: &Draft) -> bool {
     // A range's first line must be in the same hunk too, as GitHub takes it.
-    hunks(code, at).any(|hunk| {
+    draft_hunks(files, code, at, draft).any(|hunk| {
         hunk_has(hunk, draft.old_side, draft.line, draft.text.as_deref())
             && draft
                 .start_line
@@ -401,15 +427,16 @@ pub fn fits(code: &Code, at: usize, draft: &Draft) -> bool {
     })
 }
 
-/// The drafts as markdown for an agent to address, as Codiff copies a review's comments:
-/// each with where it is and the diff around it, in the files' order. `prefix` heads it,
-/// with Codiff's heading when there is none and no heading when it is empty.
+/// The drafts as markdown for an agent to address, with how many there are, as Codiff
+/// copies a review's comments: each with where it is and the diff around it, in the
+/// files' order. `prefix` heads it, with Codiff's heading when there is none and no
+/// heading when it is empty.
 pub fn review_comments(
     files: &[ChangedFile],
     code: &Code,
     drafts: &Drafts,
     prefix: Option<&str>,
-) -> Option<String> {
+) -> Option<(usize, String)> {
     let mut written: Vec<&Draft> = drafts
         .drafts
         .iter()
@@ -419,8 +446,10 @@ pub fn review_comments(
         return None;
     }
     // A draft whose file left the review comes first, as Codiff sorts it.
-    let place = |draft: &Draft| files.iter().position(|file| file.path == draft.path);
-    written.sort_by_key(|draft| (place(draft), draft.line, draft.id));
+    written.sort_by_cached_key(|draft| {
+        let place = files.iter().position(|file| file.path == draft.path);
+        (place, draft.line, draft.id)
+    });
     let indent = |text: &str| {
         text.split('\n')
             .map(|line| format!("   {line}"))
@@ -452,10 +481,9 @@ pub fn review_comments(
         Some("") => String::new(),
         Some(prefix) => format!("{prefix}\n\n"),
     };
-    Some(format!("{heading}{}", items.join("\n\n")))
+    Some((written.len(), format!("{heading}{}", items.join("\n\n"))))
 }
 
-/// Where a draft is, such as "New line 12" or "Old line 3 to New line 5".
 fn location(draft: &Draft) -> String {
     let side = |old: bool| if old { "Old" } else { "New" };
     match draft.start_line {
@@ -474,19 +502,20 @@ fn location(draft: &Draft) -> String {
     }
 }
 
-/// The hunk's lines from three before a draft's lines to three after them, each with
-/// its sign and number, under the hunk's own first line. A draft whose lines the diff
-/// doesn't have gets its file's summary or patch instead.
+/// The lines of the hunk around a draft's lines, each with its sign and number, under the
+/// hunk's own first line, or the summary or patch of the draft's section when the diff
+/// doesn't have its lines.
 fn excerpt(files: &[ChangedFile], code: &Code, draft: &Draft) -> String {
+    const CONTEXT: usize = 3;
     let at = files.iter().position(|file| file.path == draft.path);
-    let on = |code_line: &CodeLine, old: bool, line: u32| {
-        anchors(&code_line.line, old).is_some_and(|(_, number)| number == line)
-    };
-    for hunk in at.into_iter().flat_map(|at| hunks(code, at)) {
+    for hunk in at
+        .into_iter()
+        .flat_map(|at| draft_hunks(files, code, at, draft))
+    {
         let lines = &hunk.lines;
         let Some(end) = lines
             .iter()
-            .position(|code_line| on(code_line, draft.old_side, draft.line))
+            .position(|code_line| on_line(code_line, draft.old_side, draft.line))
         else {
             continue;
         };
@@ -495,21 +524,21 @@ fn excerpt(files: &[ChangedFile], code: &Code, draft: &Draft) -> String {
             .and_then(|start| {
                 lines
                     .iter()
-                    .position(|code_line| on(code_line, draft.start_old_side, start))
+                    .position(|code_line| on_line(code_line, draft.start_old_side, start))
             })
             .unwrap_or(end);
-        let from = start.min(end).saturating_sub(3);
-        let to = (start.max(end) + 4).min(lines.len());
-        let number =
-            |number: Option<u32>| number.map(|number| number.to_string()).unwrap_or_default();
+        let from = start.min(end).saturating_sub(CONTEXT);
+        let to = (start.max(end) + 1 + CONTEXT).min(lines.len());
+        let digits = |number: Option<u32>| number.map_or_else(String::new, |n| n.to_string());
         let shown = lines[from..to].iter().map(|code_line| {
             let line = &code_line.line;
             let (sign, number) = match line.kind {
-                LineKind::Added => ('+', number(line.new)),
-                LineKind::Deleted => ('-', number(line.old)),
-                LineKind::Context => (' ', format!("{}/{}", number(line.old), number(line.new))),
+                LineKind::Added => ('+', digits(line.new)),
+                LineKind::Deleted => ('-', digits(line.old)),
+                LineKind::Context => (' ', format!("{}/{}", digits(line.old), digits(line.new))),
             };
-            format!("{sign}{number:>4} | {}", line.text)
+            let text = line.text.strip_suffix('\r').unwrap_or(&line.text);
+            format!("{sign}{number:>4} | {text}")
         });
         let header = Some(hunk.header.trim().to_owned()).filter(|header| !header.is_empty());
         return header
@@ -518,7 +547,10 @@ fn excerpt(files: &[ChangedFile], code: &Code, draft: &Draft) -> String {
             .collect::<Vec<_>>()
             .join("\n");
     }
-    let section = at.and_then(|at| files[at].sections.first());
+    let sections = at.map(|at| &files[at].sections[..]).unwrap_or_default();
+    let section = sections
+        .iter()
+        .find(|section| draft.section.is_none_or(|kind| section.kind == kind));
     section
         .and_then(|section| section.summary.clone())
         .or_else(|| section.map(|section| section.patch.trim().to_owned()))
@@ -535,7 +567,7 @@ pub fn sendable<'a>(files: &[ChangedFile], code: &Code, drafts: &'a Drafts) -> V
             files
                 .iter()
                 .position(|file| file.path == draft.path)
-                .is_some_and(|at| fits(code, at, draft))
+                .is_some_and(|at| fits(files, code, at, draft))
         })
         .collect()
 }
@@ -563,6 +595,10 @@ fn row_lines(row: &Row) -> Vec<(bool, u32, &str)> {
 
 /// A line of a file by its path, its side, and its number.
 type LineOf<'a> = (&'a str, bool, u32);
+
+/// A card for a line, with the code it was written on if it keeps it, and the kind of
+/// section the line is in.
+type SectionCard<'a> = (CommentRef, Option<&'a str>, SectionKind);
 
 /// Puts each thread, draft, and answer under the first row of its line, and an answer
 /// about a draft under the draft. A draft fits a line only with the code it was written on, in the diff whether or not it is on screen, so one
@@ -600,7 +636,7 @@ pub fn attach(rows: &mut Rows, files: &[ChangedFile], code: &Code, cards: &Cards
         .filter(|draft| {
             file_at
                 .get(draft.path.as_str())
-                .is_some_and(|&at| fits(code, at, draft))
+                .is_some_and(|&at| fits(files, code, at, draft))
         })
         .map(|draft| draft.id)
         .collect();
@@ -614,25 +650,34 @@ pub fn attach(rows: &mut Rows, files: &[ChangedFile], code: &Code, cards: &Cards
             .or_default()
             .push((CommentRef::Thread(at_thread), None));
     }
+    // A local review's drafts and a line's answers also go by section, since a staged and
+    // an unstaged change may have the same line.
+    let mut by_section: HashMap<LineOf, Vec<SectionCard>> = HashMap::new();
     for draft in drafts
         .drafts
         .iter()
         .filter(|draft| fitting.contains(&draft.id))
     {
-        by_line
-            .entry((draft.path.as_str(), draft.old_side, draft.line))
-            .or_default()
-            .push((CommentRef::Draft(draft.id), draft.text.as_deref()));
+        let line = (draft.path.as_str(), draft.old_side, draft.line);
+        let card = (CommentRef::Draft(draft.id), draft.text.as_deref());
+        match draft.section {
+            Some(kind) => by_section
+                .entry(line)
+                .or_default()
+                .push((card.0, card.1, kind)),
+            None => by_line.entry(line).or_default().push(card),
+        }
     }
-    // A line's answers also go by section, since a staged and an unstaged change may have
-    // the same line.
-    let mut answers_by_line: HashMap<LineOf, Vec<(CommentRef, &str, SectionKind)>> = HashMap::new();
     for asked in answers.iter().filter(|asked| asked.draft.is_none()) {
         let target = &asked.target;
-        answers_by_line
+        by_section
             .entry((target.path.as_str(), target.old_side, target.line))
             .or_default()
-            .push((CommentRef::Answer(asked.id), &target.text, asked.section));
+            .push((
+                CommentRef::Answer(asked.id),
+                Some(target.text.as_str()),
+                asked.section,
+            ));
     }
 
     // Then where each card goes: under the first row with its line.
@@ -662,13 +707,13 @@ pub fn attach(rows: &mut Rows, files: &[ChangedFile], code: &Code, cards: &Cards
         };
         for (old_side, line, text) in row_lines(row) {
             let comments = by_line.get(&(path, old_side, line)).into_iter().flatten();
-            let answers = answers_by_line
+            let sectioned = by_section
                 .get(&(path, old_side, line))
                 .into_iter()
                 .flatten()
                 .filter(|(_, _, kind)| Some(*kind) == section)
-                .map(|&(reference, code, _)| (reference, Some(code)));
-            for (reference, code) in comments.copied().chain(answers) {
+                .map(|&(reference, code, _)| (reference, code));
+            for (reference, code) in comments.copied().chain(sectioned) {
                 if code.is_none_or(|code| code == text) && placed.insert(reference) {
                     under.entry(index).or_default().push(reference);
                 }
@@ -804,6 +849,7 @@ mod tests {
             start_old_side: false,
             text: None,
             body: "Why?".into(),
+            section: None,
         };
         let mut one = Drafts::load(Some(store.clone()), "https://github.com/o/r/pull/1");
         one.add(draft.clone());
@@ -838,6 +884,7 @@ mod tests {
             start_old_side: false,
             text: None,
             body: body.into(),
+            section: None,
         }
     }
 

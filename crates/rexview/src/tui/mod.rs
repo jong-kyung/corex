@@ -560,7 +560,7 @@ async fn review(
             let previous = app.walkthrough.clone();
             session.generation = Some(generate(app, generator, previous.as_ref()));
         }
-        if let Some(text) = app.clipboard.take() {
+        if let Some(text) = app.to_copy.take() {
             copy(&text);
         }
         // Synchronized output shows each frame at once instead of line by line.
@@ -715,8 +715,9 @@ fn generate(app: &mut App, generator: &Generator, previous: Option<&Walkthrough>
 fn copy(text: &str) {
     use base64::Engine;
     let encoded = base64::engine::general_purpose::STANDARD.encode(text);
-    let _ = stdout().write_all(format!("\x1b]52;c;{encoded}\x07").as_bytes());
-    let _ = stdout().flush();
+    let mut out = stdout().lock();
+    let _ = write!(out, "\x1b]52;c;{encoded}\x07");
+    let _ = out.flush();
 }
 
 /// Tells the terminal what rexview is doing with Rex's program status protocol, OSC 7501,
