@@ -71,6 +71,7 @@ A cursor marks one row of the diff, and the view follows it with a few rows to s
 | `w` | Switch between the walkthrough and the file tree |
 | `tab` | Move the focus between the tree and the diff |
 | `enter` | Show the file selected in the tree |
+| `,` | Change the [settings](#settings) |
 | `?` | Show every key |
 | `q` | Quit |
 
@@ -191,7 +192,11 @@ It lists what it will remove and goes ahead once you type `boom`, and `rexview i
 
 ## Settings
 
-rexview reads settings from `config.jsonc` in `$XDG_CONFIG_HOME/rexview`, or in `~/.config/rexview` when `XDG_CONFIG_HOME` is unset. The file is JSON that may hold comments and trailing commas. `rexview install` and `rexview skill` write it when there is none, with every setting at its default and commented out. Every setting is optional, and these are the defaults:
+rexview reads settings from `config.jsonc` in `$XDG_CONFIG_HOME/rexview`, or in `~/.config/rexview` when `XDG_CONFIG_HOME` is unset. The file is JSON that may hold comments and trailing commas. `rexview install` and `rexview skill` write it when there is none, with every setting at its default and commented out.
+
+`,` in rexview, or `rexview settings`, changes them on a screen of their own, which opens over the window in Rex and in place of the review elsewhere. Each change goes into the file at once, beside the comments already there, and the review takes it as soon as the file is saved, whoever saves it. Theme and keys show at once, the agent's settings and the comments heading apply to the next question, walkthrough, or `m`, `show_whitespace` reads the diff again, and `diff_style` waits for the next start. The model list is the one each agent's CLI gives, with the agent's own default first, and Enter on it types any other model. Keys are changed in the file itself, which Enter on the Keys line opens in `$VISUAL` or `$EDITOR`.
+
+Every setting is optional, and these are the defaults:
 
 ```jsonc
 {

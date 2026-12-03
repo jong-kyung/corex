@@ -215,6 +215,10 @@ impl Session {
         }
     }
 
+    fn config_file(&self) -> std::path::PathBuf {
+        self._config_home.path().join("rexview/config.jsonc")
+    }
+
     fn wait_for(&self, text: &str) -> String {
         self.wait_until(&format!("{text:?}"), |frame| frame.contains(text))
     }
@@ -2131,6 +2135,55 @@ fn rexview_says_where_comments_went_when_it_quits_first() {
     assert!(session.wait_exit().success());
     let output = String::from_utf8_lossy(&session.output_after_exit()).into_owned();
     assert!(output.contains("rexview: No agent runs in this repository in Rex."));
+}
+
+#[test]
+fn settings_open_in_place_outside_rex_and_change_the_review() {
+    let repo = review();
+    let mut session = Session::start(&repo, &[], None);
+    session.wait_for("fn top() {}");
+    session.send(b",");
+    session.wait_for_output("Walkthrough prompt");
+    session.send(b"jjl");
+    session.wait_for_output("Saved.");
+    session.send(b"q");
+    session.wait_for("Settings applied.");
+    let written = std::fs::read_to_string(session.config_file()).unwrap();
+    assert!(written.contains("\"theme\": \"dark\""), "{written}");
+    session.send(b"q");
+    assert!(session.wait_exit().success());
+}
+
+#[test]
+fn settings_open_over_rex_and_apply_as_they_are_saved() {
+    let repo = review();
+    let body = "dir=\"$(dirname \"$0\")\"; case \"$*\" in *rexview_settings*) cp \"$dir/input\" \"$dir/asked\"; echo '{\"block\":\"block:settings\",\"opened\":false}';; esac";
+    let (rex, program) = fake_program("rex", body);
+    let env = [
+        ("REXVIEW_REX_PATH", program.as_str()),
+        ("REX_BLOCK", "block:own"),
+    ];
+    let mut session = Session::start_with(&repo, &[], None, &TempDir::new().unwrap(), &env);
+    session.wait_for("fn top() {}");
+    session.send(b",");
+    // A settings screen open already comes forward.
+    let args = rex.path().join("args");
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while std::fs::read_to_string(&args).unwrap_or_default() != "focus\nblock:settings\n" {
+        assert!(std::time::Instant::now() < deadline, "rex focus never ran");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let asked = read_json(&rex.path().join("asked"));
+    assert_eq!(asked["path"], session.config_file().to_str().unwrap());
+    assert!(asked["program"].as_str().unwrap().ends_with("rexview"));
+
+    std::fs::create_dir_all(session.config_file().parent().unwrap()).unwrap();
+    std::fs::write(session.config_file(), r#"{"agnet": "pi"}"#).unwrap();
+    session.wait_for("Settings not applied");
+    std::fs::write(session.config_file(), r#"{"keys": {"quit": "x"}}"#).unwrap();
+    session.wait_for("Settings applied.");
+    session.send(b"x");
+    assert!(session.wait_exit().success());
 }
 
 fn read_json(path: &std::path::Path) -> serde_json::Value {

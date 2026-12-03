@@ -6,7 +6,7 @@ use anyhow::{Context, Result, bail};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-const SEND: &str = include_str!("rex/send.lua");
+const ACTIONS: &str = include_str!("rex/actions.lua");
 
 /// `rex`, from `REXVIEW_REX_PATH`, the directory Rex names, or `PATH`.
 pub fn program() -> PathBuf {
@@ -43,6 +43,32 @@ pub fn send(to: &AgentTerminal, text: &str) -> Result<()> {
     Ok(())
 }
 
+/// Shows the settings screen over Rex's window, or brings forward the one open already.
+pub fn open_settings(path: &Path) -> Result<()> {
+    #[derive(Deserialize)]
+    struct Shown {
+        block: String,
+        opened: bool,
+    }
+    let program = std::env::current_exe()?;
+    let shown: Shown = serde_json::from_value(run(
+        "rexview_settings",
+        &json!({ "program": program, "path": path }),
+    )?)?;
+    if !shown.opened {
+        let focused = Command::new(self::program())
+            .args(["focus", &shown.block])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()?;
+        if !focused.success() {
+            bail!("Rex couldn't show the settings");
+        }
+    }
+    Ok(())
+}
+
 /// The text without terminal controls, as an escape in the reviewed code could end the
 /// paste early and have the rest typed into the agent, Enter and all.
 fn pasteable(text: &str) -> String {
@@ -55,10 +81,10 @@ fn pasteable(text: &str) -> String {
 /// nobody can guess or have made first.
 fn run(action: &str, args: &Value) -> Result<Value> {
     let mut script = tempfile::Builder::new()
-        .prefix("rexview-send-")
+        .prefix("rexview-actions-")
         .suffix(".lua")
         .tempfile()?;
-    script.write_all(SEND.as_bytes())?;
+    script.write_all(ACTIONS.as_bytes())?;
     script.flush()?;
     let mut child = Command::new(program())
         .arg("do")

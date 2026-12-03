@@ -120,7 +120,7 @@ fn read(path: &Path) -> Result<String> {
 /// Writes `text` to `path` through a temporary file beside it, so a failure can't leave
 /// Rex's configuration half written. A link, such as one into a dotfiles repository,
 /// stays a link, and the file it leads to is the one written.
-fn write(path: &Path, text: &str) -> Result<()> {
+pub fn write(path: &Path, text: &str) -> Result<()> {
     let failed = || format!("Could not write {}", path.display());
     let linked = std::fs::canonicalize(path).ok();
     let path = linked.as_deref().unwrap_or(path);
@@ -383,16 +383,9 @@ fn write_config() -> Result<()> {
     let Some(path) = crate::config::location() else {
         return Ok(());
     };
-    // Anything there stays, even a link whose file is gone, which writing would replace.
-    if std::fs::symlink_metadata(&path).is_ok() {
-        return Ok(());
+    if crate::config::write_template(&path)? {
+        println!("wrote {} with every setting at its default", path.display());
     }
-    if let Some(directory) = path.parent() {
-        std::fs::create_dir_all(directory)
-            .with_context(|| format!("Could not create {}", directory.display()))?;
-    }
-    write(&path, crate::config::TEMPLATE)?;
-    println!("wrote {} with every setting at its default", path.display());
     Ok(())
 }
 

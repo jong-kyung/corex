@@ -5,6 +5,8 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
+use jsonc_parser::ParseOptions;
+use jsonc_parser::cst::{CstInputValue, CstRootNode};
 use serde::Deserialize;
 
 use crate::agent::{Agent, Settings};
@@ -58,6 +60,17 @@ impl Theme {
 const CODEX_MODEL: &str = "gpt-6.1-terra";
 
 impl Config {
+    /// The agent the settings name, or else the first installed, or Codex when none is
+    /// there, so an error names its missing program.
+    pub fn agent_or_installed(&self, available: impl Fn(Agent) -> bool) -> Agent {
+        self.agent.unwrap_or_else(|| {
+            Agent::PREFERRED
+                .into_iter()
+                .find(|&agent| available(agent))
+                .unwrap_or(Agent::Codex)
+        })
+    }
+
     /// The agent settings, with the command line's choices over the config's. Codex uses
     /// its default model at medium effort, and Claude uses Sonnet, unless told otherwise.
     pub fn agent_settings(
@@ -67,13 +80,7 @@ impl Config {
         effort: Option<String>,
         available: impl Fn(Agent) -> bool,
     ) -> Result<Settings> {
-        // Codex when none is there, so the error names its missing program.
-        let configured = self.agent.unwrap_or_else(|| {
-            Agent::PREFERRED
-                .into_iter()
-                .find(|&agent| available(agent))
-                .unwrap_or(Agent::Codex)
-        });
+        let configured = self.agent_or_installed(available);
         let agent = agent.unwrap_or(configured);
         // The settings' model and effort are their agent's, so another agent ignores them.
         let (model, effort) = if agent == configured {
@@ -91,8 +98,7 @@ impl Config {
                 let effort = effort.or_else(|| (model == CODEX_MODEL).then(|| "medium".to_owned()));
                 (Some(model), effort)
             }
-            Agent::Claude => (model.or(Some("sonnet".into())), effort),
-            Agent::Pi => (model, effort),
+            Agent::Claude | Agent::Pi => (model.or(default_model(agent).map(Into::into)), effort),
         };
         if let Some(effort) = &effort
             && !agent.efforts().contains(&effort.as_str())
@@ -111,6 +117,15 @@ impl Config {
     }
 }
 
+/// The model an agent gets unless the settings name one, or none for the agent's own.
+pub fn default_model(agent: Agent) -> Option<&'static str> {
+    match agent {
+        Agent::Codex => Some(CODEX_MODEL),
+        Agent::Claude => Some("sonnet"),
+        Agent::Pi => None,
+    }
+}
+
 /// Where the config file lives. An `XDG_CONFIG_HOME` that is empty or relative is
 /// ignored, as the XDG specification asks.
 pub fn path(xdg_config_home: Option<OsString>, home: Option<OsString>) -> Option<PathBuf> {
@@ -125,6 +140,20 @@ pub fn path(xdg_config_home: Option<OsString>, home: Option<OsString>) -> Option
 }
 
 pub const TEMPLATE: &str = include_str!("../config.jsonc");
+
+/// Writes the template at `path` when nothing is there, and says whether it did.
+pub fn write_template(path: &Path) -> Result<bool> {
+    // Anything there stays, even a link whose file is gone, which writing would replace.
+    if std::fs::symlink_metadata(path).is_ok() {
+        return Ok(false);
+    }
+    if let Some(directory) = path.parent() {
+        std::fs::create_dir_all(directory)
+            .with_context(|| format!("Could not create {}", directory.display()))?;
+    }
+    crate::install::write(path, TEMPLATE)?;
+    Ok(true)
+}
 
 /// The config file for this process's environment.
 pub fn location() -> Option<PathBuf> {
@@ -161,9 +190,48 @@ pub fn parse(text: &str) -> Result<Config> {
     Ok(serde_json::from_slice(&json)?)
 }
 
+/// `text` with the setting `name` at `value`, or without it when there is none, keeping
+/// everything else as the reader wrote it.
+pub fn edit(text: &str, name: &str, value: Option<CstInputValue>) -> Result<String> {
+    let root = CstRootNode::parse(text, &ParseOptions::default())
+        .map_err(|error| anyhow::anyhow!("{error}"))?;
+    let settings = root.object_value_or_set();
+    match (settings.get(name), value) {
+        (Some(setting), Some(value)) => setting.set_value(value),
+        (Some(setting), None) => setting.remove(),
+        (None, Some(value)) => {
+            settings.append(name, value);
+        }
+        (None, None) => {}
+    }
+    Ok(root.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_edit_keeps_the_readers_comments() {
+        let text =
+            "{\n  // Mine.\n  \"agent\": \"pi\", // also mine\n  // \"theme\": \"auto\",\n}\n";
+        let text = edit(text, "agent", Some("claude".into())).unwrap();
+        let text = edit(&text, "show_whitespace", Some(true.into())).unwrap();
+        assert_eq!(
+            text,
+            "{\n  // Mine.\n  \"agent\": \"claude\", // also mine\n  \"show_whitespace\": true,\n  // \"theme\": \"auto\",\n}\n"
+        );
+        let text = edit(&text, "agent", None).unwrap();
+        assert!(!text.contains("agent"), "{text}");
+        assert!(
+            text.contains("// also mine") || text.contains("// Mine."),
+            "{text}"
+        );
+        assert_eq!(
+            edit("", "theme", Some("dark".into())).unwrap(),
+            "{\n  \"theme\": \"dark\"\n}\n"
+        );
+    }
 
     #[test]
     fn finds_the_config_file() {

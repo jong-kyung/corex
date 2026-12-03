@@ -2,9 +2,11 @@ mod agent;
 mod ask;
 mod cli;
 mod config;
+mod editor;
 mod generation;
 mod install;
 mod rex;
+mod settings;
 mod tui;
 mod upgrade;
 mod viewed_sync;
@@ -29,6 +31,9 @@ async fn main() -> ExitCode {
         [Some("uninstall")] => install::uninstall(),
         [Some("skill")] => install::skill(),
         [Some("skill"), Some("--remove")] => install::remove_skill_command(),
+        [Some("settings")] => settings::run(None),
+        // Rex's window gets the file of the review that opens it, whatever its environment.
+        [Some("settings"), Some(path)] => settings::run(Some(path.into())),
         [Some("implode")] => install::implode(false),
         [Some("implode"), Some("--yes" | "-y")] => install::implode(true),
         [Some("upgrade"), ref rest @ ..] if rest.len() <= 2 => upgrade_command(rest),
@@ -104,7 +109,12 @@ async fn run(cli: Cli) -> Result<()> {
     };
     // The agent writes walkthroughs with -w and answers questions either way.
     let settings = config
-        .agent_settings(cli.agent, cli.model, cli.effort, agent::available)
+        .agent_settings(
+            cli.agent,
+            cli.model.clone(),
+            cli.effort.clone(),
+            agent::available,
+        )
         .with_context(|| match &location {
             Some(path) => format!(
                 "invalid agent settings in {} or the command line",
@@ -137,10 +147,13 @@ async fn run(cli: Cli) -> Result<()> {
         label,
         from_block: cli.from_block,
     };
-    tui::run(
-        review, &config, keymap, narrative, viewed, watcher, settings,
-    )
-    .await
+    let setup = tui::Setup {
+        config,
+        location,
+        overrides: (cli.agent, cli.model, cli.effort),
+        settings,
+    };
+    tui::run(review, setup, keymap, narrative, viewed, watcher).await
 }
 
 /// Names the review source for the top bar.

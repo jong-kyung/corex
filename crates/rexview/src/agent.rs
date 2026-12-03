@@ -12,7 +12,7 @@ use serde_json::Value;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, clap::ValueEnum)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize, clap::ValueEnum)]
 #[serde(rename_all = "lowercase")]
 pub enum Agent {
     Codex,
@@ -226,6 +226,65 @@ pub async fn run(
     }
 }
 
+/// The models the agent's CLI offers, as its `--model` takes them, or none when it
+/// can't say.
+pub fn models(agent: Agent) -> Vec<String> {
+    let listed = |args: &[&str]| {
+        std::process::Command::new(program(agent))
+            .args(args)
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .output()
+            .ok()
+            .filter(|output| output.status.success())
+            .map(|output| String::from_utf8_lossy(&output.stdout).into_owned())
+            .unwrap_or_default()
+    };
+    match agent {
+        Agent::Codex => codex_models(&listed(&["debug", "models"])),
+        // Claude Code lists no models, but takes these for its latest ones.
+        Agent::Claude => ["fable", "opus", "sonnet", "haiku"]
+            .map(String::from)
+            .to_vec(),
+        Agent::Pi => pi_models(&listed(&["--list-models"])),
+    }
+}
+
+/// The models Codex's catalog shows in its own picker.
+fn codex_models(catalog: &str) -> Vec<String> {
+    #[derive(Deserialize)]
+    struct Catalog {
+        models: Vec<Model>,
+    }
+    #[derive(Deserialize)]
+    struct Model {
+        slug: String,
+        visibility: Option<String>,
+    }
+    serde_json::from_str::<Catalog>(catalog)
+        .map(|catalog| {
+            catalog
+                .models
+                .into_iter()
+                .filter(|model| model.visibility.as_deref() == Some("list"))
+                .map(|model| model.slug)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Pi's table of models, as `provider/model`.
+fn pi_models(table: &str) -> Vec<String> {
+    table
+        .lines()
+        .skip(1)
+        .filter_map(|line| {
+            let mut columns = line.split_whitespace();
+            Some(format!("{}/{}", columns.next()?, columns.next()?))
+        })
+        .collect()
+}
+
 pub fn available(agent: Agent) -> bool {
     locate(agent).is_some()
 }
@@ -426,6 +485,24 @@ fn one_line(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_the_models_codex_and_pi_list() {
+        let catalog = r#"{"models": [
+            {"slug": "gpt-5.6-terra", "visibility": "list"},
+            {"slug": "codex-auto-review", "visibility": "hide"},
+            {"slug": "gpt-5.5", "visibility": "list"}
+        ]}"#;
+        assert_eq!(codex_models(catalog), ["gpt-5.6-terra", "gpt-5.5"]);
+        assert!(codex_models("not json").is_empty());
+        let table = "provider   model             context\n\
+                     anthropic  claude-opus-5     1M\n\
+                     openai     gpt-5.5           400K\n";
+        assert_eq!(
+            pi_models(table),
+            ["anthropic/claude-opus-5", "openai/gpt-5.5"]
+        );
+    }
 
     #[test]
     fn follows_codex_events() {
