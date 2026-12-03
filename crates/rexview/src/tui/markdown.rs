@@ -63,8 +63,8 @@ pub fn markdown(text: &str, cells: usize, soft_break: SoftBreak) -> Vec<Shown> {
 struct Writer {
     cells: usize,
     soft_break: SoftBreak,
-    /// Where each link being read goes.
-    links: Vec<Arc<str>>,
+    /// Where each link being read goes, when it may.
+    links: Vec<Option<Arc<str>>>,
     lines: Vec<Shown>,
     line: Vec<Part>,
     pending_marker: Option<String>,
@@ -92,7 +92,7 @@ impl Writer {
             code: false,
             bold: self.bold > 0,
             italic: self.italic > 0,
-            link: self.links.last().cloned(),
+            link: self.links.last().cloned().flatten(),
         }
     }
 
@@ -188,9 +188,14 @@ impl Writer {
                 self.push_marker();
                 self.indents.pop();
             }
-            // A link shows only its text, which the terminal opens when clicked.
+            // A link shows only its text, which the terminal opens when clicked, so only a
+            // secure web address links. Any other could open a file or an app unseen.
             Event::Start(Tag::Link { dest_url, .. } | Tag::Image { dest_url, .. }) => {
-                self.links.push(Arc::from(dest_url.as_ref()))
+                let secure = dest_url
+                    .get(..8)
+                    .is_some_and(|scheme| scheme.eq_ignore_ascii_case("https://"));
+                self.links
+                    .push(secure.then(|| Arc::from(dest_url.as_ref())))
             }
             Event::End(TagEnd::Link | TagEnd::Image) => {
                 self.links.pop();
@@ -356,6 +361,17 @@ mod tests {
             [
                 "See <the repro|https://e.com/r>, <https://e.com/a|https://e.com/a>, and <shot|https://e.com/s.png>."
             ]
+        );
+    }
+
+    #[test]
+    fn only_a_secure_web_address_links() {
+        assert_eq!(
+            shown(
+                "[a](https://e.com) [b](HTTPS://e.com) [c](http://e.com) [d](file:///etc) [e](vscode://x) [f](rel/path)",
+                200
+            ),
+            ["<a|https://e.com> <b|HTTPS://e.com> c d e f"]
         );
     }
 
