@@ -136,20 +136,20 @@ mod tests {
     #[test]
     fn typed_text_breaks_at_any_character_and_keeps_its_spaces() {
         assert_eq!(break_lines("ab cd", 3), ["ab ", "cd"]);
-        assert_eq!(break_lines("한글자", 4), ["한글", "자"]);
+        assert_eq!(break_lines("🙂🙃😉", 4), ["🙂🙃", "😉"]);
         assert_eq!(break_lines("a\n", 3), ["a", ""]);
         assert_eq!(break_lines("abc", 3), ["abc", ""]);
     }
 
     #[test]
     fn fits_and_measures_by_cells() {
-        assert_eq!(fit("가나다", 5), "가나 ");
+        assert_eq!(fit("🙂🙃😉", 5), "🙂🙃 ");
         assert_eq!(wrap("one two three four", 9), ["one two", "three", "four"]);
         assert_eq!(wrap("first\n\nsecond", 20), ["first", "", "second"]);
         assert_eq!(wrap("abcdefghij", 4), ["abcd", "efgh", "ij"]);
         assert_eq!(
-            wrap("가나", 1),
-            ["가", "나"],
+            wrap("🙂🙃", 1),
+            ["🙂", "🙃"],
             "a character wider than the line still moves on"
         );
         assert_eq!(width(&sanitize("\tx\u{1b}")), 6);

@@ -529,9 +529,9 @@ mod tests {
 
     #[test]
     fn excerpts_count_characters() {
-        assert_eq!(excerpt("가나다", 3), "가나다");
-        assert_eq!(excerpt("가나다", 2), "가…");
-        assert_eq!(excerpt("가나다", 1), "");
+        assert_eq!(excerpt("🙂🙃😉", 3), "🙂🙃😉");
+        assert_eq!(excerpt("🙂🙃😉", 2), "🙂…");
+        assert_eq!(excerpt("🙂🙃😉", 1), "");
     }
 
     #[test]

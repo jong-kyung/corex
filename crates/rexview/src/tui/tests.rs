@@ -356,7 +356,7 @@ fn long_lines_scroll_sideways_to_their_end() {
 #[test]
 fn configured_keys_drive_actions_and_hints() {
     let config =
-        crate::config::parse(r#"{"keys": {"next_file": ["x", "ㅌ"], "help": ""}}"#).unwrap();
+        crate::config::parse(r#"{"keys": {"next_file": ["x", "é"], "help": ""}}"#).unwrap();
     let keymap = Keymap::new(&config.keys).unwrap();
     let mut app = App::new(
         review(),
@@ -376,7 +376,7 @@ fn configured_keys_drive_actions_and_hints() {
 
     press(&mut app, KeyCode::Char('n'));
     assert_eq!(app.selected, 0, "the replaced default no longer works");
-    press(&mut app, KeyCode::Char('ㅌ'));
+    press(&mut app, KeyCode::Char('é'));
     assert_eq!(app.selected, 1);
     press(&mut app, KeyCode::Char('?'));
     assert!(!app.show_help);
@@ -975,19 +975,18 @@ fn asking_about_the_line_under_the_cursor() {
     assert_eq!(target.label(), "src/lib.rs:1 (old)", "the staged deletion");
     assert_eq!(target.section, 0);
 
-    for character in "왜 a를 지웠나요?".chars() {
+    for character in "Why drop a?".chars() {
         press(&mut app, KeyCode::Char(character));
     }
     press(&mut app, KeyCode::Backspace);
     let screen = render(&mut app, 110, 30);
     assert!(
-        screen.contains("Ask claude about src/lib.rs:1 (old)")
-            && screen.contains("왜 a를 지웠나요")
+        screen.contains("Ask claude about src/lib.rs:1 (old)") && screen.contains("Why drop a")
     );
     press(&mut app, KeyCode::Enter);
     assert!(app.composer.is_none());
     assert_eq!(app.to_ask, [app.answers[0].id]);
-    assert_eq!(app.answers[0].question, "왜 a를 지웠나요");
+    assert_eq!(app.answers[0].question, "Why drop a");
     let card = |app: &mut App| {
         let screen = render(app, 110, 30);
         let lines: Vec<String> = screen.lines().map(str::to_owned).collect();
@@ -999,7 +998,7 @@ fn asking_about_the_line_under_the_cursor() {
     };
     let below = card(&mut app);
     assert!(below[0].contains("┃ Git user"), "{below:?}");
-    assert!(below[1].contains("┃ 왜 a를 지웠나요"), "{below:?}");
+    assert!(below[1].contains("┃ Why drop a"), "{below:?}");
     assert!(below[2].contains("┃ ◆ claude"), "{below:?}");
     assert!(below[3].contains("┃ Waiting for claude…"), "{below:?}");
     assert!(render(&mut app, 110, 30).contains("Asking claude: "));
