@@ -1,8 +1,8 @@
 # rexview
 
-rexview is a terminal diff viewer for [Rex](https://www.superlogical.com/rex). It shows Git changes as a file tree beside a split or unified diff, and it can ask an LLM agent to write a narrative walkthrough that explains the changes in order, as [Codiff](https://github.com/nkzw-tech/codiff) does.
+rexview is a terminal diff viewer for [Rex](https://www.superlogical.com/rex). It shows Git changes as a file tree beside a split or unified diff, and it can ask an LLM agent to write a narrative walkthrough that explains the changes in order.
 
-rexview reads and writes Codiff's version 4 walkthrough format, so a walkthrough written for Codiff opens in rexview and the other way around.
+rexview reads and writes the version 4 walkthrough format of [Codiff](https://github.com/nkzw-tech/codiff), so a walkthrough written for Codiff opens in rexview and the other way around.
 
 The project is in early development.
 
@@ -61,8 +61,8 @@ A cursor marks one row of the diff, and the view follows it with a few rows to s
 | `pagedown`, `pageup` | Move a page down or up |
 | `g`, `G` | Jump to the top or the bottom |
 | `n`, `p` | Go to the next or previous file, or walkthrough stop |
-| `f` | Show only the files whose path has the typed letters in order, ignoring case, as Codiff's filter does. Enter keeps the filter and Esc clears it |
-| `/` | Find text in the paths and the changed lines, ignoring case, as Codiff's search does. Only the files with matches show, folded ones open, and the bottom bar counts the lines with matches, such as `3/12`, as Codiff does. Enter goes to the next line with matches, Shift+Enter or Alt+Enter to the previous one, and Esc closes the search with the cursor on the last one |
+| `f` | Show only the files whose path has the typed letters in order, ignoring case. Enter keeps the filter and Esc clears it |
+| `/` | Find text in the paths and the changed lines, ignoring case. Only the files with matches show, folded ones open, and the bottom bar counts the lines with matches, such as `3/12`. Enter goes to the next line with matches, Shift+Enter or Alt+Enter to the previous one, and Esc closes the search with the cursor on the last one |
 | `]`, `[` | Go to the next or previous hunk |
 | `}`, `{` | Go to the next or previous walkthrough chapter |
 | `h`, `l` | Scroll long lines left or right |
@@ -80,7 +80,7 @@ The mouse wheel scrolls the view and keeps the cursor on screen, and a click mov
 
 `rexview -w` asks an agent to write a walkthrough of what you review. Without a target it covers the local changes, or the last commit when there are none, and it works the same with any other target. The diff shows while the agent works, and the walkthrough replaces it when it is ready. `w` switches back to the file tree.
 
-The agent is Codex by default, as in Codiff, or Claude Code or `pi` when the settings choose one, and the one in use must be installed and logged in. rexview looks for `codex` on `PATH`, and then for the copy inside Codex.app or ChatGPT.app. It sends the agent the diff with its tools turned off, or with Codex in a read-only sandbox, so the agent answers from the diff. These options change the agent for one run:
+The agent is Codex by default, or Claude Code or `pi` when the settings choose one, and the one in use must be installed and logged in. rexview looks for `codex` on `PATH`, and then for the copy inside Codex.app or ChatGPT.app. It sends the agent the diff with its tools turned off, or with Codex in a read-only sandbox, so the agent answers from the diff. These options change the agent for one run:
 
 | Option | What it does |
 | --- | --- |
@@ -94,7 +94,7 @@ rexview keeps every walkthrough it receives, so the same review with the same se
 
 ### Asking the agent
 
-Press `a` to ask the agent about the line under the cursor, or click a line of code. Type the question under the line and press Enter. The agent answers from the file's changes and the list of changed files, and the question and its answer show under the line, as in Codiff, with the answer's markdown shown: code, bold and italic text, headings, lists, quotes, and code blocks. Each line keeps its last question until rexview quits, `d` on the answer deletes it, or the line's number or code changes, and asking about the line again replaces it once the answer is in. Questions about different lines can wait at once. `A` goes to the last answer.
+Press `a` to ask the agent about the line under the cursor, or click a line of code. Type the question under the line and press Enter. The agent answers from the file's changes and the list of changed files, and the question and its answer show under the line, with the answer's markdown shown: code, bold and italic text, headings, lists, quotes, and code blocks. Each line keeps its last question until rexview quits, `d` on the answer deletes it, or the line's number or code changes, and asking about the line again replaces it once the answer is in. Questions about different lines can wait at once. `A` goes to the last answer.
 
 ### Marking files viewed
 
@@ -114,7 +114,7 @@ While you review local changes, alone or on a branch, rexview checks the reposit
 
 `rexview pr 75` reads a pull request with the GitHub CLI, `gh`, which must be installed and logged in. A number refers to the GitHub repository of the remote `origin`, or of another remote when `origin` isn't on GitHub. A URL must name a repository that one of the remotes points at. GitLab merge requests aren't supported.
 
-A pull request shows the review comments under the lines they are on, leaving out resolved threads and threads on lines that are gone. As in Codiff, each comment and reply shows whole as its own card, under who wrote it, with its markdown and its line breaks. Your drafts show under your name, marked as drafts, and an agent's answer shows under the agent's name, right after what it answers. rexview starts from the files you have marked viewed on GitHub, and marking or unmarking a whole file in rexview saves it to GitHub too.
+A pull request shows the review comments under the lines they are on, leaving out resolved threads and threads on lines that are gone. Each comment and reply shows whole as its own card, under who wrote it, with its markdown and its line breaks. Your drafts show under your name, marked as drafts, and an agent's answer shows under the agent's name, right after what it answers. rexview starts from the files you have marked viewed on GitHub, and marking or unmarking a whole file in rexview saves it to GitHub too.
 
 You can write comments as drafts, which rexview keeps until you send them:
 
@@ -129,13 +129,13 @@ You can write comments as drafts, which rexview keeps until you send them:
 | `P` | Send the draft under the cursor as a comment now |
 | `S` | Submit a review with every draft |
 
-A comment is written under its line, in split style in that line's half, and an edited draft is written in its place, as on GitHub. The text is headed by your name as git knows it, `user.name` or else `user.email`, as in Codiff. Enter adds the comment, Shift+Enter starts a new line, and Esc cancels. Where the terminal can't tell Shift+Enter from Enter, Alt+Enter starts a new line too. A review's summary is written in a box at the bottom of the screen.
+A comment is written under its line, in split style in that line's half, and an edited draft is written in its place, as on GitHub. The text is headed by your name as git knows it, `user.name` or else `user.email`. Enter adds the comment, Shift+Enter starts a new line, and Esc cancels. Where the terminal can't tell Shift+Enter from Enter, Alt+Enter starts a new line too. A review's summary is written in a box at the bottom of the screen.
 
 `S` asks whether the review comments, approves, or requests changes, and then for a summary, which may be empty. Every draft that still fits its line goes with the review. A draft whose line is gone from the pull request shows under its file as outdated, and it stays behind until you edit or delete it. Once GitHub has the comments, rexview clears their drafts and reads the pull request again to show them.
 
 ### Comments for an agent
 
-Any review takes comments too, not only a pull request's. Write them with the keys above, and press `Y` to copy them all as markdown for the agent that made the change, as Codiff copies a review's comments. Each comes with where it is and the diff around it:
+Any review takes comments too, not only a pull request's. Write them with the keys above, and press `Y` to copy them all as markdown for the agent that made the change. Each comes with where it is and the diff around it:
 
 ````markdown
 # Address these Review Comments
@@ -152,7 +152,7 @@ Any review takes comments too, not only a pull request's. Write them with the ke
    This unwrap panics on bad input. Handle it.
 ````
 
-rexview copies through the terminal, with OSC 52, so the text reaches the clipboard of the computer in front of you even when Rex runs on another. A review's own comments stay only until rexview quits, as in Codiff, so copy them first. On a pull request, `Y` copies the drafts as well, and `P` and `S` still send them to GitHub. The `review_comments_prefix` setting changes the heading, and an empty one leaves it out.
+rexview copies through the terminal, with OSC 52, so the text reaches the clipboard of the computer in front of you even when Rex runs on another. A review's own comments stay only until rexview quits, so copy them first. On a pull request, `Y` copies the drafts as well, and `P` and `S` still send them to GitHub. The `review_comments_prefix` setting changes the heading, and an empty one leaves it out.
 
 ## Opening rexview in Rex
 
@@ -173,7 +173,7 @@ Run `rex config reload` after changing them. `rexview_open.lua` holds the action
 
 ### The agent skill
 
-An agent you work with can write a walkthrough of the changes it made and open it in rexview itself, as Codiff's skill does. When `rexview install` finds Pi, Claude Code, or Codex, by `~/.pi/agent`, `~/.claude`, or `~/.codex`, or the directory `PI_CODING_AGENT_DIR`, `CLAUDE_CONFIG_DIR`, or `CODEX_HOME` names, it offers the skill, asking first. It writes the skill once, as `~/.agents/skills/rexview/SKILL.md`, where agents share their skills and Pi and Codex read them, and links Claude Code's `skills/rexview` to it, since Claude Code reads only its own. Ask the agent for `$rexview`, or to show its change in rexview. It reads `rexview --walkthrough-guide`, writes the walkthrough, checks it with `--check`, and opens it with `rexview_open`.
+An agent you work with can write a walkthrough of the changes it made and open it in rexview itself. When `rexview install` finds Pi, Claude Code, or Codex, by `~/.pi/agent`, `~/.claude`, or `~/.codex`, or the directory `PI_CODING_AGENT_DIR`, `CLAUDE_CONFIG_DIR`, or `CODEX_HOME` names, it offers the skill, asking first. It writes the skill once, as `~/.agents/skills/rexview/SKILL.md`, where agents share their skills and Pi and Codex read them, and links Claude Code's `skills/rexview` to it, since Claude Code reads only its own. Ask the agent for `$rexview`, or to show its change in rexview. It reads `rexview --walkthrough-guide`, writes the walkthrough, checks it with `--check`, and opens it with `rexview_open`.
 
 A later install writes rexview's skill anew without asking and leaves a skill of the same name that someone else wrote. `rexview uninstall` and `rexview implode` remove the skill and the link rexview made.
 
