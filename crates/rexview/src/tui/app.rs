@@ -223,7 +223,6 @@ pub struct App {
     pub drafts: Drafts,
     /// A draft to edit in `$EDITOR`, which the event loop opens.
     pub external_edit: Option<u64>,
-    /// A passing message.
     pub notice: Option<String>,
     /// That a newer rexview is out, and how to get it.
     pub upgrade: Option<String>,
@@ -801,15 +800,9 @@ impl App {
     fn snap(&self, row: usize, forward: bool) -> usize {
         let takes = |at: &usize| match &self.rows.rows[*at] {
             Row::File(_) | Row::Card { .. } | Row::Line(_) | Row::Pair(..) => true,
-            row @ (Row::Comment { .. } | Row::Beside(_)) => row.card_lines().any(|card| {
-                !matches!(
-                    card,
-                    Row::Comment {
-                        kind: CardLine::Gap,
-                        ..
-                    }
-                )
-            }),
+            row @ (Row::Comment { .. } | Row::Beside(_)) => {
+                row.card_lines().any(|card| !card.is_gap())
+            }
             _ => false,
         };
         let row = row.min(self.last_row());
@@ -1336,13 +1329,18 @@ impl App {
         }
     }
 
-    /// Rewraps the walkthrough's prose and the cards for a new width.
     pub fn rewrap(&mut self, width: u16) {
         if self.rows.wrap_width == width {
             return;
         }
         self.rows.wrap_width = width;
-        self.rebuild_keeping_lines();
+        let cards = !self.threads.is_empty()
+            || !self.drafts.drafts.is_empty()
+            || !self.answers.is_empty()
+            || self.composer.is_some();
+        if self.view == View::Walkthrough || cards {
+            self.rebuild_keeping_lines();
+        }
     }
 
     pub fn set_style(&mut self, style: DiffStyle) {

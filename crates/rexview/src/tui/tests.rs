@@ -392,6 +392,18 @@ fn help_scrolls_in_short_terminals() {
     press(&mut app, KeyCode::Char('?'));
     let screen = render(&mut app, 110, 14);
     assert!(screen.contains("Keys · j/k to scroll"));
+    app.handle_mouse(MouseEvent {
+        kind: MouseEventKind::ScrollDown,
+        column: 60,
+        row: 5,
+        modifiers: KeyModifiers::NONE,
+    });
+    assert_eq!(
+        (app.help_scroll, app.scroll),
+        (1, 0),
+        "the wheel scrolls the help, not the diff"
+    );
+    app.help_scroll = 0;
     assert!(
         !screen.contains("quit, always"),
         "the last line starts below the screen"
@@ -1450,7 +1462,6 @@ fn review_threads_show_under_their_line() {
         .iter()
         .position(|line| line.contains("println!(\"hello\")"))
         .unwrap();
-    // Each comment shows whole under who wrote it, as on GitHub, apart from the next.
     let card: Vec<&str> = lines[hello + 1..hello + 7]
         .iter()
         .map(|line| {
@@ -1525,7 +1536,6 @@ fn drafts_are_written_edited_asked_about_and_deleted() {
         .iter()
         .position(|line| line.contains("· draft"))
         .unwrap();
-    // The draft is the question, so the agent's answer follows it at once.
     assert!(
         lines[draft + 1].contains("┃ Why louder? Users?"),
         "{screen}"
@@ -1540,7 +1550,7 @@ fn drafts_are_written_edited_asked_about_and_deleted() {
     press(&mut app, KeyCode::Char('d'));
     assert!(app.drafts.drafts.is_empty() && app.answers.is_empty());
     let screen = render(&mut app, 110, 40);
-    assert!(!screen.contains("draft:") && !screen.contains("Users asked"));
+    assert!(!screen.contains("· draft") && !screen.contains("Users asked"));
 }
 
 fn draft(path: &str, line: u32, text: Option<&str>, body: &str) -> super::comments::Draft {
@@ -2210,7 +2220,6 @@ fn a_line_in_both_staged_and_unstaged_changes_keeps_a_question_for_each() {
     assert_eq!(app.answers.len(), 2, "{:?}", app.notice);
     let screen = render(&mut app, 110, 40);
     let lines: Vec<&str> = screen.lines().collect();
-    // Each question shows under who asked it.
     let under = |code: &str| {
         let at = lines.iter().position(|line| line.contains(code)).unwrap();
         lines[at + 2]
@@ -2817,9 +2826,9 @@ fn writing_a_comment_or_a_question_leaves_the_view_where_it_was() {
         .iter()
         .position(|row| matches!(row, Row::Line(code) if code.line.text == "fn main() {"))
         .unwrap();
-    // The end of src/lib.rs shows above src/main.rs, whose first line has the cursor.
     move_to(&mut app, code);
-    app.scroll = app.rows.item_starts[2] - 3;
+    let main_rs = app.rows.item_starts[2];
+    app.scroll = main_rs - 3;
     let scroll = app.scroll;
     for key in ['a', 'c'] {
         press(&mut app, KeyCode::Char(key));

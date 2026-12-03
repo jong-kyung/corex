@@ -10,7 +10,7 @@ use rexview_core::repo::{ChangedFile, SectionKind};
 use serde::{Deserialize, Serialize};
 
 use super::app::{Asked, Purpose};
-use super::markdown::{Shown, markdown};
+use super::markdown::{Shown, SoftBreak, markdown};
 use super::rows::{CardLine, Code, CodeLine, Hunk, Row, Rows, side_cells};
 use super::store;
 use super::text::{break_lines, wrap};
@@ -286,8 +286,8 @@ pub fn threads(comments: &[ReviewComment]) -> Vec<Thread> {
 /// wrote it above all of its text, the comments of a thread apart, and an answer with
 /// the agent above it.
 pub fn card(cards: &Cards, reference: CommentRef, width: usize) -> Vec<(String, CardLine)> {
-    let text = |body: &str, breaks: bool| -> Vec<(String, CardLine)> {
-        markdown(body, width, breaks)
+    let text = |body: &str, soft_break: SoftBreak| -> Vec<(String, CardLine)> {
+        markdown(body, width, soft_break)
             .into_iter()
             .map(|line| match line {
                 Shown::Code(code) => (code, CardLine::Code),
@@ -299,7 +299,7 @@ pub fn card(cards: &Cards, reference: CommentRef, width: usize) -> Vec<(String, 
             .collect()
     };
     let said = |author: &str, body: &str| {
-        std::iter::once((author.to_owned(), CardLine::Author)).chain(text(body, true))
+        std::iter::once((author.to_owned(), CardLine::Author)).chain(text(body, SoftBreak::NewLine))
     };
     match reference {
         CommentRef::Thread(index) => {
@@ -347,12 +347,12 @@ pub fn card(cards: &Cards, reference: CommentRef, width: usize) -> Vec<(String, 
             }
             card.push((format!("◆ {}", cards.agent), CardLine::Agent));
             match &asked.answer {
-                None => card.push((format!("Waiting for {}…", cards.agent), CardLine::Note)),
-                Some(Ok(reply)) => card.extend(text(reply, false)),
+                None => card.push((format!("Waiting for {}…", cards.agent), CardLine::Waiting)),
+                Some(Ok(reply)) => card.extend(text(reply, SoftBreak::Space)),
                 Some(Err(error)) => card.extend(
                     wrap(error, width)
                         .into_iter()
-                        .map(|line| (line, CardLine::Note)),
+                        .map(|line| (line, CardLine::Failed)),
                 ),
             }
             card

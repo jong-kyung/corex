@@ -217,7 +217,7 @@ impl Session {
         self.wait_until(&format!("{text:?}"), |frame| frame.contains(text))
     }
 
-    /// Waits for a comment card: who wrote it on one line, and its text starting the next.
+    /// Waits for a card with who wrote it on one line and its text on the next.
     fn wait_for_card(&self, author: &str, body: &str) -> String {
         let (author, body) = (format!("┃ {author}"), format!("┃ {body}"));
         self.wait_until(&format!("{author:?} over {body:?}"), |frame| {
@@ -228,7 +228,6 @@ impl Session {
         })
     }
 
-    /// Waits for a draft whose text starts with `body`.
     fn wait_for_draft(&self, body: &str) -> String {
         self.wait_for_card("Git user · draft", body)
     }
@@ -1170,7 +1169,7 @@ fn a_review_goes_to_github_with_its_drafts() {
     session.wait_for("Review summary");
     session.send(b"LGTM\r");
     session.wait_until("the review sent", |frame| {
-        frame.contains("Review submitted.") && !frame.contains("draft:")
+        frame.contains("Review submitted.") && !frame.contains("· draft")
     });
     let posts = std::fs::read_to_string(gh.path().join("posts")).unwrap();
     let review: serde_json::Value = serde_json::from_str(posts.lines().next().unwrap()).unwrap();

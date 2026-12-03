@@ -446,7 +446,7 @@ fn row_line(app: &App, row: &Row, width: usize) -> Line<'static> {
             ..
         } => card_header(app, *file, *section, *count, (*viewed, *folded), width),
         Row::Comment { old_side, .. } => {
-            let card = card_half(app, row, side_cells(width, *old_side));
+            let card = card_half(row, side_cells(width, *old_side));
             let blank = Span::raw(" ".repeat(side_cells(width, Some(true))));
             let divider = Span::raw("│").dim();
             Line::from(match old_side {
@@ -456,8 +456,8 @@ fn row_line(app: &App, row: &Row, width: usize) -> Line<'static> {
             })
         }
         Row::Beside(pair) => {
-            let left = card_half(app, &pair.0, side_cells(width, Some(true)));
-            let right = card_half(app, &pair.1, side_cells(width, Some(false)));
+            let left = card_half(&pair.0, side_cells(width, Some(true)));
+            let right = card_half(&pair.1, side_cells(width, Some(false)));
             Line::from([left, vec![Span::raw("│").dim()], right].concat())
         }
         Row::Skipped(count) => {
@@ -469,7 +469,7 @@ fn row_line(app: &App, row: &Row, width: usize) -> Line<'static> {
 
 /// A card's line `cells` cells wide, with its look on each span so it can sit beside
 /// another half.
-fn card_half(app: &App, row: &Row, cells: usize) -> Vec<Span<'static>> {
+fn card_half(row: &Row, cells: usize) -> Vec<Span<'static>> {
     let blank = |cells: usize| Span::raw(" ".repeat(cells));
     let Row::Comment {
         reference,
@@ -483,8 +483,6 @@ fn card_half(app: &App, row: &Row, cells: usize) -> Vec<Span<'static>> {
     if *kind == CardLine::Gap {
         return vec![blank(cells)];
     }
-    // The bar tells whose card it is: the reviewer's draft, the agent's answer, or a
-    // comment.
     let agent = matches!(reference, CommentRef::Answer(_))
         && !matches!(kind, CardLine::Author | CardLine::Question);
     let bar = Span::raw(CARD_BAR);
@@ -495,13 +493,6 @@ fn card_half(app: &App, row: &Row, cells: usize) -> Vec<Span<'static>> {
     };
     let room = cells.saturating_sub(width(CARD_BAR));
     let plain = || Span::raw(fit(text, room).trim_end().to_owned());
-    let failed = match reference {
-        CommentRef::Answer(id) => app
-            .answers
-            .iter()
-            .any(|asked| asked.id == *id && matches!(asked.answer, Some(Err(_)))),
-        _ => false,
-    };
     let mut spans = vec![bar];
     match kind {
         CardLine::Author if matches!(reference, CommentRef::Draft(_)) => {
@@ -511,8 +502,8 @@ fn card_half(app: &App, row: &Row, cells: usize) -> Vec<Span<'static>> {
         CardLine::Agent => spans.push(plain().bold().cyan()),
         CardLine::Text(parts) => spans.extend(parts.iter().map(answer_span)),
         CardLine::Code => spans.push(plain().cyan()),
-        CardLine::Note if failed => spans.push(plain().red()),
-        CardLine::Note => spans.push(plain().dim()),
+        CardLine::Failed => spans.push(plain().red()),
+        CardLine::Waiting => spans.push(plain().dim()),
         CardLine::Question | CardLine::Input | CardLine::Gap => spans.push(plain()),
     }
     let used: usize = spans.iter().map(Span::width).sum();
