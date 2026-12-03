@@ -22,7 +22,7 @@ curl -fsSL https://raw.githubusercontent.com/jong-kyung/rexview/main/install.sh 
 
 With Rust installed, `cargo install rexview` builds it from crates.io instead.
 
-The script checks the download against its checksum. `REXVIEW_INSTALL_DIR` sets another directory, and `REXVIEW_VERSION` installs another release, such as `REXVIEW_VERSION=0.1.0`.
+The script checks the download against its checksum. `REXVIEW_INSTALL_DIR` sets another directory, and `REXVIEW_VERSION` installs another release, such as `REXVIEW_VERSION=0.1.0`. Run in a terminal, the script then sets rexview up: with Rex there, it runs `rexview install`, and otherwise `rexview skill`, which offers the [agent skill](#the-agent-skill) alone. Homebrew says to run them.
 
 ### Upgrading
 
@@ -30,7 +30,7 @@ The script checks the download against its checksum. `REXVIEW_INSTALL_DIR` sets 
 
 Once a day, rexview also looks for a newer release while you review, and the bottom line says when one is out. Set `REXVIEW_NO_UPDATE_CHECK=1` to turn that off.
 
-Then run `rexview install` to open rexview from Rex, as [Opening rexview in Rex](#opening-rexview-in-rex) describes.
+Then run `rexview install`, unless the install script ran it, to open rexview from Rex, as [Opening rexview in Rex](#opening-rexview-in-rex) describes.
 
 ## Usage
 
@@ -173,15 +173,15 @@ Run `rex config reload` after changing them. `rexview_open.lua` holds the action
 
 ### The agent skill
 
-An agent you work with can write a walkthrough of the changes it made and open it in rexview itself. When `rexview install` finds Pi, Claude Code, or Codex, by `~/.pi/agent`, `~/.claude`, or `~/.codex`, or the directory `PI_CODING_AGENT_DIR`, `CLAUDE_CONFIG_DIR`, or `CODEX_HOME` names, it offers the skill, asking first. It writes the skill once, as `~/.agents/skills/rexview/SKILL.md`, where agents share their skills and Pi and Codex read them, and links Claude Code's `skills/rexview` to it, since Claude Code reads only its own. Ask the agent for `$rexview`, or to show its change in rexview. It reads `rexview --walkthrough-guide`, writes the walkthrough, checks it with `--check`, and opens it with `rexview_open`.
+An agent you work with can write a walkthrough of the changes it made for rexview. When `rexview skill` or `rexview install` finds Pi, Claude Code, or Codex, by `~/.pi/agent`, `~/.claude`, or `~/.codex`, or the directory `PI_CODING_AGENT_DIR`, `CLAUDE_CONFIG_DIR`, or `CODEX_HOME` names, it offers the skill, asking first. It writes the skill once, as `~/.agents/skills/rexview/SKILL.md`, where agents share their skills and Pi and Codex read them, and links Claude Code's `skills/rexview` to it, since Claude Code reads only its own. Ask the agent for `$rexview`, or to show its change in rexview. It reads `rexview --walkthrough-guide`, writes the walkthrough, and checks it with `--check`. With rexview installed in Rex, it then opens the walkthrough there with `rexview_open`, and otherwise it gives you the command that opens it.
 
-A later install writes rexview's skill anew without asking and leaves a skill of the same name that someone else wrote. `rexview uninstall` and `rexview implode` remove the skill and the link rexview made.
+Running either again writes rexview's skill anew without asking, and leaves a skill of the same name that someone else wrote. `rexview uninstall` keeps the skill without its steps in Rex, and `rexview skill --remove` and `rexview implode` remove the skill and the link rexview made.
 
 ## Removing rexview
 
 `rexview implode` removes rexview and everything it keeps on your machine:
 
-- The action in Rex and the agent skills, as `rexview uninstall` does
+- The action in Rex, as `rexview uninstall` does, and the agent skill
 - The settings in `~/.config/rexview`
 - The viewed marks and the pull request drafts not yet sent, in `~/.local/state/rexview`
 - The walkthroughs in `~/.cache/rexview`
@@ -191,7 +191,7 @@ It lists what it will remove and goes ahead once you type `boom`, and `rexview i
 
 ## Settings
 
-rexview reads settings from `config.jsonc` in `$XDG_CONFIG_HOME/rexview`, or in `~/.config/rexview` when `XDG_CONFIG_HOME` is unset. The file is JSON that may hold comments and trailing commas. Every setting is optional, and these are the defaults:
+rexview reads settings from `config.jsonc` in `$XDG_CONFIG_HOME/rexview`, or in `~/.config/rexview` when `XDG_CONFIG_HOME` is unset. The file is JSON that may hold comments and trailing commas. `rexview install` and `rexview skill` write it when there is none, with every setting at its default and commented out. Every setting is optional, and these are the defaults:
 
 ```jsonc
 {
@@ -202,7 +202,7 @@ rexview reads settings from `config.jsonc` in `$XDG_CONFIG_HOME/rexview`, or in 
   "show_whitespace": false,   // true shows whitespace-only changes, which also changes walkthrough hunk ids
   "theme": "auto",            // or "dark" or "light", where auto follows the terminal's background
 
-  "agent": "codex",           // or "claude" or "pi", the agent that writes walkthroughs
+  // "agent": "codex",        // or "claude" or "pi", unless set the first of them installed
   // "model": "gpt-5.5",      // the agent's model
   // "effort": "high",        // the agent's reasoning effort, or Pi's thinking level
   // "walkthrough_prompt": "Write in Korean.",

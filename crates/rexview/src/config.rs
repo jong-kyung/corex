@@ -124,6 +124,8 @@ pub fn path(xdg_config_home: Option<OsString>, home: Option<OsString>) -> Option
     Some(base.join("rexview").join("config.jsonc"))
 }
 
+pub const TEMPLATE: &str = include_str!("../config.jsonc");
+
 /// The config file for this process's environment.
 pub fn location() -> Option<PathBuf> {
     path(
@@ -322,6 +324,33 @@ mod tests {
             (chosen.model.as_deref(), chosen.effort.as_deref()),
             (Some("gpt-5.5"), Some("high"))
         );
+    }
+
+    #[test]
+    fn the_settings_file_rexview_writes_changes_nothing_and_names_every_setting() {
+        assert_eq!(
+            format!("{:?}", parse(TEMPLATE).unwrap()),
+            format!("{:?}", Config::default())
+        );
+        let schema: serde_json::Value =
+            serde_json::from_str(include_str!("../config.schema.json")).unwrap();
+        for name in schema["properties"].as_object().unwrap().keys() {
+            assert!(TEMPLATE.contains(&format!("\"{name}\":")), "{name}");
+        }
+        let uncommented: String = TEMPLATE
+            .lines()
+            .map(
+                |line| match line.trim_start().strip_prefix("//").map(str::trim_start) {
+                    Some(rest) if rest.starts_with('"') || rest.starts_with('}') => {
+                        format!("{rest}\n")
+                    }
+                    _ => format!("{line}\n"),
+                },
+            )
+            .collect();
+        let config = parse(&uncommented).unwrap();
+        assert_eq!(config.agent, Some(Agent::Codex));
+        assert!(config.keys.contains_key("next_file"));
     }
 
     #[test]

@@ -1,5 +1,5 @@
-//! `rexview install` and `rexview uninstall`: the Rex actions that open and close rexview,
-//! and the skill that has an agent open its walkthroughs in rexview.
+//! `rexview install` and `rexview uninstall`: the Rex actions that open and close rexview.
+//! `rexview skill`: the skill that has an agent write walkthroughs for rexview.
 //!
 //! Rex's `init.lua` requires `rexview.lua`, which holds the reviewer's settings and is
 //! written once, and which requires `rexview_open.lua`, the actions, written anew each
@@ -22,7 +22,36 @@ const ACTION_LUA: &str = include_str!("rex/rexview_open.lua");
 const SETTINGS_MARK: &str = "-- \"rexview install\" wrote this file.";
 const ACTION_MARK: &str = "-- rexview writes this file.";
 const SKILL: &str = include_str!("skill/SKILL.md");
-const SKILL_MARK: &str = "<!-- \"rexview install\" wrote this skill.";
+const SKILL_OPEN: &str = include_str!("skill/open.md");
+const SKILL_OPEN_IN_REX: &str = include_str!("skill/open-rex.md");
+const SKILL_MARK: &str = "<!-- rexview wrote this skill.";
+const BETA4_SKILL_MARK: &str = "<!-- \"rexview install\" wrote this skill.";
+
+fn skill_text(in_rex: bool) -> String {
+    let (description, open) = match in_rex {
+        true => (
+            "Write a narrative walkthrough of a code change and open it in rexview, the diff viewer inside Rex.",
+            SKILL_OPEN_IN_REX,
+        ),
+        false => (
+            "Write a narrative walkthrough of a code change for rexview, the diff viewer, and check it against the diff.",
+            SKILL_OPEN,
+        ),
+    };
+    SKILL
+        .replace("{description}", description)
+        .replace("{open}", open)
+}
+
+fn is_our_skill(text: &str) -> bool {
+    [SKILL_MARK, BETA4_SKILL_MARK]
+        .iter()
+        .any(|mark| text.contains(mark))
+}
+
+fn installed_in_rex() -> Result<bool> {
+    Ok(read(&beside(&init_path()?, ACTION))?.starts_with(ACTION_MARK))
+}
 
 fn env_or_home(variable: &str, default: &str) -> Option<PathBuf> {
     std::env::var_os(variable)
@@ -229,7 +258,8 @@ pub fn install() -> Result<()> {
     println!(
         "Press shift+cmd+r, or run \"Toggle rexview\" from the command palette, to open rexview."
     );
-    install_skills()
+    write_config()?;
+    install_skills(true)
 }
 
 fn and_list(names: &[&str]) -> String {
@@ -272,14 +302,14 @@ fn rexview_skill() -> Result<Option<RexviewSkill>> {
         return Ok(None);
     };
     let file = directory.join("SKILL.md");
-    if !read(&file)?.contains(SKILL_MARK) {
+    if !is_our_skill(&read(&file)?) {
         return Ok(None);
     }
     let link = claude_link().filter(|link| link.is_symlink() && leads_to(link, &directory));
     Ok(Some(RexviewSkill { file, link }))
 }
 
-fn install_skills() -> Result<()> {
+fn install_skills(in_rex: bool) -> Result<()> {
     let installed = installed_agents();
     if installed.is_empty() {
         return Ok(());
@@ -295,20 +325,20 @@ fn install_skills() -> Result<()> {
             .map(|agent| agent.label())
             .collect::<Vec<_>>(),
     );
-    if text.contains(SKILL_MARK) {
-        write(&skill, SKILL)?;
+    if is_our_skill(&text) {
+        update_skill(&skill, &text, in_rex)?;
         println!("updated the rexview skill in {}", skill.display());
     } else if !text.is_empty() {
         println!("left {}, which isn't rexview's", skill.display());
         return Ok(());
     } else if !std::io::stdin().is_terminal() {
         println!(
-            "Run rexview install in a terminal to add the rexview skill for {names}, which opens their walkthroughs in rexview."
+            "Run rexview skill in a terminal to add the rexview skill for {names}, which writes their walkthroughs for rexview."
         );
         return Ok(());
     } else {
         let question = format!(
-            "Add the rexview skill for {names}, which opens their walkthroughs in rexview? [Y/n] "
+            "Add the rexview skill for {names}, which writes their walkthroughs for rexview? [Y/n] "
         );
         if !matches!(
             ask(&question)?.as_deref(),
@@ -319,7 +349,7 @@ fn install_skills() -> Result<()> {
         }
         std::fs::create_dir_all(&directory)
             .with_context(|| format!("Could not create {}", directory.display()))?;
-        write(&skill, SKILL)?;
+        write(&skill, &skill_text(in_rex))?;
         println!("added the rexview skill for {names} in {}", skill.display());
     }
     if installed.contains(&Agent::Claude)
@@ -327,6 +357,42 @@ fn install_skills() -> Result<()> {
     {
         link_for_claude(&link, &directory)?;
     }
+    Ok(())
+}
+
+/// Writes the skill anew only when it differs, so agents watching their skills don't read
+/// it again for nothing.
+fn update_skill(skill: &Path, text: &str, in_rex: bool) -> Result<()> {
+    let updated = skill_text(in_rex);
+    if text != updated {
+        write(skill, &updated)?;
+    }
+    Ok(())
+}
+
+pub fn skill() -> Result<()> {
+    write_config()?;
+    install_skills(installed_in_rex()?)
+}
+
+pub fn remove_skill_command() -> Result<()> {
+    remove_skill(rexview_skill()?.as_ref())
+}
+
+fn write_config() -> Result<()> {
+    let Some(path) = crate::config::location() else {
+        return Ok(());
+    };
+    // Anything there stays, even a link whose file is gone, which writing would replace.
+    if std::fs::symlink_metadata(&path).is_ok() {
+        return Ok(());
+    }
+    if let Some(directory) = path.parent() {
+        std::fs::create_dir_all(directory)
+            .with_context(|| format!("Could not create {}", directory.display()))?;
+    }
+    write(&path, crate::config::TEMPLATE)?;
+    println!("wrote {} with every setting at its default", path.display());
     Ok(())
 }
 
@@ -377,7 +443,14 @@ pub fn uninstall() -> Result<()> {
     }
     println!("removed the rexview actions, the key, and the settings from Rex");
     reload();
-    remove_skill(rexview_skill()?.as_ref())
+    if let Some(RexviewSkill { file, .. }) = rexview_skill()? {
+        update_skill(&file, &read(&file)?, false)?;
+        println!(
+            "changed the rexview skill in {} to hand walkthroughs over without Rex",
+            file.display()
+        );
+    }
+    Ok(())
 }
 
 /// Removes the line that requires rexview first, so a failure never leaves Rex

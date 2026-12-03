@@ -22,8 +22,10 @@ Options:
 
 Commands:
   install                      Open rexview from Rex with shift+cmd+r, and offer the
-                               agent skill
-  uninstall                    Stop opening rexview from Rex, and remove the skill
+                               agent skill that opens walkthroughs there
+  uninstall                    Stop opening rexview from Rex, keeping the skill without Rex
+  skill [--remove]             Offer the agent skill that writes walkthroughs for
+                               rexview, or remove it
   upgrade [VERSION] [--check]  Replace rexview with its latest release, or with VERSION;
                                --check only says whether a newer one is out
   implode [--yes]              Remove rexview and everything it keeps

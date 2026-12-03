@@ -16,6 +16,7 @@ fn rexview(config: &Path, rex: &Path, args: &[&str]) -> Output {
 
 fn sandbox_agents(command: &mut Command, directory: &Path) {
     command.env("HOME", directory.join("home"));
+    command.env("XDG_CONFIG_HOME", directory.join("home/.config"));
     for (variable, agent) in [
         ("PI_CODING_AGENT_DIR", "pi"),
         ("CLAUDE_CONFIG_DIR", "claude"),
@@ -479,7 +480,8 @@ fn install_keeps_a_link_whose_file_is_gone_and_says_so() {
 }
 
 #[test]
-fn install_offers_the_skill_only_in_a_terminal_and_keeps_its_own_up_to_date() {
+fn install_offers_the_skill_only_in_a_terminal_keeps_its_own_up_to_date_and_uninstall_keeps_it_without_rex()
+ {
     let config = TempDir::new().unwrap();
     let bin = TempDir::new().unwrap();
     let rex = fake_rex(bin.path());
@@ -492,7 +494,7 @@ fn install_offers_the_skill_only_in_a_terminal_and_keeps_its_own_up_to_date() {
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(
         stdout.contains(
-            "Run rexview install in a terminal to add the rexview skill for Pi and Claude Code,"
+            "Run rexview skill in a terminal to add the rexview skill for Pi and Claude Code,"
         ),
         "{stdout}"
     );
@@ -509,11 +511,48 @@ fn install_offers_the_skill_only_in_a_terminal_and_keeps_its_own_up_to_date() {
     let link = agents.join("claude/skills/rexview");
     assert_eq!(std::fs::read_link(&link).unwrap(), shared);
 
-    std::fs::write(shared.join("notes.md"), "").unwrap();
     let output = rexview(config.path(), &rex, &["uninstall"]);
+    assert!(output.status.success(), "{output:?}");
+    let skill = read(&shared.join("SKILL.md"));
+    assert!(
+        skill.contains("--walkthrough-file") && !skill.contains("rex do"),
+        "{skill}"
+    );
+    assert!(link.is_symlink());
+
+    std::fs::write(shared.join("notes.md"), "").unwrap();
+    let output = rexview(config.path(), &rex, &["skill", "--remove"]);
     assert!(output.status.success(), "{output:?}");
     assert!(!shared.join("SKILL.md").exists() && shared.join("notes.md").exists());
     assert!(!link.is_symlink());
+}
+
+#[test]
+fn the_skill_command_keeps_the_skill_to_rex_when_rexview_is_there_and_writes_the_settings_once() {
+    let config = TempDir::new().unwrap();
+    let bin = TempDir::new().unwrap();
+    let rex = fake_rex(bin.path());
+    let agents = config.path().join("agents");
+    std::fs::create_dir_all(agents.join("pi")).unwrap();
+    let shared = agents.join("home/.agents/skills/rexview");
+    std::fs::create_dir_all(&shared).unwrap();
+    std::fs::write(shared.join("SKILL.md"), OURS).unwrap();
+
+    let output = rexview(config.path(), &rex, &["skill"]);
+    assert!(output.status.success(), "{output:?}");
+    let skill = read(&shared.join("SKILL.md"));
+    assert!(
+        skill.contains("rexview --walkthrough-file") && !skill.contains("rex do"),
+        "{skill}"
+    );
+    let settings = agents.join("home/.config/rexview/config.jsonc");
+    assert!(read(&settings).contains("\"$schema\""));
+
+    std::fs::write(&settings, "{}").unwrap();
+    assert!(rexview(config.path(), &rex, &["install"]).status.success());
+    assert!(rexview(config.path(), &rex, &["skill"]).status.success());
+    assert!(read(&shared.join("SKILL.md")).contains("rex do rexview_open"));
+    assert_eq!(read(&settings), "{}");
 }
 
 #[test]
@@ -568,9 +607,23 @@ fn a_skill_reached_through_claude_codes_skills_is_linked_and_removed_once() {
         !stdout.contains("linked") && !stdout.contains("isn't rexview's"),
         "{stdout}"
     );
-    let output = rexview(config.path(), &rex, &["uninstall"]);
+    let output = rexview(config.path(), &rex, &["skill", "--remove"]);
     assert!(output.status.success(), "{output:?}");
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(!stdout.contains("claude"), "{stdout}");
     assert!(!shared.join("rexview").exists() && agents.join("claude/skills").is_symlink());
+}
+
+#[test]
+fn the_skill_command_leaves_a_settings_link_whose_file_is_gone() {
+    let config = TempDir::new().unwrap();
+    let bin = TempDir::new().unwrap();
+    let rex = fake_rex(bin.path());
+    let directory = config.path().join("agents/home/.config/rexview");
+    std::fs::create_dir_all(&directory).unwrap();
+    let settings = directory.join("config.jsonc");
+    std::os::unix::fs::symlink(config.path().join("dotfiles/config.jsonc"), &settings).unwrap();
+    let output = rexview(config.path(), &rex, &["skill"]);
+    assert!(output.status.success(), "{output:?}");
+    assert!(settings.is_symlink());
 }
