@@ -84,7 +84,13 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         }
     }
     draw_diff(frame, app, diff);
-    app.links = shown_links(app, diff);
+    // A box over the diff leaves nothing beneath it to click.
+    let covered =
+        app.show_help || app.chooser.is_some() || (app.composer.is_some() && input.is_none());
+    app.links = match covered {
+        true => Vec::new(),
+        false => shown_links(app, diff),
+    };
     match input {
         Some(row) => {
             draw_composer_hints(frame, app, bottom);

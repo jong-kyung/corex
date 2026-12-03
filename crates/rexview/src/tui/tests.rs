@@ -3166,3 +3166,25 @@ fn a_search_counts_and_moves_by_line_as_codiff_does() {
     let text = app.target_at(app.cursor, false).map(|target| target.text);
     assert_eq!(text.as_deref(), Some("y.unwrap()"));
 }
+
+#[test]
+fn a_box_over_the_diff_leaves_no_link_to_click_beneath_it() {
+    let mut app = pull_request_app(vec![review_comment(
+        1,
+        None,
+        "alice",
+        "See [the repro](https://e.com/r) first.",
+    )]);
+    render(&mut app, 110, 40);
+    assert!(!app.links.is_empty());
+    press(&mut app, KeyCode::Char('?'));
+    render(&mut app, 110, 40);
+    assert!(app.links.is_empty(), "under the help");
+    press(&mut app, KeyCode::Char('x'));
+    press(&mut app, KeyCode::Char('S'));
+    render(&mut app, 110, 40);
+    assert!(
+        app.chooser.is_some() && app.links.is_empty(),
+        "under the review's choices"
+    );
+}

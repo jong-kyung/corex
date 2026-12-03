@@ -114,7 +114,7 @@ While you review local changes, alone or on a branch, rexview checks the reposit
 
 `rexview pr 75` reads a pull request with the GitHub CLI, `gh`, which must be installed and logged in. A number refers to the GitHub repository of the remote `origin`, or of another remote when `origin` isn't on GitHub. A URL must name a repository that one of the remotes points at. GitLab merge requests aren't supported.
 
-A pull request shows the review comments under the lines they are on, leaving out resolved threads and threads on lines that are gone. Each comment and reply shows whole as its own card, under who wrote it, with its markdown and its line breaks. Your drafts show under your name, marked as drafts, and an agent's answer shows under the agent's name, right after what it answers. rexview starts from the files you have marked viewed on GitHub, and marking or unmarking a whole file in rexview saves it to GitHub too.
+A pull request shows the review comments under the lines they are on, leaving out resolved threads and threads on lines that are gone. Each comment and reply shows whole as its own card, under who wrote it, with its markdown and its line breaks. A link shows its text underlined, and a click opens it when its address starts with `https://`. A link to anything else, such as a file or an app, shows only its text, since its address is out of sight. Your drafts show under your name, marked as drafts, and an agent's answer shows under the agent's name, right after what it answers. rexview starts from the files you have marked viewed on GitHub, and marking or unmarking a whole file in rexview saves it to GitHub too.
 
 You can write comments as drafts, which rexview keeps until you send them:
 
