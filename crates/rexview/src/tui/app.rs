@@ -527,6 +527,8 @@ impl App {
         );
         self.attach_comments(&mut rows, false);
         self.selection = None;
+        // The filter is the file tree's, so typing it ends where the walkthrough opens.
+        self.filtering = false;
         let tree = std::mem::replace(&mut self.rows, rows);
         if self.view == View::Tree {
             self.stash = Some(Stash {
@@ -951,8 +953,12 @@ impl App {
         self.rows.item_starts.len()
     }
 
-    /// The file whose rows contain `row`.
+    /// The file whose rows contain `row`, if there is one, which a filter that keeps no
+    /// file leaves none of.
     fn file_at(&self, row: usize) -> Option<usize> {
+        if row >= self.rows.rows.len() {
+            return None;
+        }
         self.rows
             .item_starts
             .partition_point(|&start| start <= row)

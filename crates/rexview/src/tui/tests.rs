@@ -2947,3 +2947,28 @@ fn filtering_from_the_walkthrough_filters_the_file_tree() {
     press(&mut app, KeyCode::Char('f'));
     assert!(app.view == super::app::View::Tree && app.filtering);
 }
+
+#[test]
+fn a_filter_that_keeps_no_file_leaves_no_file_to_mark() {
+    let mut app = app(DiffStyle::Unified);
+    render(&mut app, 110, 30);
+    for key in ['f', 'z'] {
+        press(&mut app, KeyCode::Char(key));
+    }
+    press(&mut app, KeyCode::Enter);
+    press(&mut app, KeyCode::Char('v'));
+    assert!(app.marks.files.iter().all(|viewed| !viewed));
+}
+
+#[test]
+fn a_walkthrough_that_opens_while_the_filter_is_typed_ends_the_typing() {
+    let walkthrough = walkthrough_app().walkthrough.unwrap();
+    let mut app = app(DiffStyle::Unified);
+    render(&mut app, 110, 30);
+    for key in ['f', 's'] {
+        press(&mut app, KeyCode::Char(key));
+    }
+    app.open_walkthrough(walkthrough);
+    press(&mut app, KeyCode::Char('q'));
+    assert!(app.quit && app.filter == "s");
+}
