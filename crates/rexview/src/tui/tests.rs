@@ -3144,3 +3144,25 @@ fn a_refresh_during_a_search_keeps_the_cursor_on_the_current_match() {
     app.reload(review());
     assert_eq!(text(&app).as_deref(), Some("pub mod b;"));
 }
+
+#[test]
+fn a_search_counts_and_moves_by_line_as_codiff_does() {
+    let mut state = review();
+    state.files[3].sections[0].patch =
+        "@@ -0,0 +1,2 @@\n+x.unwrap().unwrap()\n+y.unwrap()\n".into();
+    let mut app = App::new(
+        state,
+        "Local changes".into(),
+        DiffStyle::Unified,
+        Keymap::default(),
+        Mode::Dark,
+        None,
+        Viewed::in_memory(),
+    );
+    render(&mut app, 110, 30);
+    search(&mut app, "unwrap");
+    assert!(render(&mut app, 110, 30).contains("1/2"));
+    press(&mut app, KeyCode::Enter);
+    let text = app.target_at(app.cursor, false).map(|target| target.text);
+    assert_eq!(text.as_deref(), Some("y.unwrap()"));
+}

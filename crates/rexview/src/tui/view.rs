@@ -1106,7 +1106,7 @@ fn on_side(found: &[(&Found, bool)], old_side: Option<bool>) -> Vec<(Range<usize
     found
         .iter()
         .filter(|(found, _)| old_side.is_none_or(|old_side| found.old_side == old_side))
-        .map(|(found, current)| (found.at.clone(), *current))
+        .flat_map(|(found, current)| found.at.iter().map(|at| (at.clone(), *current)))
         .collect()
 }
 

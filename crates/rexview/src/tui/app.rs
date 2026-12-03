@@ -1144,11 +1144,11 @@ impl App {
             .map(|code| &code.line.text),
             _ => None,
         };
-        let Some(text) = text else {
+        let (Some(text), Some(at)) = (text, found.at.first()) else {
             return;
         };
-        let start = text::width(&text::sanitize(&text[..found.at.start]));
-        let end = start + text::width(&text::sanitize(&text[found.at.clone()]));
+        let start = text::width(&text::sanitize(&text[..at.start]));
+        let end = start + text::width(&text::sanitize(&text[at.clone()]));
         let room = self.code_width();
         if start < self.scroll_x || end > self.scroll_x + room {
             self.scroll_x = start.saturating_sub(room / 4).min(self.max_scroll_x());

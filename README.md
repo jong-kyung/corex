@@ -62,7 +62,7 @@ A cursor marks one row of the diff, and the view follows it with a few rows to s
 | `g`, `G` | Jump to the top or the bottom |
 | `n`, `p` | Go to the next or previous file, or walkthrough stop |
 | `f` | Show only the files whose path has the typed letters in order, ignoring case, as Codiff's filter does. Enter keeps the filter and Esc clears it |
-| `/` | Find text in the paths and the changed lines, ignoring case, as Codiff's search does. Only the files with matches show, folded ones open, and the bottom bar counts them, such as `3/12`. Enter goes to the next match, Shift+Enter or Alt+Enter to the previous one, and Esc closes the search with the cursor on the last match |
+| `/` | Find text in the paths and the changed lines, ignoring case, as Codiff's search does. Only the files with matches show, folded ones open, and the bottom bar counts the lines with matches, such as `3/12`, as Codiff does. Enter goes to the next line with matches, Shift+Enter or Alt+Enter to the previous one, and Esc closes the search with the cursor on the last one |
 | `]`, `[` | Go to the next or previous hunk |
 | `}`, `{` | Go to the next or previous walkthrough chapter |
 | `h`, `l` | Scroll long lines left or right |

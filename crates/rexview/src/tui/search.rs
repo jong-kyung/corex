@@ -15,13 +15,14 @@ pub struct Search {
     pub current: usize,
 }
 
-/// A match: its row, the side of a split row it is on, and where it is in that line's
-/// text, or in the title of the file's header.
+/// A line with matches, which Codiff counts and moves between as one: its row, the side
+/// of a split row it is on, and where each match is in its text, or in the title of the
+/// file's header.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Found {
     pub row: usize,
     pub old_side: bool,
-    pub at: Range<usize>,
+    pub at: Vec<Range<usize>>,
 }
 
 impl Search {
@@ -45,7 +46,8 @@ impl Search {
         if !needle.is_empty() {
             for (row, shown) in rows.rows.iter().enumerate() {
                 let mut take = |text: &str, old_side: bool| {
-                    for at in find(text, &needle) {
+                    let at = find(text, &needle);
+                    if !at.is_empty() {
                         found.push(Found { row, old_side, at });
                     }
                 };
