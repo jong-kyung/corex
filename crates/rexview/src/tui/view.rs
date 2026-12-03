@@ -88,6 +88,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
             draw_composer_hints(frame, app, bottom);
             put_input_cursor(frame, app, diff, row);
         }
+        None if app.filtering => draw_filter_hints(frame, bottom),
         None => draw_hints(frame, app, bottom),
     }
     if app.show_help {
@@ -321,6 +322,37 @@ fn keep_end(text: &str, cells: usize) -> String {
     std::iter::once('…').chain(kept.into_iter().rev()).collect()
 }
 
+fn draw_filter_hints(frame: &mut Frame, area: Rect) {
+    let hints = " Filter files by path · enter keeps it · esc clears it";
+    frame.render_widget(
+        Paragraph::new(fit(hints, usize::from(area.width))).reversed(),
+        area,
+    );
+}
+
+fn draw_filter(frame: &mut Frame, app: &App, area: Rect) {
+    let cells = usize::from(area.width);
+    if app.filtering {
+        let label = "Filter files: ";
+        let text = keep_end(&app.filter, cells.saturating_sub(width(label) + 1));
+        frame.render_widget(Paragraph::new(format!("{label}{text}")), area);
+        let x = u16::try_from(width(label) + width(&text)).unwrap_or(u16::MAX);
+        frame.set_cursor_position(Position::new(
+            area.x + x.min(area.width.saturating_sub(1)),
+            area.y,
+        ));
+        return;
+    }
+    let shown = app
+        .tree
+        .iter()
+        .filter(|entry| matches!(entry, Entry::File { .. }))
+        .count();
+    let total = app.state.files.len();
+    let line = format!("Filter: {} · {shown} of {total}", app.filter);
+    frame.render_widget(Paragraph::new(fit(&line, cells)).dim(), area);
+}
+
 fn draw_sidebar(frame: &mut Frame, app: &mut App, area: Rect) {
     let block = Block::new()
         .borders(Borders::RIGHT)
@@ -329,6 +361,13 @@ fn draw_sidebar(frame: &mut Frame, app: &mut App, area: Rect) {
     frame.render_widget(block, area);
     let [list, totals] =
         Layout::vertical([Constraint::Fill(1), Constraint::Length(5)]).areas(inner);
+    let filtered = app.view == View::Tree && (app.filtering || !app.filter.is_empty());
+    let [filter, list] =
+        Layout::vertical([Constraint::Length(u16::from(filtered)), Constraint::Fill(1)])
+            .areas(list);
+    if filtered {
+        draw_filter(frame, app, filter);
+    }
     app.files_area = list;
 
     let width = usize::from(list.width);
@@ -437,6 +476,10 @@ fn draw_sidebar(frame: &mut Frame, app: &mut App, area: Rect) {
 fn draw_diff(frame: &mut Frame, app: &App, area: Rect) {
     if app.state.files.is_empty() {
         frame.render_widget(Paragraph::new("  No changes to review.").dim(), area);
+        return;
+    }
+    if app.rows.rows.is_empty() {
+        frame.render_widget(Paragraph::new("  No matching files").dim(), area);
         return;
     }
     let width = usize::from(area.width);

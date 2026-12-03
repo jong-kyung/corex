@@ -61,6 +61,7 @@ A cursor marks one row of the diff, and the view follows it with a few rows to s
 | `pagedown`, `pageup` | Move a page down or up |
 | `g`, `G` | Jump to the top or the bottom |
 | `n`, `p` | Go to the next or previous file, or walkthrough stop |
+| `f` | Show only the files whose path has the typed letters in order, ignoring case, as Codiff's filter does. Enter keeps the filter and Esc clears it |
 | `]`, `[` | Go to the next or previous hunk |
 | `}`, `{` | Go to the next or previous walkthrough chapter |
 | `h`, `l` | Scroll long lines left or right |
@@ -219,14 +220,14 @@ Key bindings go in the `keys` object of the same file. The format follows [herdr
   "keys": {
     "move_down": ["j", "down"], // the defaults for the cursor
     "move_up": ["k", "up"],
-    "next_file": ["n", "f"],
+    "next_file": ["n", "x"],
     "toggle_diff_style": "ctrl+s",
     "help": "",
   },
 }
 ```
 
-A key is a character or a key name such as `enter`, `tab`, `down`, `pagedown`, or `f5`, with optional `ctrl`, `alt`, `shift`, or `cmd` modifiers joined by `+`. A capital letter means Shift. Press `?` in rexview to see every action and its keys, all of which can be rebound. A few keys stay fixed: Ctrl-C always quits, text being written takes Enter to finish, Shift+Enter or Alt+Enter for a new line, Esc to cancel, and Backspace to erase, and any key other than `move_down` and `move_up` closes the help.
+A key is a character or a key name such as `enter`, `tab`, `down`, `pagedown`, or `f5`, with optional `ctrl`, `alt`, `shift`, or `cmd` modifiers joined by `+`. A capital letter means Shift. Press `?` in rexview to see every action and its keys, all of which can be rebound. A few keys stay fixed: Ctrl-C always quits, text being written takes Enter to finish, Shift+Enter or Alt+Enter for a new line, Esc to cancel, and Backspace to erase, the file filter takes Enter to keep it and Esc to clear it, and any key other than `move_down` and `move_up` closes the help.
 
 ### Files and environment variables
 

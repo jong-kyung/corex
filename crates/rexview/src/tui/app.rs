@@ -218,6 +218,8 @@ pub struct App {
     /// The agent and model that answer questions, such as `claude sonnet`.
     pub agent: String,
     pub composer: Option<Composer>,
+    pub filter: String,
+    pub filtering: bool,
     pub author: String,
     /// The pull request's review threads, and the reviewer's drafts.
     pub threads: Vec<Thread>,
@@ -348,7 +350,7 @@ impl App {
             .as_ref()
             .map_or(&[][..], |pull_request| &pull_request.comments[..]);
         let threads = comments::threads(comments);
-        let mut rows = rows::build(&state.files, &code, style, &marks, &Folds::default());
+        let mut rows = rows::build(&state.files, &code, style, &marks, &Folds::default(), &[]);
         let cards = comments::Cards {
             comments,
             threads: &threads,
@@ -376,7 +378,9 @@ impl App {
             chapter_starts: Vec::new(),
             code,
             palette: Palette::new(mode),
-            tree: tree::build(&state.files),
+            tree: tree::build(&state.files, &[]),
+            filter: String::new(),
+            filtering: false,
             counts,
             totals,
             state,
@@ -469,6 +473,8 @@ impl App {
         // A message such as "Review submitted." outlives the refresh it asked for.
         next.notice = self.notice.take();
         next.drafts = std::mem::replace(&mut self.drafts, Drafts::in_memory());
+        next.filter = std::mem::take(&mut self.filter);
+        next.filtering = self.filtering;
         // A file that changed unfolds, as in Codiff.
         let was: HashMap<&str, &str> = self
             .state
@@ -521,6 +527,8 @@ impl App {
         );
         self.attach_comments(&mut rows, false);
         self.selection = None;
+        // The filter is the file tree's, so typing it ends where the walkthrough opens.
+        self.filtering = false;
         let tree = std::mem::replace(&mut self.rows, rows);
         if self.view == View::Tree {
             self.stash = Some(Stash {
@@ -579,6 +587,14 @@ impl App {
     /// and line breaks, as typing gives it. Pasted anywhere else, it does nothing, so its
     /// letters can't act as keys.
     pub fn paste(&mut self, text: &str) {
+        if self.filtering {
+            let before = self.shown();
+            let line = text.replace(['\r', '\n'], " ");
+            self.filter
+                .extend(line.chars().filter(|character| !character.is_control()));
+            self.apply_filter(before);
+            return;
+        }
         if let Some(composer) = &mut self.composer {
             let text = text.replace("\r\n", "\n").replace('\r', "\n");
             composer.text.extend(
@@ -937,8 +953,12 @@ impl App {
         self.rows.item_starts.len()
     }
 
-    /// The file whose rows contain `row`.
+    /// The file whose rows contain `row`, if there is one, which a filter that keeps no
+    /// file leaves none of.
     fn file_at(&self, row: usize) -> Option<usize> {
+        if row >= self.rows.rows.len() {
+            return None;
+        }
         self.rows
             .item_starts
             .partition_point(|&start| start <= row)
@@ -954,16 +974,78 @@ impl App {
     }
 
     fn step_file(&mut self, forward: bool) {
-        if self.items() == 0 {
+        let current = self.selected;
+        match forward {
+            true => self.select_first(current + 1..self.items()),
+            false if self.item_scrolled() => self.select_file(current),
+            false => self.select_first((0..current).rev()),
+        }
+    }
+
+    /// Selects the first of `items` with rows, which a file the filter leaves out has none
+    /// of.
+    fn select_first(&mut self, mut items: impl Iterator<Item = usize>) {
+        let starts = &self.rows.item_starts;
+        let first = items.find(|&item| {
+            let end = starts
+                .get(item + 1)
+                .copied()
+                .unwrap_or(self.rows.rows.len());
+            starts.get(item).is_some_and(|&start| start < end)
+        });
+        if let Some(item) = first {
+            self.select_file(item);
+        }
+    }
+
+    /// Whether each file passes the file filter, or nothing when it keeps them all.
+    fn shown(&self) -> Vec<bool> {
+        if self.filter.trim().is_empty() {
+            return Vec::new();
+        }
+        self.state
+            .files
+            .iter()
+            .map(|file| tree::passes(&file.path, &self.filter))
+            .collect()
+    }
+
+    fn type_filter(&mut self, key: KeyEvent) {
+        let before = self.shown();
+        match key.code {
+            KeyCode::Esc => {
+                self.filter.clear();
+                self.filtering = false;
+            }
+            KeyCode::Enter => {
+                self.filtering = false;
+                return;
+            }
+            KeyCode::Backspace => {
+                if self.filter.pop().is_none() {
+                    return;
+                }
+            }
+            KeyCode::Char(character)
+                if !key.modifiers.intersects(
+                    KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SUPER,
+                ) =>
+            {
+                self.filter.push(character)
+            }
+            _ => return,
+        }
+        self.apply_filter(before);
+    }
+
+    /// Shows only the files the filter keeps, unless they are the ones it kept `before`.
+    fn apply_filter(&mut self, before: Vec<bool>) {
+        if self.shown() == before {
             return;
         }
-        let current = self.selected;
-        let target = match forward {
-            true => (current + 1).min(self.items() - 1),
-            false if self.item_scrolled() => current,
-            false => current.saturating_sub(1),
-        };
-        self.select_file(target);
+        self.rebuild();
+        self.follow_cursor();
+        self.reveal_selection = true;
     }
 
     /// The cells left for code on one side, after the line numbers and the sign.
@@ -1531,12 +1613,15 @@ impl App {
                 })
             }
         });
+        let shown = self.shown();
+        self.tree = tree::build(&self.state.files, &shown);
         let mut tree = rows::build(
             &self.state.files,
             &self.code,
             self.style,
             &self.marks,
             &self.folds,
+            &shown,
         );
         tree.wrap_width = match (self.view, &self.stash) {
             (View::Walkthrough, Some(stash)) => stash.rows.wrap_width,
@@ -1602,6 +1687,10 @@ impl App {
             self.compose(key);
             return;
         }
+        if self.filtering {
+            self.type_filter(key);
+            return;
+        }
         if let Some(chooser) = &self.chooser {
             let chosen = match key.code {
                 KeyCode::Char(character) => chooser
@@ -1639,6 +1728,12 @@ impl App {
         let half_page = (self.page() / 2) as isize;
         match action {
             Action::Quit => self.quit = true,
+            Action::FilterFiles => {
+                if self.view == View::Walkthrough {
+                    self.toggle_view();
+                }
+                self.filtering = true;
+            }
             Action::Help => {
                 self.show_help = true;
                 self.help_scroll = 0;
@@ -1811,12 +1906,12 @@ impl App {
 
     /// In the file tree, moving keys move the selection instead of the diff.
     fn handle_files_action(&mut self, action: Action) {
-        let last = self.items().saturating_sub(1);
+        let (selected, items) = (self.selected, self.items());
         match action {
-            Action::MoveDown => self.select_file((self.selected + 1).min(last)),
-            Action::MoveUp => self.select_file(self.selected.saturating_sub(1)),
-            Action::Top => self.select_file(0),
-            Action::Bottom => self.select_file(last),
+            Action::MoveDown => self.select_first(selected + 1..items),
+            Action::MoveUp => self.select_first((0..selected).rev()),
+            Action::Top => self.select_first(0..items),
+            Action::Bottom => self.select_first((0..items).rev()),
             Action::Select => self.focus = Focus::Diff,
             Action::NextChapter => self.step_chapter(true),
             Action::PreviousChapter => self.step_chapter(false),
@@ -1835,7 +1930,7 @@ impl App {
             }
             return;
         }
-        if self.composer.is_some() {
+        if self.composer.is_some() || self.filtering {
             return;
         }
         let position = Position::new(mouse.column, mouse.row);
