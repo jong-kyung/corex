@@ -278,7 +278,7 @@ fn normalize((code, mut modifiers): Key) -> Key {
     }
 }
 
-/// Parses a key such as `j`, `G`, `ctrl+d`, `shift+tab`, or `ㅓ`.
+/// Parses a key such as `j`, `G`, `ctrl+d`, `shift+tab`, or `é`.
 pub fn parse_key(text: &str) -> Result<Key, String> {
     let text = text.trim();
     if text.starts_with("prefix+") {
@@ -399,9 +399,9 @@ mod tests {
         );
         assert_eq!(parse_key("shift+tab"), Ok((KeyCode::BackTab, none)));
         assert_eq!(
-            parse_key("ctrl+alt+ㅇ"),
+            parse_key("ctrl+alt+é"),
             Ok((
-                KeyCode::Char('ㅇ'),
+                KeyCode::Char('é'),
                 KeyModifiers::CONTROL | KeyModifiers::ALT
             ))
         );
@@ -455,9 +455,9 @@ mod tests {
             Some(Action::ToggleFocus)
         );
         assert_eq!(
-            keymap.action(key(KeyCode::Char('ㅓ'), KeyModifiers::NONE)),
+            keymap.action(key(KeyCode::Char('é'), KeyModifiers::NONE)),
             None,
-            "Korean input is left to the Rex integration"
+            "a letter of another layout has no key by default"
         );
         assert_eq!(
             keymap.action(key(KeyCode::Char('d'), KeyModifiers::CONTROL)),
@@ -479,7 +479,7 @@ mod tests {
                 .collect()
         };
         let keymap = Keymap::new(&overrides(&[
-            ("next_file", Binding::Many(vec!["x".into(), "ㅌ".into()])),
+            ("next_file", Binding::Many(vec!["x".into(), "é".into()])),
             ("toggle_diff_style", Binding::One(String::new())),
         ]))
         .unwrap();

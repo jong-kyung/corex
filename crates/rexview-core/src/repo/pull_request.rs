@@ -964,10 +964,10 @@ mod tests {
                 r#"diff --git "a/quote\"run.sh" "b/quote\"run.sh""#,
             ),
             (
-                "한글.sh",
-                r#"diff --git "a/\355\225\234\352\270\200.sh" "b/\355\225\234\352\270\200.sh""#,
+                "café.sh",
+                r#"diff --git "a/caf\303\251.sh" "b/caf\303\251.sh""#,
             ),
-            ("한글.sh", "diff --git a/한글.sh b/한글.sh"),
+            ("café.sh", "diff --git a/café.sh b/café.sh"),
             (
                 "tab\there.sh",
                 r#"diff --git "a/tab\there.sh" "b/tab\there.sh""#,

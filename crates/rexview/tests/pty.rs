@@ -829,14 +829,17 @@ fn a_question_about_a_line_gets_the_agents_answer() {
     // The cursor starts on the file header, one row above the first line of code.
     session.send(b"ja");
     session.wait_for("Ask claude sonnet about src/app.rs:1");
-    session.send("왜 바꿨나요?\r".as_bytes());
+    session.send("Why the café rename?\r".as_bytes());
     let screen = session.wait_for("This change names the top");
     assert!(
-        screen.contains("┃ 왜 바꿨나요?") && screen.contains("◆ claude sonnet"),
+        screen.contains("┃ Why the café rename?") && screen.contains("◆ claude sonnet"),
         "{screen}"
     );
     let prompt = std::fs::read_to_string(claude.path().join("prompt")).unwrap();
-    assert!(prompt.contains("\"body\": \"왜 바꿨나요?\"") && prompt.contains("\"lineNumber\": 1"));
+    assert!(
+        prompt.contains("\"body\": \"Why the café rename?\"")
+            && prompt.contains("\"lineNumber\": 1")
+    );
     let args = std::fs::read_to_string(claude.path().join("args")).unwrap();
     assert!(args.contains("\"reply\""), "the answer schema: {args}");
     session.send(b"q");
@@ -1131,8 +1134,8 @@ fn a_comment_typed_in_rexview_outlives_it() {
     session.wait_for_card("alice", "Why rename?");
     session.send(b"jc");
     session.wait_for("Comment on src/app.rs:1");
-    session.send("첫 줄은 그대로\r".as_bytes());
-    session.wait_for_draft("첫 줄은 그대로");
+    session.send("Keep the café line\r".as_bytes());
+    session.wait_for_draft("Keep the café line");
     session.send(b"q");
     assert!(session.wait_exit().success());
 
@@ -1144,7 +1147,7 @@ fn a_comment_typed_in_rexview_outlives_it() {
     std::fs::set_permissions(&editor, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     let env = [("EDITOR", editor.to_str().unwrap())];
     let mut session = open_pull_request(&repo, &gh, &state_home, &env);
-    session.wait_for_draft("첫 줄은 그대로");
+    session.wait_for_draft("Keep the café line");
     session.send(b"jjE");
     session.wait_for_draft("Edited outside");
     session.send(b"q");
