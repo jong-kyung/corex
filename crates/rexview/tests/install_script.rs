@@ -194,3 +194,45 @@ fn installs_nothing_the_checksum_file_has_no_line_for() {
     );
     assert!(!home.path().join(".local/bin").exists());
 }
+
+/// Whether the script's `in_rex` takes `rex` as Rex's, with `REX_BIN_DIR` set to
+/// `bin_dir` and `PATH` holding only `path` and the system's programs.
+fn takes_as_rex(bin_dir: Option<&Path>, path: &Path) -> bool {
+    let script =
+        std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../install.sh")).unwrap();
+    let start = script.find("in_rex() {").unwrap();
+    let function = &script[start..start + script[start..].find("\n}\n").unwrap() + 3];
+    let mut command = Command::new("sh");
+    command
+        .arg("-c")
+        .arg(format!("{function}in_rex"))
+        .env("PATH", format!("{}:/usr/bin:/bin", path.display()))
+        .env_remove("REX_BIN_DIR");
+    if let Some(bin_dir) = bin_dir {
+        command.env("REX_BIN_DIR", bin_dir);
+    }
+    command.status().unwrap().success()
+}
+
+#[test]
+fn only_rexs_own_rex_sets_rexview_up_in_rex() {
+    let program = |body: &str| {
+        let dir = TempDir::new().unwrap();
+        let rex = dir.path().join("rex");
+        std::fs::write(&rex, format!("#!/bin/sh\n{body}\n")).unwrap();
+        std::fs::set_permissions(&rex, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+            .unwrap();
+        dir
+    };
+    let rex = program(r#"[ "$1" = version ] && printf 'rex 0.1.0\ncommit: x\n'"#);
+    // A deployment tool also named rex, which takes `version` for a task.
+    let other = program("echo 'No Rexfile found' >&2; exit 1");
+    let none = TempDir::new().unwrap();
+    assert!(takes_as_rex(None, rex.path()));
+    assert!(!takes_as_rex(None, other.path()));
+    assert!(!takes_as_rex(None, none.path()));
+    assert!(
+        takes_as_rex(Some(rex.path()), none.path()),
+        "in a Rex terminal"
+    );
+}
