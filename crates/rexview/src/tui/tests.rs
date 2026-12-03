@@ -2837,3 +2837,33 @@ fn writing_a_comment_or_a_question_leaves_the_view_where_it_was() {
         assert_eq!((app.scroll, app.cursor), (scroll, code), "after {key}");
     }
 }
+
+#[test]
+fn the_blank_half_beside_a_card_acts_on_nothing() {
+    let mut app = app(DiffStyle::Split);
+    render(&mut app, 110, 40);
+    // Two drafts on the new side of a line, and one on the old side.
+    for body in ["first", "second"] {
+        move_on(&mut app, SectionKind::Staged, "pub mod b;");
+        app.cursor_old = false;
+        press(&mut app, KeyCode::Char('c'));
+        press(&mut app, KeyCode::Char(body.chars().next().unwrap()));
+        press(&mut app, KeyCode::Enter);
+    }
+    move_on(&mut app, SectionKind::Staged, "pub mod b;");
+    app.cursor_old = true;
+    press(&mut app, KeyCode::Char('c'));
+    app.paste("one\ntwo\nthree");
+    press(&mut app, KeyCode::Enter);
+    // The space between the new side's drafts sits beside the old side's text.
+    let gap = app
+        .rows
+        .rows
+        .iter()
+        .position(|row| matches!(row, Row::Beside(pair) if pair.1.is_gap()))
+        .unwrap();
+    move_to(&mut app, gap);
+    app.cursor_old = false;
+    press(&mut app, KeyCode::Char('d'));
+    assert_eq!(app.drafts.drafts.len(), 3, "{}", render(&mut app, 110, 40));
+}

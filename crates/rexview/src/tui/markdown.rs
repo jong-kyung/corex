@@ -59,6 +59,8 @@ pub fn markdown(text: &str, cells: usize, soft_break: SoftBreak) -> Vec<Shown> {
 struct Writer {
     cells: usize,
     soft_break: SoftBreak,
+    /// Each link being read, by where it goes and its text so far.
+    links: Vec<(String, String)>,
     lines: Vec<Shown>,
     line: Vec<Part>,
     pending_marker: Option<String>,
@@ -94,6 +96,9 @@ impl Writer {
     }
 
     fn text(&mut self, text: &str, look: Look) {
+        if let Some((_, shown)) = self.links.last_mut() {
+            shown.push_str(text);
+        }
         push(&mut self.line, text, look);
     }
 
@@ -180,6 +185,19 @@ impl Writer {
                 self.flush();
                 self.push_marker();
                 self.indents.pop();
+            }
+            // A terminal can't follow a link, so where it goes shows after its text,
+            // unless the text says it already.
+            Event::Start(Tag::Link { dest_url, .. } | Tag::Image { dest_url, .. }) => {
+                self.links.push((dest_url.into_string(), String::new()))
+            }
+            Event::End(TagEnd::Link | TagEnd::Image) => {
+                if let Some((to, shown)) = self.links.pop()
+                    && !to.is_empty()
+                    && shown != to
+                {
+                    self.text(&format!(" ({to})"), self.look());
+                }
             }
             Event::Start(Tag::Strong) => self.bold += 1,
             Event::End(TagEnd::Strong) => self.bold -= 1,
@@ -327,6 +345,17 @@ mod tests {
                     .collect(),
             })
             .collect()
+    }
+
+    #[test]
+    fn a_link_keeps_where_it_goes() {
+        assert_eq!(
+            shown(
+                "See [the repro](https://e.com/r), <https://e.com/a>, and ![shot](https://e.com/s.png).",
+                200
+            ),
+            ["See the repro (https://e.com/r), https://e.com/a, and shot (https://e.com/s.png)."]
+        );
     }
 
     #[test]

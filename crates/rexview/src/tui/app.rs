@@ -1070,12 +1070,14 @@ impl App {
     /// The line of a card the cursor is on, which beside another card is the one on the
     /// cursor's side.
     fn card_at_cursor(&self) -> Option<&Row> {
-        match self.rows.rows.get(self.cursor)? {
-            row @ Row::Comment { .. } => Some(row),
-            Row::Beside(pair) if self.cursor_old => Some(&pair.0),
-            Row::Beside(pair) => Some(&pair.1),
-            _ => None,
-        }
+        let card = match self.rows.rows.get(self.cursor)? {
+            row @ Row::Comment { .. } => row,
+            Row::Beside(pair) if self.cursor_old => &pair.0,
+            Row::Beside(pair) => &pair.1,
+            _ => return None,
+        };
+        // The space between cards belongs to none of them.
+        Some(card).filter(|card| !card.is_gap())
     }
 
     /// The comment card the cursor is on, if any.
