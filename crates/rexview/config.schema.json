@@ -151,6 +151,11 @@
           "description": "Previous file or walkthrough stop.",
           "default": "p"
         },
+        "filter_files": {
+          "$ref": "#/definitions/binding",
+          "description": "Show only the files whose path matches.",
+          "default": "f"
+        },
         "next_hunk": {
           "$ref": "#/definitions/binding",
           "description": "Next hunk.",

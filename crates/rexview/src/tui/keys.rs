@@ -21,6 +21,7 @@ pub enum Action {
     Bottom,
     NextFile,
     PreviousFile,
+    FilterFiles,
     NextHunk,
     PreviousHunk,
     NextChapter,
@@ -49,7 +50,7 @@ pub enum Action {
 }
 
 impl Action {
-    pub const ALL: [Action; 37] = [
+    pub const ALL: [Action; 38] = [
         Action::MoveDown,
         Action::MoveUp,
         Action::ScrollLeft,
@@ -62,6 +63,7 @@ impl Action {
         Action::Bottom,
         Action::NextFile,
         Action::PreviousFile,
+        Action::FilterFiles,
         Action::NextHunk,
         Action::PreviousHunk,
         Action::NextChapter,
@@ -112,6 +114,11 @@ impl Action {
             Action::Bottom => ("bottom", &["G", "end"], "jump to the bottom"),
             Action::NextFile => ("next_file", &["n"], "next file or walkthrough stop"),
             Action::PreviousFile => ("previous_file", &["p"], "previous file or walkthrough stop"),
+            Action::FilterFiles => (
+                "filter_files",
+                &["f"],
+                "show only the files whose path matches",
+            ),
             Action::NextHunk => ("next_hunk", &["]"], "next hunk"),
             Action::PreviousHunk => ("previous_hunk", &["["], "previous hunk"),
             Action::NextChapter => ("next_chapter", &["}"], "next walkthrough chapter"),

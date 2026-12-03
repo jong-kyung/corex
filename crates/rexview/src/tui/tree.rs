@@ -21,11 +21,28 @@ struct Node<'a> {
     files: Vec<(usize, &'a str)>,
 }
 
-/// Lists directories and files in review order. A chain of directories that only holds
-/// one directory shares a row, as in `crates/rexview/src/`, so deep paths keep their names.
-pub fn build(files: &[ChangedFile]) -> Vec<Entry> {
+/// Whether `path` passes the file filter `query`, as Codiff's does: the query's letters
+/// in order, ignoring case and the spaces around it.
+pub fn passes(path: &str, query: &str) -> bool {
+    let path = path.to_lowercase();
+    let mut rest = path.chars();
+    query
+        .trim()
+        .to_lowercase()
+        .chars()
+        .all(|letter| rest.any(|other| other == letter))
+}
+
+/// Lists the directories and the files that `shown` keeps, in review order. A chain of
+/// directories that only holds one directory shares a row, as in `crates/rexview/src/`,
+/// so deep paths keep their names.
+pub fn build(files: &[ChangedFile], shown: &[bool]) -> Vec<Entry> {
     let mut root = Node::default();
-    for (index, file) in files.iter().enumerate() {
+    for (index, file) in files
+        .iter()
+        .enumerate()
+        .filter(|(index, _)| shown.get(*index) != Some(&false))
+    {
         let mut parts: Vec<&str> = file.path.split('/').collect();
         let name = parts.pop().unwrap_or_default();
         let mut node = &mut root;
@@ -98,7 +115,7 @@ mod tests {
                 sections: Vec::new(),
             })
             .collect();
-        let rows: Vec<String> = build(&files)
+        let rows: Vec<String> = build(&files, &[])
             .into_iter()
             .map(|entry| match entry {
                 Entry::Directory { name, depth } => format!("{}{name}", "  ".repeat(depth)),
@@ -117,6 +134,22 @@ mod tests {
                 "src/",
                 "  main.rs",
                 "README.md"
+            ]
+        );
+        let shown: Vec<bool> = paths.iter().map(|path| passes(path, " CoreB ")).collect();
+        assert_eq!(shown, [false, true, false, false, false]);
+        assert_eq!(
+            build(&files, &shown),
+            [
+                Entry::Directory {
+                    name: "crates/core/src/".into(),
+                    depth: 0
+                },
+                Entry::File {
+                    index: 1,
+                    name: "b.rs".into(),
+                    depth: 1
+                }
             ]
         );
     }

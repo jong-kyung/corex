@@ -253,11 +253,16 @@ pub fn build(
     style: DiffStyle,
     marks: &Marks,
     folds: &Folds,
+    shown: &[bool],
 ) -> Rows {
     let mut out = Rows::default();
     let mut largest = 0;
     for (index, file) in files.iter().enumerate() {
         out.item_starts.push(out.rows.len());
+        // A file the filter leaves out keeps its place among the items, with no rows.
+        if shown.get(index) == Some(&false) {
+            continue;
+        }
         out.rows.push(Row::File(index));
         if folds.folded(&file.path, &[], marks.files.get(index) == Some(&true)) {
             out.rows.push(Row::Spacer);

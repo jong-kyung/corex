@@ -2891,3 +2891,61 @@ fn a_link_in_a_comment_is_found_where_its_text_shows() {
     let shown: String = line[x..x + usize::from(link.width)].iter().collect();
     assert_eq!(shown, "the repro", "{screen}");
 }
+
+#[test]
+fn the_file_filter_keeps_the_files_whose_path_has_its_letters_in_order() {
+    let mut app = app(DiffStyle::Unified);
+    render(&mut app, 110, 30);
+    press(&mut app, KeyCode::Char('f'));
+    for character in "SRCRS".chars() {
+        press(&mut app, KeyCode::Char(character));
+    }
+    let screen = render(&mut app, 110, 30);
+    assert!(screen.contains("Filter files: SRCRS"), "{screen}");
+    assert!(
+        screen.contains("enter keeps it · esc clears it"),
+        "{screen}"
+    );
+    assert!(
+        screen.contains("lib.rs") && screen.contains("main.rs"),
+        "{screen}"
+    );
+    assert!(
+        !screen.contains("logo.png") && !screen.contains("README.md"),
+        "{screen}"
+    );
+
+    // Enter keeps the filter, and the files it leaves out are skipped.
+    press(&mut app, KeyCode::Enter);
+    let screen = render(&mut app, 110, 30);
+    assert!(screen.contains("Filter: SRCRS · 2 of 4"), "{screen}");
+    assert_eq!(app.selected, 1);
+    press(&mut app, KeyCode::Char('n'));
+    assert_eq!(app.selected, 2);
+    press(&mut app, KeyCode::Char('n'));
+    assert_eq!(app.selected, 2, "README.md is left out");
+
+    // A refresh keeps it, and a filter nothing passes says so.
+    app.reload(review());
+    assert!(!render(&mut app, 110, 30).contains("README.md"));
+    press(&mut app, KeyCode::Char('f'));
+    press(&mut app, KeyCode::Char('z'));
+    assert!(render(&mut app, 110, 30).contains("No matching files"));
+
+    // Esc clears it.
+    press(&mut app, KeyCode::Esc);
+    let screen = render(&mut app, 110, 30);
+    assert!(
+        screen.contains("README.md") && !screen.contains("Filter"),
+        "{screen}"
+    );
+}
+
+#[test]
+fn filtering_from_the_walkthrough_filters_the_file_tree() {
+    let mut app = walkthrough_app();
+    render(&mut app, 110, 30);
+    assert_eq!(app.view, super::app::View::Walkthrough);
+    press(&mut app, KeyCode::Char('f'));
+    assert!(app.view == super::app::View::Tree && app.filtering);
+}
