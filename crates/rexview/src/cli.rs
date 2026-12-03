@@ -38,6 +38,11 @@ pub struct Cli {
     #[arg(long, requires = "walkthrough_file")]
     pub check: bool,
 
+    /// The Rex block rexview was opened from, which takes its comments when an agent runs
+    /// there. Rex's actions pass it.
+    #[arg(long, value_name = "BLOCK", hide = true)]
+    pub from_block: Option<String>,
+
     /// Print how to write a walkthrough file, with its JSON schema, and exit.
     #[arg(long, exclusive = true)]
     pub walkthrough_guide: bool,

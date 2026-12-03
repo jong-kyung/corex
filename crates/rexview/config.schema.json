@@ -65,7 +65,7 @@
     "review_comments_prefix": {
       "type": "string",
       "default": "# Address these Review Comments",
-      "description": "What heads the comments Y copies for an agent. An empty string leaves the heading out."
+      "description": "What heads the comments m sends to an agent. An empty string leaves the heading out."
     },
     "keys": {
       "type": "object",
@@ -255,10 +255,10 @@
           "description": "Submit a review of the pull request.",
           "default": "S"
         },
-        "copy_comments": {
+        "send_comments": {
           "$ref": "#/definitions/binding",
-          "description": "Copy the comments for an agent.",
-          "default": "Y"
+          "description": "Send the comments to an agent.",
+          "default": "m"
         },
         "toggle_diff_style": {
           "$ref": "#/definitions/binding",

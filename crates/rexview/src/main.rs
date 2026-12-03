@@ -4,6 +4,7 @@ mod cli;
 mod config;
 mod generation;
 mod install;
+mod rex;
 mod tui;
 mod upgrade;
 mod viewed_sync;
@@ -134,6 +135,7 @@ async fn run(cli: Cli) -> Result<()> {
         state,
         source,
         label,
+        from_block: cli.from_block,
     };
     tui::run(
         review, &config, keymap, narrative, viewed, watcher, settings,

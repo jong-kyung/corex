@@ -12,6 +12,8 @@ use rexview_core::repo::{ReviewState, SectionKind};
 use rexview_core::summary::{Category, LineCount, category, line_count};
 use rexview_core::walkthrough::Walkthrough;
 
+use crate::rex::AgentTerminal;
+
 use super::comments::{self, CommentRef, Draft, Drafts, Thread};
 use super::highlight::{Highlighter, Mode, Palette};
 use super::keys::{Action, Keymap};
@@ -95,8 +97,36 @@ impl Purpose {
 
 pub struct Choice {
     pub title: String,
-    /// Each option's key, review, and label.
-    pub options: Vec<(char, ReviewEvent, String)>,
+    /// Each option's key, what it chooses, and its label.
+    pub options: Vec<(char, Chosen, String)>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Chosen {
+    Review(ReviewEvent),
+    Agent(Outgoing),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Outgoing {
+    pub count: usize,
+    pub text: String,
+    pub to: Option<AgentTerminal>,
+}
+
+impl Outgoing {
+    pub fn amount(&self) -> String {
+        match self.count {
+            1 => "1 comment".to_owned(),
+            count => format!("{count} comments"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InRex {
+    pub own: String,
+    pub from: Option<String>,
 }
 
 /// Who writes comments when git names nobody, as Codiff calls them.
@@ -243,7 +273,9 @@ pub struct App {
     /// The summary of a review GitHub refused, to start the next try with.
     pub review_summary: String,
     pub answers: Vec<Asked>,
-    pub to_copy: Option<String>,
+    pub to_send: Option<Outgoing>,
+    pub delivering: bool,
+    pub in_rex: Option<InRex>,
     pub comments_prefix: Option<String>,
     /// The questions no agent has taken yet, by id.
     pub to_ask: Vec<u64>,
@@ -455,7 +487,9 @@ impl App {
             send_error: None,
             review_summary: String::new(),
             answers: Vec::new(),
-            to_copy: None,
+            to_send: None,
+            delivering: false,
+            in_rex: None,
             comments_prefix: None,
             to_ask: Vec::new(),
             questions: 0,
@@ -495,7 +529,9 @@ impl App {
         next.agent = std::mem::take(&mut self.agent);
         next.author = std::mem::take(&mut self.author);
         next.comments_prefix = self.comments_prefix.take();
-        next.to_copy = self.to_copy.take();
+        next.to_send = self.to_send.take();
+        next.delivering = self.delivering;
+        next.in_rex = self.in_rex.take();
         next.upgrade = self.upgrade.take();
         next.sending = self.sending;
         next.review_summary = std::mem::take(&mut self.review_summary);
@@ -1377,9 +1413,13 @@ impl App {
                 count => format!("Submit a review with {count} comments"),
             },
             options: vec![
-                ('c', ReviewEvent::Comment, "Comment".into()),
-                ('a', ReviewEvent::Approve, "Approve".into()),
-                ('r', ReviewEvent::RequestChanges, "Request changes".into()),
+                ('c', Chosen::Review(ReviewEvent::Comment), "Comment".into()),
+                ('a', Chosen::Review(ReviewEvent::Approve), "Approve".into()),
+                (
+                    'r',
+                    Chosen::Review(ReviewEvent::RequestChanges),
+                    "Request changes".into(),
+                ),
             ],
         };
         self.chooser = Some(choice);
@@ -1412,10 +1452,41 @@ impl App {
     }
 
     /// Takes the review chosen, and asks for its summary.
-    fn finish_pick(&mut self, event: ReviewEvent) {
-        let title = "Review summary, which may be empty".to_owned();
-        let summary = self.review_summary.clone();
-        self.open_composer(Purpose::ReviewBody(event), title, summary);
+    fn finish_pick(&mut self, chosen: Chosen) {
+        match chosen {
+            Chosen::Review(event) => {
+                let title = "Review summary, which may be empty".to_owned();
+                let summary = self.review_summary.clone();
+                self.open_composer(Purpose::ReviewBody(event), title, summary);
+            }
+            Chosen::Agent(outgoing) => self.to_send = Some(outgoing),
+        }
+    }
+
+    /// Asks which agent's terminal takes the comments, when there are several.
+    pub fn choose_agent(&mut self, outgoing: Outgoing, agents: Vec<AgentTerminal>) {
+        let title = format!("Send {} to", outgoing.amount());
+        let options = ('1'..='9')
+            .zip(agents)
+            .map(|(key, agent)| {
+                let block = agent.block.as_str();
+                let id_tail = block.get(block.len().saturating_sub(4)..).unwrap_or(block);
+                let label = format!("{} …{id_tail}", agent.agent);
+                let outgoing = Outgoing {
+                    to: Some(agent),
+                    ..outgoing.clone()
+                };
+                (key, Chosen::Agent(outgoing), label)
+            })
+            .collect();
+        self.chooser = Some(Choice { title, options });
+    }
+
+    pub fn sent_comments(&mut self, outgoing: &Outgoing, agent: &str) {
+        self.notice = Some(format!(
+            "Pasted {} into {agent}, to send from there.",
+            outgoing.amount()
+        ));
     }
 
     fn outdated_at_cursor(&self) -> bool {
@@ -1875,14 +1946,14 @@ impl App {
                     .options
                     .iter()
                     .find(|(key, ..)| *key == character)
-                    .map(|(_, event, _)| *event),
+                    .map(|(_, chosen, _)| chosen.clone()),
                 _ => None,
             };
             if chosen.is_some() || key.code == KeyCode::Esc {
                 self.chooser = None;
             }
-            if let Some(event) = chosen {
-                self.finish_pick(event);
+            if let Some(chosen) = chosen {
+                self.finish_pick(chosen);
             }
             return;
         }
@@ -2010,8 +2081,8 @@ impl App {
             Action::SendComment => match self.draft_at_cursor() {
                 Some(_) if self.state.pull_request.is_none() => {
                     let notice = "Comments go to GitHub only on a pull request.";
-                    self.notice = Some(match self.keymap.labels(Action::CopyComments).first() {
-                        Some(key) => format!("{notice} {key} copies them."),
+                    self.notice = Some(match self.keymap.labels(Action::SendComments).first() {
+                        Some(key) => format!("{notice} {key} sends them to the agent."),
                         None => notice.to_owned(),
                     });
                 }
@@ -2027,17 +2098,27 @@ impl App {
                 Some(_) if self.sending => self.notice = Some("Still sending.".to_owned()),
                 Some(_) => self.choose_review(),
             },
-            Action::CopyComments => {
-                let prefix = self.comments_prefix.as_deref();
-                match comments::review_comments(&self.state.files, &self.code, &self.drafts, prefix)
-                {
-                    Some((count, markdown)) => {
-                        let unit = if count == 1 { "comment" } else { "comments" };
-                        self.notice = Some(format!("Copied {count} {unit}."));
-                        self.to_copy = Some(markdown);
-                    }
-                    None => self.notice = Some("No comments to copy.".to_owned()),
+            Action::SendComments => {
+                if self.in_rex.is_none() {
+                    self.notice = Some("Comments go to an agent in Rex.".to_owned());
+                    return;
                 }
+                if self.to_send.is_some() || self.delivering {
+                    self.notice = Some("Still sending the comments.".to_owned());
+                    return;
+                }
+                let prefix = self.comments_prefix.as_deref();
+                let written =
+                    comments::review_comments(&self.state.files, &self.code, &self.drafts, prefix);
+                let Some((count, text)) = written else {
+                    self.notice = Some("No comments to send.".to_owned());
+                    return;
+                };
+                self.to_send = Some(Outgoing {
+                    count,
+                    text,
+                    to: None,
+                });
             }
             Action::EditComment => {
                 if let Some(draft) = self.draft_at_cursor().and_then(|id| self.drafts.get(id)) {
