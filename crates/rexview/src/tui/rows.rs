@@ -58,7 +58,24 @@ pub enum Row {
         kind: CardLine,
         /// Whether a draft's line is gone from the pull request.
         outdated: bool,
+        /// In split style, the side of the line the card is under, whose half it shows in.
+        old_side: Option<bool>,
     },
+    /// In split style, a line of a card on each side of a line, side by side: the old
+    /// side's on the left and the new side's on the right, both `Comment`s.
+    Beside(Box<(Row, Row)>),
+}
+
+impl Row {
+    /// The card lines a row shows: none, one, or two side by side.
+    pub fn card_lines(&self) -> impl Iterator<Item = &Row> {
+        let (one, two) = match self {
+            Row::Comment { .. } => (Some(self), None),
+            Row::Beside(pair) => (Some(&pair.0), Some(&pair.1)),
+            _ => (None, None),
+        };
+        one.into_iter().chain(two)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -196,6 +213,17 @@ pub struct Rows {
     pub longest_line: usize,
     /// The width prose was wrapped to, or 0 when the rows don't depend on width.
     pub wrap_width: u16,
+}
+
+/// The cells a card has in a diff `width` cells wide: all of them, or in split style
+/// those of its line's half.
+pub fn side_cells(width: usize, old_side: Option<bool>) -> usize {
+    let half = width.saturating_sub(1) / 2;
+    match old_side {
+        None => width,
+        Some(true) => half,
+        Some(false) => width.saturating_sub(half + 1),
+    }
 }
 
 /// The rows of the file tree view. A folded file is only its header.

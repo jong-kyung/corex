@@ -2208,7 +2208,7 @@ fn an_answer_coming_in_above_the_cursor_leaves_it_on_its_line() {
 fn move_on(app: &mut App, kind: SectionKind, text: &str) {
     let row = (0..app.rows.rows.len())
         .find(|&row| {
-            matches!(&app.rows.rows[row], Row::Line(code) if code.line.text == text)
+            matches!(&app.rows.rows[row], Row::Line(code) | Row::Pair(_, Some(code)) if code.line.text == text)
                 && app.target_at(row, false).is_some_and(|target| {
                     let file = app.state.files.iter().find(|file| file.path == target.path);
                     file.is_some_and(|file| file.sections[target.section].kind == kind)
@@ -2652,4 +2652,99 @@ fn a_copied_comment_whose_line_changed_leaves_out_the_new_code() {
     press(&mut app, KeyCode::Char('Y'));
     let copied = app.to_copy.clone().unwrap();
     assert!(!copied.contains("+   2 | pub mod z;"), "{copied}");
+}
+
+#[test]
+fn a_card_in_split_style_shows_in_its_lines_half() {
+    let mut app = app(DiffStyle::Split);
+    app.agent = "claude".into();
+    let width = 110;
+    render(&mut app, width, 40);
+    let comment = |app: &mut App, body: &str| {
+        press(app, KeyCode::Char('c'));
+        for character in body.chars() {
+            press(app, KeyCode::Char(character));
+        }
+        press(app, KeyCode::Enter);
+    };
+    move_on(&mut app, SectionKind::Staged, "pub mod b;");
+    comment(&mut app, "new side");
+    app.cursor_old = true;
+    comment(&mut app, "old side");
+    ask_on(
+        &mut app,
+        SectionKind::Staged,
+        "pub mod b;",
+        "a question long enough that it wraps to the half of the diff it is in",
+    );
+    let screen = render(&mut app, width, 40);
+    let row = |text: &str| screen.lines().find(|line| line.contains(text)).unwrap();
+    let column = |line: &str, mark: char| line.chars().position(|c| c == mark).unwrap();
+    let last = |line: &str, mark: char| {
+        line.chars().count() - 1 - line.chars().rev().position(|c| c == mark).unwrap()
+    };
+    let divider = last(row("-pub mod a;"), '│');
+    let both = row("new side");
+    let at = |text: &str| both.find(text).map(|byte| both[..byte].chars().count());
+    assert!(
+        at("old side") < Some(divider) && at("new side") > Some(divider),
+        "{screen}"
+    );
+    let rest = row("diff it is in");
+    assert!(
+        column(rest, '┃') < divider && last(rest, '│') == divider,
+        "{screen}"
+    );
+
+    // On cards side by side, the cursor is on its side's card.
+    let beside = app
+        .rows
+        .rows
+        .iter()
+        .position(|row| matches!(row, Row::Beside(_)))
+        .unwrap();
+    move_to(&mut app, beside);
+    app.cursor_old = false;
+    let screen = render(&mut app, width, 40);
+    let both = screen
+        .lines()
+        .find(|line| line.contains("new side"))
+        .unwrap();
+    assert_eq!(column(both, '▌'), divider + 1, "{screen}");
+    press(&mut app, KeyCode::Char('o'));
+    press(&mut app, KeyCode::Char('d'));
+    let screen = render(&mut app, width, 40);
+    assert!(
+        screen.contains("new side") && !screen.contains("old side"),
+        "{screen}"
+    );
+}
+
+#[test]
+fn an_answer_beside_a_longer_draft_keeps_the_cursor_on_its_line() {
+    let mut app = app(DiffStyle::Split);
+    app.agent = "claude".into();
+    render(&mut app, 110, 40);
+    move_on(&mut app, SectionKind::Staged, "pub mod b;");
+    ask_on(&mut app, SectionKind::Staged, "pub mod b;", "why");
+    // Three comments on the old side are longer than the answer's two lines, until the
+    // answer comes.
+    for body in ["one", "two", "three"] {
+        move_on(&mut app, SectionKind::Staged, "pub mod b;");
+        app.cursor_old = true;
+        press(&mut app, KeyCode::Char('c'));
+        for character in body.chars() {
+            press(&mut app, KeyCode::Char(character));
+        }
+        press(&mut app, KeyCode::Enter);
+    }
+    move_on(&mut app, SectionKind::Unstaged, "pub mod c;");
+    let id = app.answers[0].id;
+    app.answer(id, Ok("word ".repeat(80)));
+    assert_eq!(
+        app.target_at(app.cursor, false).map(|target| target.text),
+        Some("pub mod c;".to_owned()),
+        "{}",
+        render(&mut app, 110, 40)
+    );
 }

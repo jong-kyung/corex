@@ -817,7 +817,7 @@ fn a_question_about_a_line_gets_the_agents_answer() {
     session.send(b"ja");
     session.wait_for("Ask claude sonnet about src/app.rs:1");
     session.send("왜 바꿨나요?\r".as_bytes());
-    let screen = session.wait_for("This change names the top function.");
+    let screen = session.wait_for("This change names the top");
     assert!(screen.contains("claude sonnet · 왜 바꿨나요?"), "{screen}");
     let prompt = std::fs::read_to_string(claude.path().join("prompt")).unwrap();
     assert!(prompt.contains("\"body\": \"왜 바꿨나요?\"") && prompt.contains("\"lineNumber\": 1"));
