@@ -158,7 +158,6 @@ mod tests {
         assert_eq!(break_lines("ab cd", 3), ["ab ", "cd"]);
         assert_eq!(break_lines("한글자", 4), ["한글", "자"]);
         assert_eq!(break_lines("a\n", 3), ["a", ""]);
-        // A full last line leaves room for the cursor below it.
         assert_eq!(break_lines("abc", 3), ["abc", ""]);
     }
 

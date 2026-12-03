@@ -2773,7 +2773,6 @@ fn text_is_written_under_its_line_in_its_half() {
         lines[39].contains("Comment on src/lib.rs:1 · enter · shift+enter new line"),
         "{screen}"
     );
-    // The terminal's cursor waits after the text.
     let cursor = terminal.get_cursor_position().unwrap();
     // Each line of the backend's text starts with a quote.
     let bar = lines[code + 4].chars().take_while(|c| *c != '┃').count() - 1;

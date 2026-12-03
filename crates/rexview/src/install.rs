@@ -557,7 +557,6 @@ pub fn implode(yes: bool) -> Result<()> {
     Ok(())
 }
 
-/// `rex`, from `REXVIEW_REX_PATH`, the directory Rex names, or `PATH`.
 fn rex_program() -> PathBuf {
     if let Some(path) = std::env::var_os("REXVIEW_REX_PATH").filter(|path| !path.is_empty()) {
         return PathBuf::from(path);

@@ -238,7 +238,9 @@ pub enum CommentRef {
     /// A question to the agent and its answer, by the question's id.
     Answer(u64),
     /// The text being written under its line, or in place of the draft it edits.
-    Input(Option<u64>),
+    Input {
+        editing: Option<u64>,
+    },
 }
 
 /// What the cards under the lines show.
@@ -249,7 +251,6 @@ pub struct Cards<'a> {
     pub answers: &'a [Asked],
     /// The agent that answers, as the cards name it.
     pub agent: &'a str,
-    /// The text being written, what it is for, and who writes it.
     pub composing: Option<(&'a Purpose, &'a str)>,
     pub author: &'a str,
 }
@@ -332,7 +333,7 @@ pub fn card(cards: &Cards, reference: CommentRef, width: usize) -> Vec<(String, 
             .get(id)
             .map(|draft| plain(body_lines("✎ draft: ", &draft.body)))
             .unwrap_or_default(),
-        CommentRef::Input(_) => {
+        CommentRef::Input { .. } => {
             let Some((_, text)) = cards.composing else {
                 return Vec::new();
             };
@@ -697,12 +698,6 @@ pub fn attach(rows: &mut Rows, files: &[ChangedFile], code: &Code, cards: &Cards
             None => by_line.entry(line).or_default().push(card),
         }
     }
-    // The text being written goes under its line, after the cards already there.
-    let (composing, editing) = match cards.composing {
-        Some((Purpose::Ask(target) | Purpose::NewDraft(target, _), _)) => (Some(target), None),
-        Some((Purpose::EditDraft(id), _)) => (None, Some(*id)),
-        _ => (None, None),
-    };
     for asked in answers.iter().filter(|asked| asked.draft.is_none()) {
         let target = &asked.target;
         by_section
@@ -714,6 +709,11 @@ pub fn attach(rows: &mut Rows, files: &[ChangedFile], code: &Code, cards: &Cards
                 asked.section,
             ));
     }
+    let (composing, editing) = match cards.composing {
+        Some((Purpose::Ask(target) | Purpose::NewDraft(target, _), _)) => (Some(target), None),
+        Some((Purpose::EditDraft(id), _)) => (None, Some(*id)),
+        _ => (None, None),
+    };
     if let Some(target) = composing
         && let Some(&at) = file_at.get(target.path.as_str())
         && let Some(section) = files[at].sections.get(target.section)
@@ -722,7 +722,7 @@ pub fn attach(rows: &mut Rows, files: &[ChangedFile], code: &Code, cards: &Cards
             .entry((target.path.as_str(), target.old_side, target.line))
             .or_default()
             .push((
-                CommentRef::Input(None),
+                CommentRef::Input { editing: None },
                 Some(target.text.as_str()),
                 section.kind,
             ));
@@ -802,10 +802,12 @@ pub fn attach(rows: &mut Rows, files: &[ChangedFile], code: &Code, cards: &Cards
                      outdated: Option<String>,
                      old_side: Option<bool>| {
         match reference {
-            // A draft being edited is the text being written, in its place.
-            CommentRef::Draft(id) if editing == Some(id) => {
-                push_lines(rows, CommentRef::Input(Some(id)), &None, old_side)
-            }
+            CommentRef::Draft(id) if editing == Some(id) => push_lines(
+                rows,
+                CommentRef::Input { editing: Some(id) },
+                &None,
+                old_side,
+            ),
             _ => push_lines(rows, reference, &outdated, old_side),
         }
         if let CommentRef::Draft(id) = reference

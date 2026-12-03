@@ -83,12 +83,22 @@ pub enum Purpose {
     ReviewBody(ReviewEvent),
 }
 
-/// A choice to ask for, with a key each.
+impl Purpose {
+    /// Whether the text is written under its line. A review's summary has no line, so it
+    /// goes in a box at the bottom.
+    pub fn inline(&self) -> bool {
+        !matches!(self, Purpose::ReviewBody(_))
+    }
+}
+
 pub struct Choice {
     pub title: String,
-    /// Each option's key, id, and label.
-    pub options: Vec<(char, String, String)>,
+    /// Each option's key, review, and label.
+    pub options: Vec<(char, ReviewEvent, String)>,
 }
+
+/// Who writes comments when git names nobody, as Codiff calls them.
+pub const UNNAMED_AUTHOR: &str = "Git user";
 
 /// Something to send to GitHub, which the event loop sends.
 #[derive(Debug, Clone, PartialEq)]
@@ -207,7 +217,6 @@ pub struct App {
     /// The agent and model that answer questions, such as `claude sonnet`.
     pub agent: String,
     pub composer: Option<Composer>,
-    /// Who writes comments, as git names them, which Codiff heads the text with.
     pub author: String,
     /// The pull request's review threads, and the reviewer's drafts.
     pub threads: Vec<Thread>,
@@ -250,12 +259,12 @@ fn kept(row: &Row) -> usize {
         Row::Prose(_) | Row::Note(_) => 0,
         // A draft being edited keeps its place in its text's first line.
         Row::Comment {
-            reference: CommentRef::Input(Some(_)),
+            reference: CommentRef::Input { editing: Some(_) },
             kind: CardLine::Author,
             ..
         } => 1,
         Row::Comment {
-            reference: CommentRef::Answer(_) | CommentRef::Input(_),
+            reference: CommentRef::Answer(_) | CommentRef::Input { .. },
             ..
         } => 0,
         Row::Beside(pair) => kept(&pair.0) + kept(&pair.1),
@@ -404,7 +413,7 @@ impl App {
             viewed_error: None,
             agent: String::new(),
             composer: None,
-            author: "Git user".to_owned(),
+            author: UNNAMED_AUTHOR.to_owned(),
             threads,
             drafts: Drafts::in_memory(),
             external_edit: None,
@@ -557,18 +566,16 @@ impl App {
     }
 
     pub fn open_composer(&mut self, purpose: Purpose, title: String, text: String) {
-        let inline = !matches!(purpose, Purpose::ReviewBody(_));
+        let inline = purpose.inline();
         self.composer = Some(Composer {
             purpose,
             title,
             text,
         });
-        self.show_composing(inline);
+        self.rebuild_if_inline(inline);
     }
 
-    /// Builds the rows again around the text being written, which shows under its line,
-    /// unless it is a review's summary, which has nowhere else to go than the bottom.
-    fn show_composing(&mut self, inline: bool) {
+    fn rebuild_if_inline(&mut self, inline: bool) {
         if inline {
             self.rebuild_keeping_lines();
         }
@@ -584,8 +591,8 @@ impl App {
                 text.chars()
                     .filter(|c| matches!(c, '\t' | '\n') || !c.is_control()),
             );
-            let inline = !matches!(composer.purpose, Purpose::ReviewBody(_));
-            self.show_composing(inline);
+            let inline = composer.purpose.inline();
+            self.rebuild_if_inline(inline);
         }
     }
 
@@ -594,7 +601,7 @@ impl App {
         let Some(composer) = &mut self.composer else {
             return;
         };
-        let inline = !matches!(composer.purpose, Purpose::ReviewBody(_));
+        let inline = composer.purpose.inline();
         match key.code {
             KeyCode::Esc => self.composer = None,
             // Alt+enter breaks the line too, where the terminal can't tell shift+enter.
@@ -606,15 +613,14 @@ impl App {
                 composer.text.push('\n')
             }
             // A review's summary may be empty.
-            KeyCode::Enter
-                if !composer.text.trim().is_empty()
-                    || matches!(composer.purpose, Purpose::ReviewBody(_)) =>
-            {
+            KeyCode::Enter if !composer.text.trim().is_empty() || !inline => {
                 let Composer { purpose, text, .. } = self.composer.take().expect("composing");
                 self.finish_input(purpose, text);
             }
             KeyCode::Backspace => {
-                composer.text.pop();
+                if composer.text.pop().is_none() {
+                    return;
+                }
             }
             KeyCode::Char(character)
                 if !key.modifiers.intersects(
@@ -625,7 +631,7 @@ impl App {
             }
             _ => return,
         }
-        self.show_composing(inline);
+        self.rebuild_if_inline(inline);
     }
 
     /// Takes the answer to question `id`, unless a newer question replaced it or its card
@@ -1129,9 +1135,9 @@ impl App {
                 count => format!("Submit a review with {count} comments"),
             },
             options: vec![
-                ('c', "COMMENT".into(), "Comment".into()),
-                ('a', "APPROVE".into(), "Approve".into()),
-                ('r', "REQUEST_CHANGES".into(), "Request changes".into()),
+                ('c', ReviewEvent::Comment, "Comment".into()),
+                ('a', ReviewEvent::Approve, "Approve".into()),
+                ('r', ReviewEvent::RequestChanges, "Request changes".into()),
             ],
         };
         self.chooser = Some(choice);
@@ -1164,13 +1170,7 @@ impl App {
     }
 
     /// Takes the review chosen, and asks for its summary.
-    fn finish_pick(&mut self, id: &str) {
-        let event = match id {
-            "COMMENT" => ReviewEvent::Comment,
-            "APPROVE" => ReviewEvent::Approve,
-            "REQUEST_CHANGES" => ReviewEvent::RequestChanges,
-            _ => return,
-        };
+    fn finish_pick(&mut self, event: ReviewEvent) {
         let title = "Review summary, which may be empty".to_owned();
         let summary = self.review_summary.clone();
         self.open_composer(Purpose::ReviewBody(event), title, summary);
@@ -1186,7 +1186,7 @@ impl App {
     fn draft_at_cursor(&self) -> Option<u64> {
         match self.comment_at_cursor()? {
             CommentRef::Draft(id) => Some(id),
-            CommentRef::Thread(_) | CommentRef::Answer(_) | CommentRef::Input(_) => None,
+            CommentRef::Thread(_) | CommentRef::Answer(_) | CommentRef::Input { .. } => None,
         }
     }
 
@@ -1322,8 +1322,7 @@ impl App {
                     .join("\n\n");
                 Some((format!("{}:{}", first.path, first.line), body))
             }
-            // An answer and the text being written show in full already.
-            CommentRef::Answer(_) | CommentRef::Input(_) => None,
+            CommentRef::Answer(_) | CommentRef::Input { .. } => None,
         }
     }
 
@@ -1637,14 +1636,14 @@ impl App {
                     .options
                     .iter()
                     .find(|(key, ..)| *key == character)
-                    .map(|(_, id, _)| id.clone()),
+                    .map(|(_, event, _)| *event),
                 _ => None,
             };
             if chosen.is_some() || key.code == KeyCode::Esc {
                 self.chooser = None;
             }
-            if let Some(id) = chosen {
-                self.finish_pick(&id);
+            if let Some(event) = chosen {
+                self.finish_pick(event);
             }
             return;
         }

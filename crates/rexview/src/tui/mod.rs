@@ -509,8 +509,6 @@ async fn review(
         let drawn = terminal.draw(|frame| view::draw(frame, app));
         execute!(stdout(), EndSynchronizedUpdate)?;
         drawn?;
-        // A request made while taking the last answers starts before the loop waits for a
-        // key.
         let startable = !app.to_ask.is_empty()
             || refreshable
             || app.regenerate
@@ -552,10 +550,7 @@ async fn review(
     Ok(())
 }
 
-/// Reads the walkthrough file at `path` and applies it to `state`, with Codiff's errors:
-/// for an empty diff, why the changes it was written for are gone.
-/// Who writes comments, as Codiff names them: git's user name, or its email, or else
-/// "Git user".
+/// Codiff's name for who writes comments: git's user name, or else its email.
 async fn author(root: &Path) -> String {
     for key in ["user.name", "user.email"] {
         if let Ok(value) = rexview_core::git::git(root, &["config", "--get", key]).await
@@ -564,9 +559,11 @@ async fn author(root: &Path) -> String {
             return value.trim().to_owned();
         }
     }
-    "Git user".to_owned()
+    app::UNNAMED_AUTHOR.to_owned()
 }
 
+/// Reads the walkthrough file at `path` and applies it to `state`, with Codiff's errors:
+/// for an empty diff, why the changes it was written for are gone.
 pub async fn read_walkthrough_file(path: &Path, state: &ReviewState) -> Result<Walkthrough> {
     let text = std::fs::read_to_string(path).context("Could not read walkthrough file")?;
     let input: serde_json::Value =
@@ -584,10 +581,9 @@ pub async fn read_walkthrough_file(path: &Path, state: &ReviewState) -> Result<W
     }
 }
 
-/// Asks the terminal for the mouse, and for pastes marked so their lines can't act as
-/// keys, which ratatui's restoring leaves on.
-/// Takes the mouse and pasted text, and keys told apart where the terminal can, so
-/// shift+enter isn't enter. A terminal that can't ignores the request.
+/// Asks the terminal for the mouse, for pastes marked so their lines can't act as keys,
+/// and for keys told apart where it can, so shift+enter isn't enter, all of which
+/// ratatui's restoring leaves on.
 fn capture_input() -> std::io::Result<()> {
     execute!(
         stdout(),
