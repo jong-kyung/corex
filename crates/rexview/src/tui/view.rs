@@ -71,11 +71,12 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     );
     app.reveal_cursor();
     let input = last_input_row(app);
-    // The text being written shows whole, with the line it is about above it.
+    // The end of the text being written stays in sight, with the line it is about above
+    // it when they fit.
     if let Some(last) = input {
         let height = usize::from(diff.height).max(1);
         if last >= app.scroll + height {
-            app.scroll = (last + 1 - height).min(app.cursor);
+            app.scroll = last + 1 - height;
         }
     }
     draw_diff(frame, app, diff);

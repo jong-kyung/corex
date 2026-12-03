@@ -1369,8 +1369,12 @@ impl App {
             return;
         }
         self.rows.wrap_width = width;
-        // The file tree wraps only its answers.
-        if self.view == View::Walkthrough || !self.answers.is_empty() {
+        // The file tree wraps only its answers and the text being written.
+        let writing = self
+            .composer
+            .as_ref()
+            .is_some_and(|composer| composer.purpose.inline());
+        if self.view == View::Walkthrough || !self.answers.is_empty() || writing {
             self.rebuild_keeping_lines();
         }
     }

@@ -2805,3 +2805,36 @@ fn text_is_written_under_its_line_in_its_half() {
     );
     assert_eq!(app.cursor, card);
 }
+
+#[test]
+fn text_longer_than_the_view_keeps_its_end_in_sight() {
+    let mut app = app(DiffStyle::Unified);
+    let mut terminal = Terminal::new(TestBackend::new(110, 12)).unwrap();
+    terminal.draw(|frame| view::draw(frame, &mut app)).unwrap();
+    move_on(&mut app, SectionKind::Staged, "pub mod b;");
+    press(&mut app, KeyCode::Char('c'));
+    for line in 1..=15 {
+        app.paste(&format!("line {line}\n"));
+    }
+    app.paste("the end");
+    terminal.draw(|frame| view::draw(frame, &mut app)).unwrap();
+    let screen = terminal.backend().to_string();
+    assert!(screen.contains("┃ the end"), "{screen}");
+    let cursor = terminal.get_cursor_position().unwrap();
+    let row = screen
+        .lines()
+        .position(|line| line.contains("┃ the end"))
+        .unwrap();
+    assert_eq!(usize::from(cursor.y), row, "{screen}");
+}
+
+#[test]
+fn text_being_written_wraps_again_when_the_width_changes() {
+    let mut app = app(DiffStyle::Unified);
+    render(&mut app, 110, 30);
+    move_on(&mut app, SectionKind::Staged, "pub mod b;");
+    press(&mut app, KeyCode::Char('c'));
+    app.paste(&"word ".repeat(14));
+    let screen = render(&mut app, 60, 30);
+    assert!(screen.contains("┃ ord word"), "{screen}");
+}
