@@ -97,8 +97,6 @@ impl Session {
         command.env("TERM", "xterm-256color");
         command.env("XDG_CONFIG_HOME", config_home.path());
         command.env("XDG_STATE_HOME", state_home.path());
-        // Tests run in Rex as often as not, and a test asks Rex's palette only on purpose.
-        command.env_remove("REX_BLOCK");
         // Rex's configuration is under the config home too, so no test can change the
         // real one that REX_CONFIG names.
         command.env_remove("REX_CONFIG");
@@ -1101,37 +1099,7 @@ fn open_pull_request(
 }
 
 #[test]
-fn a_comment_is_typed_in_rex_palette() {
-    let repo = review();
-    repo.git(&["remote", "add", "origin", "git@github.com:owner/repo.git"]);
-    let gh = fake_gh();
-    let (rex, program) = fake_program("rex", r#"echo '{"text":"Typed in Rex"}'"#);
-    let state_home = TempDir::new().unwrap();
-    let env = [
-        ("REX_BLOCK", "block"),
-        ("REXVIEW_REX_PATH", program.as_str()),
-    ];
-    let mut session = open_pull_request(&repo, &gh, &state_home, &env);
-    session.wait_for("fn pr() {}");
-    // The cursor starts on the file header, one row above the first line of code.
-    session.send(b"jc");
-    session.wait_for("✎ draft: Typed in Rex");
-    let args = std::fs::read_to_string(rex.path().join("args")).unwrap();
-    assert!(
-        args.starts_with("do\n") && args.contains("--action\nrexview_input\n"),
-        "{args}"
-    );
-    let input = std::fs::read_to_string(rex.path().join("input")).unwrap();
-    assert!(
-        input.contains(r#""title":"Comment on src/app.rs:1""#),
-        "{input}"
-    );
-    session.send(b"q");
-    assert!(session.wait_exit().success());
-}
-
-#[test]
-fn without_rex_palette_rexview_asks_and_keeps_the_draft() {
+fn a_comment_typed_in_rexview_outlives_it() {
     let repo = review();
     repo.git(&["remote", "add", "origin", "git@github.com:owner/repo.git"]);
     let gh = fake_gh();
@@ -1140,16 +1108,10 @@ fn without_rex_palette_rexview_asks_and_keeps_the_draft() {
         r#"[[{"id":1,"user":{"login":"alice"},"body":"Why rename?","path":"src/app.rs","line":2,"side":"RIGHT"}]]"#,
     )
     .unwrap();
-    let (_rex, program) = fake_program("rex", r#"echo '{"reason":"unsupported"}'"#);
     let state_home = TempDir::new().unwrap();
-    let env = [
-        ("REX_BLOCK", "block"),
-        ("REXVIEW_REX_PATH", program.as_str()),
-    ];
-    let mut session = open_pull_request(&repo, &gh, &state_home, &env);
+    let mut session = open_pull_request(&repo, &gh, &state_home, &[]);
     session.wait_for("┃ alice: Why rename?");
     session.send(b"jc");
-    session.wait_for("Rex couldn't ask (unsupported), so rexview asks here.");
     session.wait_for("Comment on src/app.rs:1");
     session.send("첫 줄은 그대로\r".as_bytes());
     session.wait_for("✎ draft: 첫 줄은 그대로");
@@ -1167,32 +1129,6 @@ fn without_rex_palette_rexview_asks_and_keeps_the_draft() {
     session.wait_for("✎ draft: 첫 줄은 그대로");
     session.send(b"jjE");
     session.wait_for("✎ draft: Edited outside");
-    session.send(b"q");
-    assert!(session.wait_exit().success());
-}
-
-#[test]
-fn a_question_typed_in_rex_palette_is_asked_at_once() {
-    let repo = review();
-    repo.git(&["remote", "add", "origin", "git@github.com:owner/repo.git"]);
-    let gh = fake_gh();
-    let (_rex, rex) = fake_program("rex", r#"echo '{"text":"Why rename?"}'"#);
-    let claude = fake_claude(
-        r#"echo '{"type":"result","is_error":false,"result":"","structured_output":{"version":1,"reply":"Because of the new name."}}'"#,
-    );
-    let claude_program = claude.path().join("claude");
-    let state_home = TempDir::new().unwrap();
-    let env = [
-        ("REX_BLOCK", "block"),
-        ("REXVIEW_REX_PATH", rex.as_str()),
-        ("REXVIEW_CLAUDE_PATH", claude_program.to_str().unwrap()),
-    ];
-    let mut session = open_pull_request(&repo, &gh, &state_home, &env);
-    session.wait_for("fn pr() {}");
-    // Nothing else happens after the palette answers, and nothing is pressed meanwhile.
-    session.send(b"ja");
-    let screen = session.wait_for("Because of the new name.");
-    assert!(screen.contains("claude sonnet · Why rename?"), "{screen}");
     session.send(b"q");
     assert!(session.wait_exit().success());
 }
@@ -1226,40 +1162,6 @@ fn a_review_goes_to_github_with_its_drafts() {
             "comments": [{ "body": "Why?", "line": 1, "path": "src/app.rs", "side": "RIGHT" }]
         })
     );
-    session.send(b"q");
-    assert!(session.wait_exit().success());
-}
-
-#[test]
-fn a_review_is_chosen_in_rex_palette() {
-    let repo = review();
-    repo.git(&["remote", "add", "origin", "git@github.com:owner/repo.git"]);
-    let gh = fake_gh();
-    // The palette chooses Approve, then takes the summary.
-    let (rex, program) = fake_program(
-        "rex",
-        r#"case "$*" in
-  *rexview_pick*) echo '{"text":"APPROVE"}' ;;
-  *) echo '{"text":"Ship it"}' ;;
-esac"#,
-    );
-    let state_home = TempDir::new().unwrap();
-    let env = [
-        ("REX_BLOCK", "block"),
-        ("REXVIEW_REX_PATH", program.as_str()),
-    ];
-    let mut session = open_pull_request(&repo, &gh, &state_home, &env);
-    session.wait_for("fn pr() {}");
-    session.send(b"S");
-    session.wait_for("Review submitted.");
-    let posts = std::fs::read_to_string(gh.path().join("posts")).unwrap();
-    assert!(
-        posts.contains(r#""event":"APPROVE""#) && posts.contains(r#""body":"Ship it""#),
-        "{posts}"
-    );
-    // The last question was the summary; the choice before it listed the reviews.
-    let input = std::fs::read_to_string(rex.path().join("input")).unwrap();
-    assert!(input.contains("Review summary"), "{input}");
     session.send(b"q");
     assert!(session.wait_exit().success());
 }
@@ -1565,58 +1467,6 @@ fn a_comment_being_written_outlives_the_refresh_a_sent_one_asks_for() {
     assert!(screen.contains("Half written"), "{screen}");
     session.send(b"\r");
     session.wait_for("\u{270e} draft: Half written");
-    session.send(b"q");
-    assert!(session.wait_exit().success());
-}
-
-#[test]
-fn a_comment_being_written_in_rex_palette_outlives_the_refresh_a_sent_one_asks_for() {
-    let repo = review();
-    repo.git(&["remote", "add", "origin", "git@github.com:owner/repo.git"]);
-    let gh = fake_gh();
-    std::fs::write(gh.path().join("slow"), "").unwrap();
-    // The palette answers the first question at once, and the second once `go` exists.
-    let (rex, program) = fake_program(
-        "rex",
-        r#"d=$(dirname "$0")
-n=$(($(cat "$d/n" 2>/dev/null || echo 0) + 1)); echo "$n" > "$d/n"
-if [ "$n" -ge 2 ]; then
-  while [ ! -e "$d/go" ]; do sleep 0.05; done
-  echo '{"text":"Second"}'
-else
-  echo '{"text":"First"}'
-fi"#,
-    );
-    let state_home = TempDir::new().unwrap();
-    let env = [
-        ("REX_BLOCK", "block"),
-        ("REXVIEW_REX_PATH", program.as_str()),
-    ];
-    let mut session = open_pull_request(&repo, &gh, &state_home, &env);
-    session.wait_for("fn pr() {}");
-    session.send(b"jc");
-    session.wait_for("\u{270e} draft: First");
-    session.send(b"jP");
-    session.wait_for("Sending to GitHub");
-    // GitHub has the comment once it is sent, so the refresh sees a changed review.
-    std::fs::write(
-        gh.path().join("comments.json"),
-        r#"[[{"id":1,"user":{"login":"me"},"body":"First","path":"src/app.rs","line":1,"side":"RIGHT"}]]"#,
-    )
-    .unwrap();
-    // A second comment, begun in the palette while the first is on its way.
-    session.send(b"kc");
-    session.wait_for("Comment sent.");
-    // The refresh the sent comment asks for waits for the palette.
-    std::thread::sleep(Duration::from_millis(1500));
-    let screen = session.contents();
-    assert!(
-        !screen.contains("me: First"),
-        "refreshed while writing:\n{screen}"
-    );
-    std::fs::write(rex.path().join("go"), "").unwrap();
-    session.wait_for("\u{270e} draft: Second");
-    session.wait_for("me: First");
     session.send(b"q");
     assert!(session.wait_exit().success());
 }
@@ -2085,9 +1935,13 @@ fn pasted_lines_go_into_the_text_box() {
     session.send(b"jc");
     session.wait_for("Comment on src/app.rs:1");
     session.send(&paste(b"First line\r\nq"));
-    session.wait_for("First line q");
+    session.wait_for("First line");
     session.send(b"\r");
-    session.wait_for("\u{270e} draft: First line q");
+    let screen = session.wait_for("\u{270e} draft: First line");
+    assert!(
+        screen.contains("┃   q"),
+        "the pasted line break stays: {screen}"
+    );
     session.send(b"q");
     assert!(session.wait_exit().success());
     let output = String::from_utf8_lossy(&session.output_after_exit()).into_owned();

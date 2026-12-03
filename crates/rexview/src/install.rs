@@ -557,9 +557,19 @@ pub fn implode(yes: bool) -> Result<()> {
     Ok(())
 }
 
+fn rex_program() -> PathBuf {
+    if let Some(path) = std::env::var_os("REXVIEW_REX_PATH").filter(|path| !path.is_empty()) {
+        return PathBuf::from(path);
+    }
+    std::env::var_os("REX_BIN_DIR")
+        .map(|dir| PathBuf::from(dir).join("rex"))
+        .filter(|path| path.is_file())
+        .unwrap_or_else(|| PathBuf::from("rex"))
+}
+
 /// Asks Rex to read its configuration again, or says how to.
 fn reload() {
-    let reloaded = Command::new(crate::palette::program())
+    let reloaded = Command::new(rex_program())
         .args(["config", "reload"])
         .output();
     match reloaded {

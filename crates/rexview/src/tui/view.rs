@@ -70,13 +70,28 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
             .saturating_sub(usize::from(diff.height).max(1)),
     );
     app.reveal_cursor();
+    let input = last_input_row(app);
+    // The end of the text being written stays in sight, with the line it is about above
+    // it when they fit.
+    if let Some(last) = input {
+        let height = usize::from(diff.height).max(1);
+        if last >= app.scroll + height {
+            app.scroll = last + 1 - height;
+        }
+    }
     draw_diff(frame, app, diff);
-    draw_hints(frame, app, bottom);
+    match input {
+        Some(row) => {
+            draw_composer_hints(frame, app, bottom);
+            put_input_cursor(frame, app, diff, row);
+        }
+        None => draw_hints(frame, app, bottom),
+    }
     if app.show_help {
         draw_help(frame, app);
     }
-    if app.composer.is_some() {
-        draw_composer(frame, app, bottom);
+    if input.is_none() {
+        draw_summary_box(frame, app, bottom);
     }
     if let Some(chooser) = &app.chooser {
         let options: Vec<String> = chooser
@@ -101,12 +116,70 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     }
 }
 
-/// The question being written, in a box over the bottom of the screen.
-fn draw_composer(frame: &mut Frame, app: &App, bottom: Rect) {
+fn is_input(card: &Row) -> bool {
+    matches!(
+        card,
+        Row::Comment {
+            reference: CommentRef::Input { .. },
+            ..
+        }
+    )
+}
+
+fn last_input_row(app: &App) -> Option<usize> {
+    app.composer.as_ref()?;
+    app.rows
+        .rows
+        .iter()
+        .rposition(|row| row.card_lines().any(is_input))
+}
+
+/// What the text being written under its line is for, and its keys, in the bottom bar.
+fn draw_composer_hints(frame: &mut Frame, app: &App, area: Rect) {
     let Some(composer) = &app.composer else {
         return;
     };
-    // Above the bottom bar, which keeps showing notices, such as why Rex couldn't ask.
+    let notice = app
+        .notice
+        .as_ref()
+        .map(|notice| format!(" {notice} ·"))
+        .unwrap_or_default();
+    let hints = format!(
+        "{notice} {} · enter · shift+enter new line · esc cancels",
+        composer.title
+    );
+    frame.render_widget(
+        Paragraph::new(fit(&hints, usize::from(area.width))).reversed(),
+        area,
+    );
+}
+
+fn put_input_cursor(frame: &mut Frame, app: &App, area: Rect, row: usize) {
+    if !(app.scroll..app.scroll + usize::from(area.height)).contains(&row) {
+        return;
+    }
+    let Some(Row::Comment { text, old_side, .. }) =
+        app.rows.rows[row].card_lines().find(|card| is_input(card))
+    else {
+        return;
+    };
+    let cells = usize::from(area.width);
+    let from = match old_side {
+        Some(false) => side_cells(cells, Some(true)) + 1,
+        _ => 0,
+    };
+    let x = (width(CARD_BAR) + width(text)).min(side_cells(cells, *old_side).saturating_sub(1));
+    frame.set_cursor_position(Position::new(
+        area.x + u16::try_from(from + x).unwrap_or(u16::MAX),
+        area.y + u16::try_from(row - app.scroll).unwrap_or(u16::MAX),
+    ));
+}
+
+/// A review's summary being written, in a box over the bottom of the screen.
+fn draw_summary_box(frame: &mut Frame, app: &App, bottom: Rect) {
+    let Some(composer) = &app.composer else {
+        return;
+    };
     let area = Rect {
         y: bottom.y.saturating_sub(3),
         height: 3,
@@ -114,7 +187,7 @@ fn draw_composer(frame: &mut Frame, app: &App, bottom: Rect) {
     };
     let title = format!(" {} · enter · esc cancels ", composer.title);
     let room = usize::from(area.width.saturating_sub(3));
-    let text = keep_end(&composer.text, room);
+    let text = keep_end(&composer.text.replace('\n', "⏎"), room);
     frame.render_widget(Clear, area);
     frame.render_widget(
         Paragraph::new(text.clone()).block(Block::bordered().title(title)),
@@ -464,6 +537,10 @@ fn card_half(app: &App, row: &Row, cells: usize) -> Vec<Span<'static>> {
     let card = match reference {
         CommentRef::Draft(_) => line().yellow(),
         CommentRef::Thread(_) => line().italic(),
+        CommentRef::Input { .. } => match kind {
+            CardLine::Author => line().bold(),
+            _ => line(),
+        },
         CommentRef::Answer(id) => {
             let asked = app.answers.iter().find(|asked| asked.id == *id);
             match (kind, asked.map(|asked| &asked.answer)) {
@@ -476,7 +553,7 @@ fn card_half(app: &App, row: &Row, cells: usize) -> Vec<Span<'static>> {
                         .chain(parts.iter().map(answer_span))
                         .collect::<Vec<_>>(),
                 ),
-                (CardLine::Text, _) => line(),
+                _ => line(),
             }
         }
     };

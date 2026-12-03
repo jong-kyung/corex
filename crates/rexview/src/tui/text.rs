@@ -102,6 +102,33 @@ pub fn wrap(text: &str, cells: usize) -> Vec<String> {
     lines
 }
 
+/// Breaks text being typed into lines of at most `cells` cells at any character, so its
+/// spaces stay as typed and the cursor goes where the next character will. Each line
+/// break starts a line, and a full last line has an empty one after it for the cursor.
+pub fn break_lines(text: &str, cells: usize) -> Vec<String> {
+    let cells = cells.max(1);
+    let mut lines = Vec::new();
+    let mut used = 0;
+    for paragraph in text.split('\n') {
+        let mut line = String::new();
+        used = 0;
+        for character in sanitize(paragraph).chars() {
+            let cells_of = character.width().unwrap_or(0);
+            if used + cells_of > cells && !line.is_empty() {
+                lines.push(std::mem::take(&mut line));
+                used = 0;
+            }
+            line.push(character);
+            used += cells_of;
+        }
+        lines.push(line);
+    }
+    if used >= cells {
+        lines.push(String::new());
+    }
+    lines
+}
+
 /// Like [`wrap`], but each line keeps its indentation.
 pub fn wrap_indented(text: &str, cells: usize) -> Vec<String> {
     let mut lines = Vec::new();
@@ -125,6 +152,14 @@ pub fn wrap_indented(text: &str, cells: usize) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn typed_text_breaks_at_any_character_and_keeps_its_spaces() {
+        assert_eq!(break_lines("ab cd", 3), ["ab ", "cd"]);
+        assert_eq!(break_lines("한글자", 4), ["한글", "자"]);
+        assert_eq!(break_lines("a\n", 3), ["a", ""]);
+        assert_eq!(break_lines("abc", 3), ["abc", ""]);
+    }
 
     #[test]
     fn wrapping_keeps_indentation() {

@@ -9,11 +9,11 @@ use rexview_core::repo::pull_request::{NewComment, ReviewComment};
 use rexview_core::repo::{ChangedFile, SectionKind};
 use serde::{Deserialize, Serialize};
 
-use super::app::Asked;
+use super::app::{Asked, Purpose};
 use super::markdown::{Shown, markdown};
 use super::rows::{CardLine, Code, CodeLine, Hunk, Row, Rows, side_cells};
 use super::store;
-use super::text::wrap;
+use super::text::{break_lines, wrap};
 
 /// Lines of a comment's body a card shows before the rest waits for the popup.
 const CARD_LINES: usize = 3;
@@ -237,6 +237,10 @@ pub enum CommentRef {
     Draft(u64),
     /// A question to the agent and its answer, by the question's id.
     Answer(u64),
+    /// The text being written under its line, or in place of the draft it edits.
+    Input {
+        editing: Option<u64>,
+    },
 }
 
 /// What the cards under the lines show.
@@ -247,6 +251,8 @@ pub struct Cards<'a> {
     pub answers: &'a [Asked],
     /// The agent that answers, as the cards name it.
     pub agent: &'a str,
+    pub composing: Option<(&'a Purpose, &'a str)>,
+    pub author: &'a str,
 }
 
 /// A review thread: its first comment and the replies to it, by index.
@@ -327,6 +333,18 @@ pub fn card(cards: &Cards, reference: CommentRef, width: usize) -> Vec<(String, 
             .get(id)
             .map(|draft| plain(body_lines("✎ draft: ", &draft.body)))
             .unwrap_or_default(),
+        CommentRef::Input { .. } => {
+            let Some((_, text)) = cards.composing else {
+                return Vec::new();
+            };
+            std::iter::once((cards.author.to_owned(), CardLine::Author))
+                .chain(
+                    break_lines(text, width)
+                        .into_iter()
+                        .map(|line| (line, CardLine::Input)),
+                )
+                .collect()
+        }
         CommentRef::Answer(id) => {
             let Some(asked) = cards.answers.iter().find(|asked| asked.id == id) else {
                 return Vec::new();
@@ -618,7 +636,11 @@ pub fn attach(rows: &mut Rows, files: &[ChangedFile], code: &Code, cards: &Cards
         answers,
         ..
     } = *cards;
-    if comments.is_empty() && drafts.drafts.is_empty() && answers.is_empty() {
+    if comments.is_empty()
+        && drafts.drafts.is_empty()
+        && answers.is_empty()
+        && cards.composing.is_none()
+    {
         return;
     }
     // Answers wrap to the diff less the card's bar, or to a guess before the first frame.
@@ -685,6 +707,24 @@ pub fn attach(rows: &mut Rows, files: &[ChangedFile], code: &Code, cards: &Cards
                 CommentRef::Answer(asked.id),
                 Some(target.text.as_str()),
                 asked.section,
+            ));
+    }
+    let (composing, editing) = match cards.composing {
+        Some((Purpose::Ask(target) | Purpose::NewDraft(target, _), _)) => (Some(target), None),
+        Some((Purpose::EditDraft(id), _)) => (None, Some(*id)),
+        _ => (None, None),
+    };
+    if let Some(target) = composing
+        && let Some(&at) = file_at.get(target.path.as_str())
+        && let Some(section) = files[at].sections.get(target.section)
+    {
+        by_section
+            .entry((target.path.as_str(), target.old_side, target.line))
+            .or_default()
+            .push((
+                CommentRef::Input { editing: None },
+                Some(target.text.as_str()),
+                section.kind,
             ));
     }
 
@@ -761,7 +801,15 @@ pub fn attach(rows: &mut Rows, files: &[ChangedFile], code: &Code, cards: &Cards
                      reference: CommentRef,
                      outdated: Option<String>,
                      old_side: Option<bool>| {
-        push_lines(rows, reference, &outdated, old_side);
+        match reference {
+            CommentRef::Draft(id) if editing == Some(id) => push_lines(
+                rows,
+                CommentRef::Input { editing: Some(id) },
+                &None,
+                old_side,
+            ),
+            _ => push_lines(rows, reference, &outdated, old_side),
+        }
         if let CommentRef::Draft(id) = reference
             && let Some(asked) = answers.iter().find(|asked| asked.draft == Some(id))
         {
@@ -862,6 +910,8 @@ mod tests {
             drafts: &Drafts::in_memory(),
             answers: &[],
             agent: "codex",
+            composing: None,
+            author: "",
         };
         let card: Vec<String> = card(&cards, CommentRef::Thread(0), 80)
             .into_iter()

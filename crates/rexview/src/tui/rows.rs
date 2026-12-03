@@ -84,6 +84,8 @@ pub enum CardLine {
     Question,
     Code,
     Answer(Vec<Part>),
+    Author,
+    Input,
 }
 
 /// A hunk line with its syntax colors and the words that changed against its pair.

@@ -16,7 +16,7 @@ use super::comments::{self, CommentRef, Draft, Drafts, Thread};
 use super::highlight::{Highlighter, Mode, Palette};
 use super::keys::{Action, Keymap};
 use super::narrative::{self, Outline};
-use super::rows::{self, Code, DiffStyle, Row, Rows};
+use super::rows::{self, CardLine, Code, DiffStyle, Row, Rows};
 use super::tree::{self, Entry};
 use super::view;
 use super::viewed::{self, Change, FileMarks, Folds, Marks, Viewed};
@@ -83,12 +83,22 @@ pub enum Purpose {
     ReviewBody(ReviewEvent),
 }
 
-/// A choice to ask for: in Rex's palette, or in rexview's own chooser with a key each.
+impl Purpose {
+    /// Whether the text is written under its line. A review's summary has no line, so it
+    /// goes in a box at the bottom.
+    pub fn inline(&self) -> bool {
+        !matches!(self, Purpose::ReviewBody(_))
+    }
+}
+
 pub struct Choice {
     pub title: String,
-    /// Each option's key, id, and label.
-    pub options: Vec<(char, String, String)>,
+    /// Each option's key, review, and label.
+    pub options: Vec<(char, ReviewEvent, String)>,
 }
+
+/// Who writes comments when git names nobody, as Codiff calls them.
+pub const UNNAMED_AUTHOR: &str = "Git user";
 
 /// Something to send to GitHub, which the event loop sends.
 #[derive(Debug, Clone, PartialEq)]
@@ -101,13 +111,6 @@ pub enum Send {
         body: String,
         drafts: Vec<u64>,
     },
-}
-
-/// Text to ask for, which the event loop asks Rex's palette for.
-pub struct InputRequest {
-    pub purpose: Purpose,
-    pub title: String,
-    pub value: String,
 }
 
 /// A question asked this session, and its answer once it comes, which a card under its
@@ -214,9 +217,7 @@ pub struct App {
     /// The agent and model that answer questions, such as `claude sonnet`.
     pub agent: String,
     pub composer: Option<Composer>,
-    /// Text the event loop is to ask Rex's palette for, and whether the palette can ask.
-    pub input: Option<InputRequest>,
-    pub rex_palette: bool,
+    pub author: String,
     /// The pull request's review threads, and the reviewer's drafts.
     pub threads: Vec<Thread>,
     pub drafts: Drafts,
@@ -230,8 +231,6 @@ pub struct App {
     pub upgrade: Option<String>,
     /// The row a range of lines to comment on starts at.
     pub selection: Option<usize>,
-    /// A choice the event loop is to ask Rex's palette for, and rexview's own chooser.
-    pub pick: Option<Choice>,
     pub chooser: Option<Choice>,
     /// What to send to GitHub, whether something is on its way, and why the last
     /// sending failed.
@@ -250,15 +249,22 @@ pub struct App {
 }
 
 /// How many of a row's lines keep to themselves when the width changes or an answer
-/// comes: none for a walkthrough's prose and notes and for answers, which wrap, and
+/// comes: none for a walkthrough's prose and notes, answers, and the text being written,
+/// which wrap, and
 /// otherwise one, or two for cards side by side. A card beside an answer keeps its
 /// line, though the answer moves the row it shares. The file tree's notes don't wrap,
 /// but they never sit by an answer.
 fn kept(row: &Row) -> usize {
     match row {
         Row::Prose(_) | Row::Note(_) => 0,
+        // A draft being edited keeps its place in its text's first line.
         Row::Comment {
-            reference: CommentRef::Answer(_),
+            reference: CommentRef::Input { editing: Some(_) },
+            kind: CardLine::Author,
+            ..
+        } => 1,
+        Row::Comment {
+            reference: CommentRef::Answer(_) | CommentRef::Input { .. },
             ..
         } => 0,
         Row::Beside(pair) => kept(&pair.0) + kept(&pair.1),
@@ -354,6 +360,8 @@ impl App {
             drafts: &Drafts::in_memory(),
             answers: &[],
             agent: "",
+            composing: None,
+            author: "",
         };
         comments::attach(&mut rows, &state.files, &code, &cards, true);
         let mut app = Self {
@@ -405,8 +413,7 @@ impl App {
             viewed_error: None,
             agent: String::new(),
             composer: None,
-            input: None,
-            rex_palette: false,
+            author: UNNAMED_AUTHOR.to_owned(),
             threads,
             drafts: Drafts::in_memory(),
             external_edit: None,
@@ -415,7 +422,6 @@ impl App {
             notice: None,
             upgrade: None,
             selection: None,
-            pick: None,
             chooser: None,
             send: None,
             sending: false,
@@ -460,9 +466,9 @@ impl App {
         // The questions stay, since their answers may still be on their way, and so do the
         // drafts, which may sit on lines the new diff still has.
         next.agent = std::mem::take(&mut self.agent);
+        next.author = std::mem::take(&mut self.author);
         next.comments_prefix = self.comments_prefix.take();
         next.to_copy = self.to_copy.take();
-        next.rex_palette = self.rex_palette;
         next.upgrade = self.upgrade.take();
         next.sending = self.sending;
         next.review_summary = std::mem::take(&mut self.review_summary);
@@ -560,22 +566,33 @@ impl App {
     }
 
     pub fn open_composer(&mut self, purpose: Purpose, title: String, text: String) {
+        let inline = purpose.inline();
         self.composer = Some(Composer {
             purpose,
             title,
             text,
         });
+        self.rebuild_if_inline(inline);
     }
 
-    /// Takes pasted text into the text box, on one line as the box shows it and without
-    /// control characters other than tabs, as typing gives it. Pasted anywhere else, it
-    /// does nothing, so its letters can't act as keys.
+    fn rebuild_if_inline(&mut self, inline: bool) {
+        if inline {
+            self.rebuild_keeping_lines();
+        }
+    }
+
+    /// Takes pasted text into the text box, without control characters other than tabs
+    /// and line breaks, as typing gives it. Pasted anywhere else, it does nothing, so its
+    /// letters can't act as keys.
     pub fn paste(&mut self, text: &str) {
         if let Some(composer) = &mut self.composer {
-            let line = text.replace("\r\n", " ").replace(['\r', '\n'], " ");
-            composer
-                .text
-                .extend(line.chars().filter(|c| *c == '\t' || !c.is_control()));
+            let text = text.replace("\r\n", "\n").replace('\r', "\n");
+            composer.text.extend(
+                text.chars()
+                    .filter(|c| matches!(c, '\t' | '\n') || !c.is_control()),
+            );
+            let inline = composer.purpose.inline();
+            self.rebuild_if_inline(inline);
         }
     }
 
@@ -584,18 +601,26 @@ impl App {
         let Some(composer) = &mut self.composer else {
             return;
         };
+        let inline = composer.purpose.inline();
         match key.code {
             KeyCode::Esc => self.composer = None,
-            // A review's summary may be empty.
+            // Alt+enter breaks the line too, where the terminal can't tell shift+enter.
             KeyCode::Enter
-                if !composer.text.trim().is_empty()
-                    || matches!(composer.purpose, Purpose::ReviewBody(_)) =>
+                if key
+                    .modifiers
+                    .intersects(KeyModifiers::SHIFT | KeyModifiers::ALT) =>
             {
+                composer.text.push('\n')
+            }
+            // A review's summary may be empty.
+            KeyCode::Enter if !composer.text.trim().is_empty() || !inline => {
                 let Composer { purpose, text, .. } = self.composer.take().expect("composing");
                 self.finish_input(purpose, text);
             }
             KeyCode::Backspace => {
-                composer.text.pop();
+                if composer.text.pop().is_none() {
+                    return;
+                }
             }
             KeyCode::Char(character)
                 if !key.modifiers.intersects(
@@ -604,8 +629,9 @@ impl App {
             {
                 composer.text.push(character);
             }
-            _ => {}
+            _ => return,
         }
+        self.rebuild_if_inline(inline);
     }
 
     /// Takes the answer to question `id`, unless a newer question replaced it or its card
@@ -1038,6 +1064,11 @@ impl App {
             drafts: &self.drafts,
             answers: &self.answers,
             agent: &self.agent,
+            composing: self
+                .composer
+                .as_ref()
+                .map(|composer| (&composer.purpose, composer.text.as_str())),
+            author: &self.author,
         };
         comments::attach(rows, &self.state.files, &self.code, &cards, tree);
     }
@@ -1104,15 +1135,12 @@ impl App {
                 count => format!("Submit a review with {count} comments"),
             },
             options: vec![
-                ('c', "COMMENT".into(), "Comment".into()),
-                ('a', "APPROVE".into(), "Approve".into()),
-                ('r', "REQUEST_CHANGES".into(), "Request changes".into()),
+                ('c', ReviewEvent::Comment, "Comment".into()),
+                ('a', ReviewEvent::Approve, "Approve".into()),
+                ('r', ReviewEvent::RequestChanges, "Request changes".into()),
             ],
         };
-        match self.rex_palette {
-            true => self.pick = Some(choice),
-            false => self.chooser = Some(choice),
-        }
+        self.chooser = Some(choice);
     }
 
     /// Takes what GitHub accepted: its drafts are gone, and a refresh shows the comments.
@@ -1142,16 +1170,10 @@ impl App {
     }
 
     /// Takes the review chosen, and asks for its summary.
-    pub fn finish_pick(&mut self, id: &str) {
-        let event = match id {
-            "COMMENT" => ReviewEvent::Comment,
-            "APPROVE" => ReviewEvent::Approve,
-            "REQUEST_CHANGES" => ReviewEvent::RequestChanges,
-            _ => return,
-        };
+    fn finish_pick(&mut self, event: ReviewEvent) {
         let title = "Review summary, which may be empty".to_owned();
         let summary = self.review_summary.clone();
-        self.request_input(Purpose::ReviewBody(event), title, summary);
+        self.open_composer(Purpose::ReviewBody(event), title, summary);
     }
 
     fn outdated_at_cursor(&self) -> bool {
@@ -1164,21 +1186,7 @@ impl App {
     fn draft_at_cursor(&self) -> Option<u64> {
         match self.comment_at_cursor()? {
             CommentRef::Draft(id) => Some(id),
-            CommentRef::Thread(_) | CommentRef::Answer(_) => None,
-        }
-    }
-
-    /// Asks for text: in Rex's palette when it can ask, or else in the composer.
-    fn request_input(&mut self, purpose: Purpose, title: String, value: String) {
-        match self.rex_palette {
-            true => {
-                self.input = Some(InputRequest {
-                    purpose,
-                    title,
-                    value,
-                })
-            }
-            false => self.open_composer(purpose, title, value),
+            CommentRef::Thread(_) | CommentRef::Answer(_) | CommentRef::Input { .. } => None,
         }
     }
 
@@ -1257,7 +1265,7 @@ impl App {
     fn ask_line(&mut self, target: Target) {
         if !self.still_waiting(&target, None) {
             let title = format!("Ask {} about {}", self.agent, target.label());
-            self.request_input(Purpose::Ask(target), title, String::new());
+            self.open_composer(Purpose::Ask(target), title, String::new());
         }
     }
 
@@ -1314,8 +1322,7 @@ impl App {
                     .join("\n\n");
                 Some((format!("{}:{}", first.path, first.line), body))
             }
-            // An answer shows in full already.
-            CommentRef::Answer(_) => None,
+            CommentRef::Answer(_) | CommentRef::Input { .. } => None,
         }
     }
 
@@ -1362,8 +1369,12 @@ impl App {
             return;
         }
         self.rows.wrap_width = width;
-        // The file tree wraps only its answers.
-        if self.view == View::Walkthrough || !self.answers.is_empty() {
+        // The file tree wraps only its answers and the text being written.
+        let writing = self
+            .composer
+            .as_ref()
+            .is_some_and(|composer| composer.purpose.inline());
+        if self.view == View::Walkthrough || !self.answers.is_empty() || writing {
             self.rebuild_keeping_lines();
         }
     }
@@ -1629,14 +1640,14 @@ impl App {
                     .options
                     .iter()
                     .find(|(key, ..)| *key == character)
-                    .map(|(_, id, _)| id.clone()),
+                    .map(|(_, event, _)| *event),
                 _ => None,
             };
             if chosen.is_some() || key.code == KeyCode::Esc {
                 self.chooser = None;
             }
-            if let Some(id) = chosen {
-                self.finish_pick(&id);
+            if let Some(event) = chosen {
+                self.finish_pick(event);
             }
             return;
         }
@@ -1741,7 +1752,7 @@ impl App {
                     };
                     self.selection = None;
                     let title = format!("Comment on {label}");
-                    self.request_input(Purpose::NewDraft(last, first), title, String::new());
+                    self.open_composer(Purpose::NewDraft(last, first), title, String::new());
                 }
                 None => {
                     if self.selection.take().is_some() {
@@ -1793,7 +1804,7 @@ impl App {
                 if let Some(draft) = self.draft_at_cursor().and_then(|id| self.drafts.get(id)) {
                     let title = format!("Edit the comment on {}", draft.label());
                     let (id, body) = (draft.id, draft.body.clone());
-                    self.request_input(Purpose::EditDraft(id), title, body);
+                    self.open_composer(Purpose::EditDraft(id), title, body);
                 }
             }
             Action::EditCommentExternally => self.external_edit = self.draft_at_cursor(),

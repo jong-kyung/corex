@@ -4,7 +4,6 @@ mod cli;
 mod config;
 mod generation;
 mod install;
-mod palette;
 mod tui;
 mod upgrade;
 mod viewed_sync;
