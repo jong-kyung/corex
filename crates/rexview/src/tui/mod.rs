@@ -203,6 +203,20 @@ enum Delivered {
     Failed(String),
 }
 
+impl Delivered {
+    fn tell(self, app: &mut App, outgoing: app::Outgoing) {
+        match self {
+            Delivered::Pasted(agent) => app.sent_comments(&outgoing, &agent),
+            Delivered::Choose(agents) => app.choose_agent(outgoing, agents),
+            Delivered::Nowhere => app.copy_comments(
+                outgoing,
+                Some("no agent runs in this repository in Rex".to_owned()),
+            ),
+            Delivered::Failed(why) => app.copy_comments(outgoing, Some(why)),
+        }
+    }
+}
+
 impl Session {
     /// Pastes the comments in the background, as Rex takes a moment.
     fn deliver(&mut self, app: &mut App) {
@@ -211,15 +225,7 @@ impl Session {
         {
             self.delivering = None;
             app.delivering = false;
-            match delivered {
-                Delivered::Pasted(agent) => app.sent_comments(&outgoing, &agent),
-                Delivered::Choose(agents) => app.choose_agent(outgoing, agents),
-                Delivered::Nowhere => app.copy_comments(
-                    outgoing,
-                    Some("no agent runs in this repository in Rex".to_owned()),
-                ),
-                Delivered::Failed(why) => app.copy_comments(outgoing, Some(why)),
-            }
+            delivered.tell(app, outgoing);
         }
         if self.delivering.is_some() {
             return;
@@ -294,6 +300,21 @@ impl Session {
             }
         }
         failed
+    }
+
+    /// Waits for the comments on their way to an agent's terminal, and copies them when
+    /// they didn't get there, returning what the notice would have said.
+    fn settle_delivery(&mut self, app: &mut App) -> Option<String> {
+        let (outgoing, delivered) = self.delivering.take()?.recv().ok()?;
+        match delivered {
+            Delivered::Choose(_) => app.copy_comments(
+                outgoing,
+                Some("rexview quit before an agent was chosen".to_owned()),
+            ),
+            delivered => delivered.tell(app, outgoing),
+        }
+        copy(&app.to_copy.take()?);
+        app.notice.take()
     }
 
     /// Waits for GitHub to answer every viewed mark on its way, takes the answers, and
@@ -430,6 +451,9 @@ async fn event_loop(
             "Could not send to GitHub: {error}. Your drafts are still saved."
         ));
     }
+    // Comments are kept only while rexview runs, so those still on their way are copied
+    // when they don't reach an agent.
+    failed.extend(session.settle_delivery(&mut app));
     if let Some(problem) = app.drafts.retry_save() {
         failed.push(format!(
             "Your drafts couldn't be saved, so check them before sending any again: {problem}"

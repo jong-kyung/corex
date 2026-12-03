@@ -2119,6 +2119,16 @@ fn comments_on_their_way_go_once() {
     assert_eq!(pastes.lines().count(), 1);
 }
 
+#[test]
+fn comments_on_their_way_are_copied_when_rexview_quits_first() {
+    let (mut session, _rex) = send_comments_in_rex("{}", "1");
+    session.send(b"q");
+    assert!(session.wait_exit().success());
+    let output = String::from_utf8_lossy(&session.output_after_exit()).into_owned();
+    assert!(output.contains("\x1b]52;c;"));
+    assert!(output.contains("Copied 1 comment, since no agent runs in this repository in Rex."));
+}
+
 fn read_json(path: &std::path::Path) -> serde_json::Value {
     serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
 }

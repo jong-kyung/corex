@@ -38,8 +38,17 @@ pub fn agents(from: Option<&str>, root: &Path, own: &str) -> Result<Vec<AgentTer
 }
 
 pub fn send(to: &AgentTerminal, text: &str) -> Result<()> {
+    let text = pasteable(text);
     run("rexview_send", &json!({ "block": to.block, "text": text }))?;
     Ok(())
+}
+
+/// The text without terminal controls, as an escape in the reviewed code could end the
+/// paste early and have the rest typed into the agent, Enter and all.
+fn pasteable(text: &str) -> String {
+    text.chars()
+        .filter(|c| matches!(c, '\n' | '\t') || !c.is_control())
+        .collect()
 }
 
 /// Runs an action of the script, which `rex do` takes only from a file, under a name
@@ -54,7 +63,7 @@ fn run(action: &str, args: &Value) -> Result<Value> {
     let mut child = Command::new(program())
         .arg("do")
         .arg(script.path())
-        .args(["--action", action, "--args", "-"])
+        .args(["--action", action, "--args", "-", "--timeout", "10s"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -70,4 +79,15 @@ fn run(action: &str, args: &Value) -> Result<Value> {
         bail!("{}", first.trim().trim_start_matches("Error: "));
     }
     Ok(serde_json::from_slice(&output.stdout).unwrap_or(Value::Null))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::pasteable;
+
+    #[test]
+    fn a_paste_keeps_no_terminal_controls_to_end_it_early() {
+        let code = "let end = \"\x1b[201~\";\r\n\techo \u{9b}201~done\x07";
+        assert_eq!(pasteable(code), "let end = \"[201~\";\n\techo 201~done");
+    }
 }
