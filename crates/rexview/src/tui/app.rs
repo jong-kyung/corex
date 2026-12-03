@@ -249,39 +249,43 @@ pub struct App {
     mode: Mode,
 }
 
-/// Whether `row` wraps to the width, as a walkthrough's prose and notes and the answers
-/// do. The file tree's notes don't, but they never sit by an answer.
-fn wraps(row: &Row) -> bool {
-    matches!(row, Row::Prose(_) | Row::Note(_))
-        || row.card_lines().any(|card| {
-            matches!(
-                card,
-                Row::Comment {
-                    reference: CommentRef::Answer(_),
-                    ..
-                }
-            )
-        })
+/// How many of a row's lines keep to themselves when the width changes or an answer
+/// comes: none for a walkthrough's prose and notes and for answers, which wrap, and
+/// otherwise one, or two for cards side by side. A card beside an answer keeps its
+/// line, though the answer moves the row it shares. The file tree's notes don't wrap,
+/// but they never sit by an answer.
+fn kept(row: &Row) -> usize {
+    match row {
+        Row::Prose(_) | Row::Note(_) => 0,
+        Row::Comment {
+            reference: CommentRef::Answer(_),
+            ..
+        } => 0,
+        Row::Beside(pair) => kept(&pair.0) + kept(&pair.1),
+        _ => 1,
+    }
 }
 
-/// A row's place among the rows that don't wrap, which a new width or an answer leaves
-/// alone, and whether the row itself wraps.
+/// A row's place among the lines that keep to themselves, and whether the row is all
+/// lines that wrap.
 fn place(rows: &Rows, row: usize) -> (usize, bool) {
-    let before = rows.rows.iter().take(row).filter(|row| !wraps(row)).count();
-    (before, rows.rows.get(row).is_some_and(wraps))
+    let before = rows.rows.iter().take(row).map(kept).sum();
+    (before, rows.rows.get(row).is_some_and(|row| kept(row) == 0))
 }
 
 /// The row at a place again, or the first of the wrapping rows just above it, where a
 /// row of them goes.
 fn row_at(rows: &Rows, (place, wrapping): (usize, bool)) -> usize {
-    let mut row = rows
-        .rows
-        .iter()
-        .enumerate()
-        .filter(|(_, row)| !wraps(row))
-        .nth(place)
-        .map_or(rows.rows.len(), |(at, _)| at);
-    while wrapping && row > 0 && wraps(&rows.rows[row - 1]) {
+    let mut before = 0;
+    let mut row = rows.rows.len();
+    for (at, line) in rows.rows.iter().enumerate() {
+        before += kept(line);
+        if before > place {
+            row = at;
+            break;
+        }
+    }
+    while wrapping && row > 0 && kept(&rows.rows[row - 1]) == 0 {
         row -= 1;
     }
     row.min(rows.rows.len().saturating_sub(1))

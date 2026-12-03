@@ -2719,3 +2719,32 @@ fn a_card_in_split_style_shows_in_its_lines_half() {
         "{screen}"
     );
 }
+
+#[test]
+fn an_answer_beside_a_longer_draft_keeps_the_cursor_on_its_line() {
+    let mut app = app(DiffStyle::Split);
+    app.agent = "claude".into();
+    render(&mut app, 110, 40);
+    move_on(&mut app, SectionKind::Staged, "pub mod b;");
+    ask_on(&mut app, SectionKind::Staged, "pub mod b;", "why");
+    // Three comments on the old side are longer than the answer's two lines, until the
+    // answer comes.
+    for body in ["one", "two", "three"] {
+        move_on(&mut app, SectionKind::Staged, "pub mod b;");
+        app.cursor_old = true;
+        press(&mut app, KeyCode::Char('c'));
+        for character in body.chars() {
+            press(&mut app, KeyCode::Char(character));
+        }
+        press(&mut app, KeyCode::Enter);
+    }
+    move_on(&mut app, SectionKind::Unstaged, "pub mod c;");
+    let id = app.answers[0].id;
+    app.answer(id, Ok("word ".repeat(80)));
+    assert_eq!(
+        app.target_at(app.cursor, false).map(|target| target.text),
+        Some("pub mod c;".to_owned()),
+        "{}",
+        render(&mut app, 110, 40)
+    );
+}
