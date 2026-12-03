@@ -2915,8 +2915,8 @@ fn the_file_filter_keeps_the_files_whose_path_has_its_letters_in_order() {
         "{screen}"
     );
 
-    // Enter keeps the filter, and the files it leaves out are skipped.
     press(&mut app, KeyCode::Enter);
+    assert_eq!(app.rows.item_starts.len(), app.state.files.len());
     let screen = render(&mut app, 110, 30);
     assert!(screen.contains("Filter: SRCRS · 2 of 4"), "{screen}");
     assert_eq!(app.selected, 1);
@@ -2925,14 +2925,12 @@ fn the_file_filter_keeps_the_files_whose_path_has_its_letters_in_order() {
     press(&mut app, KeyCode::Char('n'));
     assert_eq!(app.selected, 2, "README.md is left out");
 
-    // A refresh keeps it, and a filter nothing passes says so.
     app.reload(review());
     assert!(!render(&mut app, 110, 30).contains("README.md"));
     press(&mut app, KeyCode::Char('f'));
     press(&mut app, KeyCode::Char('z'));
     assert!(render(&mut app, 110, 30).contains("No matching files"));
 
-    // Esc clears it.
     press(&mut app, KeyCode::Esc);
     let screen = render(&mut app, 110, 30);
     assert!(

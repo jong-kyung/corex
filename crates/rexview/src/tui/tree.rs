@@ -24,12 +24,11 @@ struct Node<'a> {
 /// Whether `path` passes the file filter `query`, as Codiff's does: the query's letters
 /// in order, ignoring case and the spaces around it.
 pub fn passes(path: &str, query: &str) -> bool {
-    let path = path.to_lowercase();
-    let mut rest = path.chars();
+    let mut rest = path.chars().flat_map(char::to_lowercase);
     query
         .trim()
-        .to_lowercase()
         .chars()
+        .flat_map(char::to_lowercase)
         .all(|letter| rest.any(|other| other == letter))
 }
 
@@ -138,6 +137,7 @@ mod tests {
         );
         let shown: Vec<bool> = paths.iter().map(|path| passes(path, " CoreB ")).collect();
         assert_eq!(shown, [false, true, false, false, false]);
+        assert!(!passes("ab", "ba"), "the letters go in order");
         assert_eq!(
             build(&files, &shown),
             [

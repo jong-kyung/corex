@@ -259,7 +259,6 @@ pub fn build(
     let mut largest = 0;
     for (index, file) in files.iter().enumerate() {
         out.item_starts.push(out.rows.len());
-        // A file the filter leaves out keeps its place among the items, with no rows.
         if shown.get(index) == Some(&false) {
             continue;
         }

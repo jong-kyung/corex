@@ -88,14 +88,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
             draw_composer_hints(frame, app, bottom);
             put_input_cursor(frame, app, diff, row);
         }
-        None if app.filtering => frame.render_widget(
-            Paragraph::new(fit(
-                " Filter files by path · enter keeps it · esc clears it",
-                usize::from(bottom.width),
-            ))
-            .reversed(),
-            bottom,
-        ),
+        None if app.filtering => draw_filter_hints(frame, bottom),
         None => draw_hints(frame, app, bottom),
     }
     if app.show_help {
@@ -329,8 +322,14 @@ fn keep_end(text: &str, cells: usize) -> String {
     std::iter::once('…').chain(kept.into_iter().rev()).collect()
 }
 
-/// The file filter at the top of the file tree: being typed, with the cursor after it, or
-/// kept, with how many files it shows.
+fn draw_filter_hints(frame: &mut Frame, area: Rect) {
+    let hints = " Filter files by path · enter keeps it · esc clears it";
+    frame.render_widget(
+        Paragraph::new(fit(hints, usize::from(area.width))).reversed(),
+        area,
+    );
+}
+
 fn draw_filter(frame: &mut Frame, app: &App, area: Rect) {
     let cells = usize::from(area.width);
     if app.filtering {
@@ -345,10 +344,9 @@ fn draw_filter(frame: &mut Frame, app: &App, area: Rect) {
         return;
     }
     let shown = app
-        .state
-        .files
+        .tree
         .iter()
-        .filter(|file| super::tree::passes(&file.path, &app.filter))
+        .filter(|entry| matches!(entry, Entry::File { .. }))
         .count();
     let total = app.state.files.len();
     let line = format!("Filter: {} · {shown} of {total}", app.filter);
