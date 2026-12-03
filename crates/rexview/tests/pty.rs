@@ -1935,9 +1935,13 @@ fn pasted_lines_go_into_the_text_box() {
     session.send(b"jc");
     session.wait_for("Comment on src/app.rs:1");
     session.send(&paste(b"First line\r\nq"));
-    session.wait_for("First line q");
+    session.wait_for("First line");
     session.send(b"\r");
-    session.wait_for("\u{270e} draft: First line q");
+    let screen = session.wait_for("\u{270e} draft: First line");
+    assert!(
+        screen.contains("┃   q"),
+        "the pasted line break stays: {screen}"
+    );
     session.send(b"q");
     assert!(session.wait_exit().success());
     let output = String::from_utf8_lossy(&session.output_after_exit()).into_owned();

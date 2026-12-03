@@ -25,7 +25,8 @@ use futures_util::StreamExt;
 use ratatui::DefaultTerminal;
 use ratatui::crossterm::event::{
     DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture, Event,
-    KeyEventKind,
+    KeyEventKind, KeyboardEnhancementFlags, PopKeyboardEnhancementFlags,
+    PushKeyboardEnhancementFlags,
 };
 use ratatui::crossterm::execute;
 use ratatui::crossterm::terminal::{
@@ -106,6 +107,7 @@ pub async fn run(
             let mut app = App::new(state, label, style, keymap, mode, None, viewed);
             app.can_regenerate = matches!(narrative, Narrative::Agent(_));
             app.comments_prefix = config.review_comments_prefix.clone();
+            app.author = author(&app.state.root).await;
             if let Some(pull_request) = &app.state.pull_request {
                 let url = pull_request.reference.url();
                 app.set_drafts(Drafts::load(Drafts::default_store(), &url));
@@ -552,6 +554,19 @@ async fn review(
 
 /// Reads the walkthrough file at `path` and applies it to `state`, with Codiff's errors:
 /// for an empty diff, why the changes it was written for are gone.
+/// Who writes comments, as Codiff names them: git's user name, or its email, or else
+/// "Git user".
+async fn author(root: &Path) -> String {
+    for key in ["user.name", "user.email"] {
+        if let Ok(value) = rexview_core::git::git(root, &["config", "--get", key]).await
+            && !value.trim().is_empty()
+        {
+            return value.trim().to_owned();
+        }
+    }
+    "Git user".to_owned()
+}
+
 pub async fn read_walkthrough_file(path: &Path, state: &ReviewState) -> Result<Walkthrough> {
     let text = std::fs::read_to_string(path).context("Could not read walkthrough file")?;
     let input: serde_json::Value =
@@ -571,12 +586,24 @@ pub async fn read_walkthrough_file(path: &Path, state: &ReviewState) -> Result<W
 
 /// Asks the terminal for the mouse, and for pastes marked so their lines can't act as
 /// keys, which ratatui's restoring leaves on.
+/// Takes the mouse and pasted text, and keys told apart where the terminal can, so
+/// shift+enter isn't enter. A terminal that can't ignores the request.
 fn capture_input() -> std::io::Result<()> {
-    execute!(stdout(), EnableMouseCapture, EnableBracketedPaste)
+    execute!(
+        stdout(),
+        EnableMouseCapture,
+        EnableBracketedPaste,
+        PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES)
+    )
 }
 
 fn release_input() -> std::io::Result<()> {
-    execute!(stdout(), DisableMouseCapture, DisableBracketedPaste)
+    execute!(
+        stdout(),
+        PopKeyboardEnhancementFlags,
+        DisableMouseCapture,
+        DisableBracketedPaste
+    )
 }
 
 /// Hands the terminal to `$VISUAL` or `$EDITOR` to edit `text`, and takes it back.

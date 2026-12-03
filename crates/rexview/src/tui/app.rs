@@ -16,7 +16,7 @@ use super::comments::{self, CommentRef, Draft, Drafts, Thread};
 use super::highlight::{Highlighter, Mode, Palette};
 use super::keys::{Action, Keymap};
 use super::narrative::{self, Outline};
-use super::rows::{self, Code, DiffStyle, Row, Rows};
+use super::rows::{self, CardLine, Code, DiffStyle, Row, Rows};
 use super::tree::{self, Entry};
 use super::view;
 use super::viewed::{self, Change, FileMarks, Folds, Marks, Viewed};
@@ -207,6 +207,8 @@ pub struct App {
     /// The agent and model that answer questions, such as `claude sonnet`.
     pub agent: String,
     pub composer: Option<Composer>,
+    /// Who writes comments, as git names them, which Codiff heads the text with.
+    pub author: String,
     /// The pull request's review threads, and the reviewer's drafts.
     pub threads: Vec<Thread>,
     pub drafts: Drafts,
@@ -238,15 +240,22 @@ pub struct App {
 }
 
 /// How many of a row's lines keep to themselves when the width changes or an answer
-/// comes: none for a walkthrough's prose and notes and for answers, which wrap, and
+/// comes: none for a walkthrough's prose and notes, answers, and the text being written,
+/// which wrap, and
 /// otherwise one, or two for cards side by side. A card beside an answer keeps its
 /// line, though the answer moves the row it shares. The file tree's notes don't wrap,
 /// but they never sit by an answer.
 fn kept(row: &Row) -> usize {
     match row {
         Row::Prose(_) | Row::Note(_) => 0,
+        // A draft being edited keeps its place in its text's first line.
         Row::Comment {
-            reference: CommentRef::Answer(_),
+            reference: CommentRef::Input(Some(_)),
+            kind: CardLine::Author,
+            ..
+        } => 1,
+        Row::Comment {
+            reference: CommentRef::Answer(_) | CommentRef::Input(_),
             ..
         } => 0,
         Row::Beside(pair) => kept(&pair.0) + kept(&pair.1),
@@ -342,6 +351,8 @@ impl App {
             drafts: &Drafts::in_memory(),
             answers: &[],
             agent: "",
+            composing: None,
+            author: "",
         };
         comments::attach(&mut rows, &state.files, &code, &cards, true);
         let mut app = Self {
@@ -393,6 +404,7 @@ impl App {
             viewed_error: None,
             agent: String::new(),
             composer: None,
+            author: "Git user".to_owned(),
             threads,
             drafts: Drafts::in_memory(),
             external_edit: None,
@@ -445,6 +457,7 @@ impl App {
         // The questions stay, since their answers may still be on their way, and so do the
         // drafts, which may sit on lines the new diff still has.
         next.agent = std::mem::take(&mut self.agent);
+        next.author = std::mem::take(&mut self.author);
         next.comments_prefix = self.comments_prefix.take();
         next.to_copy = self.to_copy.take();
         next.upgrade = self.upgrade.take();
@@ -544,22 +557,35 @@ impl App {
     }
 
     pub fn open_composer(&mut self, purpose: Purpose, title: String, text: String) {
+        let inline = !matches!(purpose, Purpose::ReviewBody(_));
         self.composer = Some(Composer {
             purpose,
             title,
             text,
         });
+        self.show_composing(inline);
     }
 
-    /// Takes pasted text into the text box, on one line as the box shows it and without
-    /// control characters other than tabs, as typing gives it. Pasted anywhere else, it
-    /// does nothing, so its letters can't act as keys.
+    /// Builds the rows again around the text being written, which shows under its line,
+    /// unless it is a review's summary, which has nowhere else to go than the bottom.
+    fn show_composing(&mut self, inline: bool) {
+        if inline {
+            self.rebuild_keeping_lines();
+        }
+    }
+
+    /// Takes pasted text into the text box, without control characters other than tabs
+    /// and line breaks, as typing gives it. Pasted anywhere else, it does nothing, so its
+    /// letters can't act as keys.
     pub fn paste(&mut self, text: &str) {
         if let Some(composer) = &mut self.composer {
-            let line = text.replace("\r\n", " ").replace(['\r', '\n'], " ");
-            composer
-                .text
-                .extend(line.chars().filter(|c| *c == '\t' || !c.is_control()));
+            let text = text.replace("\r\n", "\n").replace('\r', "\n");
+            composer.text.extend(
+                text.chars()
+                    .filter(|c| matches!(c, '\t' | '\n') || !c.is_control()),
+            );
+            let inline = !matches!(composer.purpose, Purpose::ReviewBody(_));
+            self.show_composing(inline);
         }
     }
 
@@ -568,8 +594,17 @@ impl App {
         let Some(composer) = &mut self.composer else {
             return;
         };
+        let inline = !matches!(composer.purpose, Purpose::ReviewBody(_));
         match key.code {
             KeyCode::Esc => self.composer = None,
+            // Alt+enter breaks the line too, where the terminal can't tell shift+enter.
+            KeyCode::Enter
+                if key
+                    .modifiers
+                    .intersects(KeyModifiers::SHIFT | KeyModifiers::ALT) =>
+            {
+                composer.text.push('\n')
+            }
             // A review's summary may be empty.
             KeyCode::Enter
                 if !composer.text.trim().is_empty()
@@ -588,8 +623,9 @@ impl App {
             {
                 composer.text.push(character);
             }
-            _ => {}
+            _ => return,
         }
+        self.show_composing(inline);
     }
 
     /// Takes the answer to question `id`, unless a newer question replaced it or its card
@@ -1022,6 +1058,11 @@ impl App {
             drafts: &self.drafts,
             answers: &self.answers,
             agent: &self.agent,
+            composing: self
+                .composer
+                .as_ref()
+                .map(|composer| (&composer.purpose, composer.text.as_str())),
+            author: &self.author,
         };
         comments::attach(rows, &self.state.files, &self.code, &cards, tree);
     }
@@ -1145,7 +1186,7 @@ impl App {
     fn draft_at_cursor(&self) -> Option<u64> {
         match self.comment_at_cursor()? {
             CommentRef::Draft(id) => Some(id),
-            CommentRef::Thread(_) | CommentRef::Answer(_) => None,
+            CommentRef::Thread(_) | CommentRef::Answer(_) | CommentRef::Input(_) => None,
         }
     }
 
@@ -1281,8 +1322,8 @@ impl App {
                     .join("\n\n");
                 Some((format!("{}:{}", first.path, first.line), body))
             }
-            // An answer shows in full already.
-            CommentRef::Answer(_) => None,
+            // An answer and the text being written show in full already.
+            CommentRef::Answer(_) | CommentRef::Input(_) => None,
         }
     }
 

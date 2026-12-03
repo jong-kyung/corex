@@ -84,6 +84,10 @@ pub enum CardLine {
     Question,
     Code,
     Answer(Vec<Part>),
+    /// Who writes the text being written, at the top of its card.
+    Author,
+    /// A line of the text being written.
+    Input,
 }
 
 /// A hunk line with its syntax colors and the words that changed against its pair.

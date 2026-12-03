@@ -92,7 +92,7 @@ rexview keeps every walkthrough it receives, so the same review with the same se
 
 ### Asking the agent
 
-Press `a` to ask the agent about the line under the cursor, or click a line of code. Type the question and press Enter. The agent answers from the file's changes and the list of changed files, and the question and its answer show under the line, as in Codiff, with the answer's markdown shown: code, bold and italic text, headings, lists, quotes, and code blocks. Each line keeps its last question until rexview quits, `d` on the answer deletes it, or the line's number or code changes, and asking about the line again replaces it once the answer is in. Questions about different lines can wait at once. `A` goes to the last answer.
+Press `a` to ask the agent about the line under the cursor, or click a line of code. Type the question under the line and press Enter. The agent answers from the file's changes and the list of changed files, and the question and its answer show under the line, as in Codiff, with the answer's markdown shown: code, bold and italic text, headings, lists, quotes, and code blocks. Each line keeps its last question until rexview quits, `d` on the answer deletes it, or the line's number or code changes, and asking about the line again replaces it once the answer is in. Questions about different lines can wait at once. `A` goes to the last answer.
 
 ### Marking files viewed
 
@@ -127,7 +127,7 @@ You can write comments as drafts, which rexview keeps until you send them:
 | `P` | Send the draft under the cursor as a comment now |
 | `S` | Submit a review with every draft |
 
-rexview asks for a comment's text in a box at the bottom of the screen.
+A comment is written under its line, in split style in that line's half, and an edited draft is written in its place, as on GitHub. The text is headed by your name as git knows it, `user.name` or else `user.email`, as in Codiff. Enter adds the comment, Shift+Enter starts a new line, and Esc cancels. Where the terminal can't tell Shift+Enter from Enter, Alt+Enter starts a new line too. A review's summary is written in a box at the bottom of the screen.
 
 `S` asks whether the review comments, approves, or requests changes, and then for a summary, which may be empty. Every draft that still fits its line goes with the review. A draft whose line is gone from the pull request shows under its file as outdated, and it stays behind until you edit or delete it. Once GitHub has the comments, rexview clears their drafts and reads the pull request again to show them.
 
@@ -226,7 +226,7 @@ Key bindings go in the `keys` object of the same file. The format follows [herdr
 }
 ```
 
-A key is a character or a key name such as `enter`, `tab`, `down`, `pagedown`, or `f5`, with optional `ctrl`, `alt`, `shift`, or `cmd` modifiers joined by `+`. A capital letter means Shift. Press `?` in rexview to see every action and its keys, all of which can be rebound. A few keys stay fixed: Ctrl-C always quits, the question box takes Enter to ask, Esc to cancel, and Backspace to erase, and any key other than `move_down` and `move_up` closes a popup.
+A key is a character or a key name such as `enter`, `tab`, `down`, `pagedown`, or `f5`, with optional `ctrl`, `alt`, `shift`, or `cmd` modifiers joined by `+`. A capital letter means Shift. Press `?` in rexview to see every action and its keys, all of which can be rebound. A few keys stay fixed: Ctrl-C always quits, text being written takes Enter to finish, Shift+Enter or Alt+Enter for a new line, Esc to cancel, and Backspace to erase, and any key other than `move_down` and `move_up` closes a popup.
 
 ### Files and environment variables
 
