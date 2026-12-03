@@ -621,12 +621,21 @@ pub fn attach(rows: &mut Rows, files: &[ChangedFile], code: &Code, cards: &Cards
     if comments.is_empty() && drafts.drafts.is_empty() && answers.is_empty() {
         return;
     }
-    // Answers wrap to the diff less the card's bar, or to a guess before the first frame.
-    let width = match rows.wrap_width {
+    // Answers wrap to the diff, or in split style to their line's half, less the card's
+    // bar, or to a guess before the first frame.
+    let full = match rows.wrap_width {
         0 => 80,
         width => usize::from(width),
     };
-    let width = width.saturating_sub(super::text::width(CARD_BAR)).max(1);
+    let width = |old_side: Option<bool>| {
+        let half = full.saturating_sub(1) / 2;
+        let cells = match old_side {
+            None => full,
+            Some(true) => half,
+            Some(false) => full.saturating_sub(half + 1),
+        };
+        cells.saturating_sub(super::text::width(CARD_BAR)).max(1)
+    };
     // Whether each draft fits its lines, decided once, so a draft goes either under its
     // line or with its file as outdated, and sending it agrees.
     let file_at: HashMap<&str, usize> = files
@@ -685,7 +694,7 @@ pub fn attach(rows: &mut Rows, files: &[ChangedFile], code: &Code, cards: &Cards
     }
 
     // Then where each card goes: under the first row with its line.
-    let mut under: HashMap<usize, Vec<CommentRef>> = HashMap::new();
+    let mut under: HashMap<usize, Vec<(CommentRef, Option<bool>)>> = HashMap::new();
     let mut placed: HashSet<CommentRef> = HashSet::new();
     let mut file: Option<usize> = None;
     let mut section: Option<SectionKind> = None;
@@ -710,6 +719,7 @@ pub fn attach(rows: &mut Rows, files: &[ChangedFile], code: &Code, cards: &Cards
             continue;
         };
         for (old_side, line, text) in row_lines(row) {
+            let side = matches!(row, Row::Pair(..)).then_some(old_side);
             let comments = by_line.get(&(path, old_side, line)).into_iter().flatten();
             let sectioned = by_section
                 .get(&(path, old_side, line))
@@ -719,7 +729,7 @@ pub fn attach(rows: &mut Rows, files: &[ChangedFile], code: &Code, cards: &Cards
                 .map(|&(reference, code, _)| (reference, code));
             for (reference, code) in comments.copied().chain(sectioned) {
                 if code.is_none_or(|code| code == text) && placed.insert(reference) {
-                    under.entry(index).or_default().push(reference);
+                    under.entry(index).or_default().push((reference, side));
                 }
             }
         }
@@ -733,8 +743,12 @@ pub fn attach(rows: &mut Rows, files: &[ChangedFile], code: &Code, cards: &Cards
     };
 
     // Then the rows with the cards among them.
-    let push_lines = |rows: &mut Vec<Row>, reference: CommentRef, outdated: &Option<String>| {
-        for (index, (text, kind)) in card(cards, reference, width).into_iter().enumerate() {
+    let push_lines = |rows: &mut Vec<Row>,
+                      reference: CommentRef,
+                      outdated: &Option<String>,
+                      old_side: Option<bool>| {
+        let lines = card(cards, reference, width(old_side));
+        for (index, (text, kind)) in lines.into_iter().enumerate() {
             let text = match (outdated, index) {
                 (Some(note), 0) => format!("{text}  ({note})"),
                 _ => text,
@@ -744,15 +758,19 @@ pub fn attach(rows: &mut Rows, files: &[ChangedFile], code: &Code, cards: &Cards
                 text,
                 kind,
                 outdated: outdated.is_some(),
+                old_side,
             });
         }
     };
-    let push_card = |rows: &mut Vec<Row>, reference: CommentRef, outdated: Option<String>| {
-        push_lines(rows, reference, &outdated);
+    let push_card = |rows: &mut Vec<Row>,
+                     reference: CommentRef,
+                     outdated: Option<String>,
+                     old_side: Option<bool>| {
+        push_lines(rows, reference, &outdated, old_side);
         if let CommentRef::Draft(id) = reference
             && let Some(asked) = answers.iter().find(|asked| asked.draft == Some(id))
         {
-            push_lines(rows, CommentRef::Answer(asked.id), &None);
+            push_lines(rows, CommentRef::Answer(asked.id), &None, old_side);
         }
     };
     let old_rows = std::mem::take(&mut rows.rows);
@@ -765,7 +783,12 @@ pub fn attach(rows: &mut Rows, files: &[ChangedFile], code: &Code, cards: &Cards
             .filter(|draft| !in_review.contains(draft.path.as_str()))
         {
             let note = format!("outdated, {}", draft.label());
-            push_card(&mut rows.rows, CommentRef::Draft(draft.id), Some(note));
+            push_card(
+                &mut rows.rows,
+                CommentRef::Draft(draft.id),
+                Some(note),
+                None,
+            );
         }
     }
     for (index, row) in old_rows.into_iter().enumerate() {
@@ -781,11 +804,12 @@ pub fn attach(rows: &mut Rows, files: &[ChangedFile], code: &Code, cards: &Cards
                     &mut rows.rows,
                     CommentRef::Draft(draft.id),
                     Some("outdated".into()),
+                    None,
                 );
             }
         }
-        for reference in under.remove(&index).unwrap_or_default() {
-            push_card(&mut rows.rows, reference, None);
+        for (reference, old_side) in under.remove(&index).unwrap_or_default() {
+            push_card(&mut rows.rows, reference, None, old_side);
         }
     }
     for start in rows

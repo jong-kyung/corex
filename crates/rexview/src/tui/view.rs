@@ -429,11 +429,18 @@ fn row_line(app: &App, row: &Row, width: usize) -> Line<'static> {
             reference,
             text,
             kind,
+            old_side,
             ..
         } => {
-            let line = || Line::from(fit(&format!("{CARD_BAR}{text}"), width));
+            let half = width.saturating_sub(1) / 2;
+            let cells = match old_side {
+                None => width,
+                Some(true) => half,
+                Some(false) => width.saturating_sub(half + 1),
+            };
+            let line = || Line::from(fit(&format!("{CARD_BAR}{text}"), cells));
             let bar = || Span::raw(CARD_BAR).cyan();
-            match reference {
+            let card = match reference {
                 CommentRef::Draft(_) => line().yellow(),
                 CommentRef::Thread(_) => line().italic(),
                 CommentRef::Answer(id) => {
@@ -451,7 +458,31 @@ fn row_line(app: &App, row: &Row, width: usize) -> Line<'static> {
                         (CardLine::Text, _) => line(),
                     }
                 }
+            };
+            // In split style a card shows in its line's half, as GitHub's does.
+            let Some(old_side) = old_side else {
+                return card;
+            };
+            let style = card.style;
+            let mut spans: Vec<Span> = card
+                .spans
+                .into_iter()
+                .map(|span| {
+                    let patched = style.patch(span.style);
+                    span.style(patched)
+                })
+                .collect();
+            let blank = |cells: usize| Span::raw(" ".repeat(cells));
+            if !old_side {
+                spans.insert(0, blank(half));
+                spans.insert(1, Span::raw("│").dim());
+            } else {
+                // An answer's line may be short of the half.
+                let used: usize = spans.iter().map(|span| span.width()).sum();
+                spans.push(blank(half.saturating_sub(used)));
+                spans.push(Span::raw("│").dim());
             }
+            Line::from(spans)
         }
         Row::Skipped(count) => {
             let unit = if *count == 1 { "line" } else { "lines" };
@@ -501,8 +532,16 @@ fn draw_cursor(frame: &mut Frame, app: &App, area: Rect) {
         Some(Row::Line(_)) => (area.x, 2 * numbers + 1),
         Some(Row::Pair(..)) if app.cursor_old => (area.x, numbers),
         Some(Row::Pair(..)) => (area.x + area.width.saturating_sub(1) / 2 + 1, numbers),
-        _ => {
-            let cell = &mut frame.buffer_mut()[(area.x, y)];
+        row => {
+            let right = area.x + area.width.saturating_sub(1) / 2 + 1;
+            let x = match row {
+                Some(Row::Comment {
+                    old_side: Some(false),
+                    ..
+                }) => right.min(area.right().saturating_sub(1)),
+                _ => area.x,
+            };
+            let cell = &mut frame.buffer_mut()[(x, y)];
             if cell.symbol() == " " {
                 cell.set_symbol("▌");
             } else {

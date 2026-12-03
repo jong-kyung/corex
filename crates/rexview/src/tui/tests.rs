@@ -2208,7 +2208,7 @@ fn an_answer_coming_in_above_the_cursor_leaves_it_on_its_line() {
 fn move_on(app: &mut App, kind: SectionKind, text: &str) {
     let row = (0..app.rows.rows.len())
         .find(|&row| {
-            matches!(&app.rows.rows[row], Row::Line(code) if code.line.text == text)
+            matches!(&app.rows.rows[row], Row::Line(code) | Row::Pair(_, Some(code)) if code.line.text == text)
                 && app.target_at(row, false).is_some_and(|target| {
                     let file = app.state.files.iter().find(|file| file.path == target.path);
                     file.is_some_and(|file| file.sections[target.section].kind == kind)
@@ -2652,4 +2652,64 @@ fn a_copied_comment_whose_line_changed_leaves_out_the_new_code() {
     press(&mut app, KeyCode::Char('Y'));
     let copied = app.to_copy.clone().unwrap();
     assert!(!copied.contains("+   2 | pub mod z;"), "{copied}");
+}
+
+#[test]
+fn a_card_in_split_style_shows_in_its_lines_half() {
+    let mut app = app(DiffStyle::Split);
+    app.agent = "claude".into();
+    let width = 110;
+    render(&mut app, width, 40);
+    let comment = |app: &mut App, body: &str| {
+        press(app, KeyCode::Char('c'));
+        for character in body.chars() {
+            press(app, KeyCode::Char(character));
+        }
+        press(app, KeyCode::Enter);
+    };
+    move_on(&mut app, SectionKind::Staged, "pub mod b;");
+    comment(&mut app, "new side");
+    app.cursor_old = true;
+    comment(&mut app, "old side");
+    ask_on(
+        &mut app,
+        SectionKind::Staged,
+        "pub mod b;",
+        "a question long enough that it wraps to the half of the diff it is in",
+    );
+    let screen = render(&mut app, width, 40);
+    let row = |text: &str| screen.lines().find(|line| line.contains(text)).unwrap();
+    let column = |line: &str, mark: char| line.chars().position(|c| c == mark).unwrap();
+    let last = |line: &str, mark: char| {
+        line.chars().count() - 1 - line.chars().rev().position(|c| c == mark).unwrap()
+    };
+    let divider = last(row("-pub mod a;"), '│');
+    let (new, old) = (row("new side"), row("old side"));
+    assert!(column(new, '┃') > divider, "{screen}");
+    assert!(
+        column(old, '┃') < divider && last(old, '│') == divider,
+        "{screen}"
+    );
+    // The question is on the old side too, and wraps to its half.
+    let question = row("claude · a question");
+    assert!(
+        column(question, '┃') < divider && last(question, '│') == divider,
+        "{screen}"
+    );
+    assert!(!question.contains("half of the diff"), "{screen}");
+
+    // The cursor on a card marks the card's half.
+    let card = app
+        .rows
+        .rows
+        .iter()
+        .position(|row| matches!(row, Row::Comment { text, .. } if text.contains("new side")))
+        .unwrap();
+    move_to(&mut app, card);
+    let screen = render(&mut app, width, 40);
+    let new = screen
+        .lines()
+        .find(|line| line.contains("new side"))
+        .unwrap();
+    assert_eq!(column(new, '▌'), divider + 1, "{screen}");
 }

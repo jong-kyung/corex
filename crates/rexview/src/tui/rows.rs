@@ -58,6 +58,8 @@ pub enum Row {
         kind: CardLine,
         /// Whether a draft's line is gone from the pull request.
         outdated: bool,
+        /// In split style, the side of the line the card is under, whose half it shows in.
+        old_side: Option<bool>,
     },
 }
 
