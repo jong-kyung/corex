@@ -1536,16 +1536,7 @@ fn drafts_are_written_edited_asked_about_and_deleted() {
 }
 
 #[test]
-fn comments_need_a_pull_request_and_lost_drafts_say_so() {
-    let mut app = app(DiffStyle::Unified);
-    render(&mut app, 110, 30);
-    while app.target_at(app.cursor, false).is_none() {
-        press(&mut app, KeyCode::Char('j'));
-    }
-    press(&mut app, KeyCode::Char('c'));
-    assert!(app.composer.is_none());
-    assert!(render(&mut app, 110, 30).contains("Comments are for pull requests."));
-
+fn a_draft_on_a_line_the_diff_no_longer_shows_says_so() {
     // A draft on a line the diff no longer shows sits under its file's header.
     let mut app = pull_request_app(Vec::new());
     let mut drafts = super::comments::Drafts::in_memory();
@@ -2465,4 +2456,105 @@ fn locate(buffer: &ratatui::buffer::Buffer, needle: &str) -> (u16, u16) {
                 .map(|at| (line[..at].chars().count() as u16, y))
         })
         .unwrap_or_else(|| panic!("{needle} isn't on screen"))
+}
+
+#[test]
+fn a_local_review_takes_comments_and_copies_them_for_an_agent() {
+    let mut app = app(DiffStyle::Unified);
+    render(&mut app, 110, 40);
+    let comment = |app: &mut App, kind: SectionKind, line: &str, body: &str| {
+        move_on(app, kind, line);
+        press(app, KeyCode::Char('c'));
+        assert!(
+            app.composer.is_some(),
+            "c writes a comment on a local review"
+        );
+        for character in body.chars() {
+            press(app, KeyCode::Char(character));
+        }
+        press(app, KeyCode::Enter);
+    };
+    comment(
+        &mut app,
+        SectionKind::Unstaged,
+        "    println!(\"hello\");",
+        "Why louder?",
+    );
+    comment(&mut app, SectionKind::Staged, "pub mod b;", "Keep a?");
+    assert!(render(&mut app, 110, 40).contains("✎ draft: Why louder?"));
+
+    // GitHub takes comments only on a pull request.
+    let card = app
+        .rows
+        .rows
+        .iter()
+        .position(|row| {
+            matches!(
+                row,
+                Row::Comment {
+                    reference: super::comments::CommentRef::Draft(_),
+                    ..
+                }
+            )
+        })
+        .unwrap();
+    move_to(&mut app, card);
+    press(&mut app, KeyCode::Char('P'));
+    assert_eq!(
+        app.notice.as_deref(),
+        Some("Comments go to GitHub only on a pull request. Y copies them.")
+    );
+    press(&mut app, KeyCode::Char('S'));
+    assert_eq!(
+        app.notice.as_deref(),
+        Some("Reviews are for pull requests.")
+    );
+
+    press(&mut app, KeyCode::Char('Y'));
+    assert_eq!(app.notice.as_deref(), Some("Copied 2 comments."));
+    let expected = "# Address these Review Comments
+
+1. **src/lib.rs** (New line 1)
+
+   ```diff
+   @@ -1 +1 @@
+   -   1 | pub mod a;
+   +   1 | pub mod b;
+   ```
+
+   Keep a?
+
+2. **src/main.rs** (New line 2)
+
+   ```diff
+   @@ -1,4 +1,4 @@
+     1/1 | fn main() {
+   -   2 |     println!(\"hi\");
+   +   2 |     println!(\"hello\");
+   +   3 |     run();
+     3/4 | }
+     4/5 | 
+   ```
+
+   Why louder?";
+    assert_eq!(app.clipboard.as_deref(), Some(expected));
+
+    app.clipboard = None;
+    app.comments_prefix = Some(String::new());
+    press(&mut app, KeyCode::Char('Y'));
+    assert!(
+        app.clipboard
+            .as_deref()
+            .unwrap()
+            .starts_with("1. **src/lib.rs**")
+    );
+}
+
+#[test]
+fn copying_without_comments_says_so() {
+    let mut app = app(DiffStyle::Unified);
+    render(&mut app, 110, 30);
+    press(&mut app, KeyCode::Char('Y'));
+    assert!(app.clipboard.is_none());
+    assert_eq!(app.notice.as_deref(), Some("No comments to copy."));
 }

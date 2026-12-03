@@ -2183,3 +2183,34 @@ fn install_adds_the_skill_when_asked_in_a_terminal() {
             .contains("rexview --walkthrough-guide")
     );
 }
+
+#[test]
+fn copied_comments_reach_the_clipboard_through_the_terminal() {
+    use base64::Engine;
+    let repo = review();
+    let mut session = Session::start(&repo, &[], None);
+    session.wait_for("fn top() {}");
+    session.send(b"jc");
+    session.wait_for("Comment on src/app.rs:");
+    session.send(b"Why?\r");
+    session.wait_for("draft: Why?");
+    session.send(b"Y");
+    session.wait_for("Copied 1 comment.");
+    session.send(b"q");
+    assert!(session.wait_exit().success());
+    let output = String::from_utf8_lossy(&session.output_after_exit()).into_owned();
+    let encoded = output
+        .split("\x1b]52;c;")
+        .nth(1)
+        .and_then(|rest| rest.split('\x07').next())
+        .expect("OSC 52");
+    let copied = base64::engine::general_purpose::STANDARD
+        .decode(encoded)
+        .unwrap();
+    let copied = String::from_utf8(copied).unwrap();
+    assert!(
+        copied.starts_with("# Address these Review Comments\n\n1. **src/app.rs**"),
+        "{copied}"
+    );
+    assert!(copied.ends_with("\n\n   Why?"), "{copied}");
+}

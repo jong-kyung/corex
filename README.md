@@ -131,6 +131,27 @@ In Rex, rexview asks for a comment's text in Rex's command palette, which takes 
 
 `S` asks whether the review comments, approves, or requests changes, and then for a summary, which may be empty. Every draft that still fits its line goes with the review. A draft whose line is gone from the pull request shows under its file as outdated, and it stays behind until you edit or delete it. Once GitHub has the comments, rexview clears their drafts and reads the pull request again to show them.
 
+### Comments for an agent
+
+Any review takes comments too, not only a pull request's. Write them with the keys above, and press `Y` to copy them all as markdown for the agent that made the change, as Codiff copies a review's comments. Each comes with where it is and the diff around it:
+
+````markdown
+# Address these Review Comments
+
+1. **src/app.rs** (New line 11)
+
+   ```diff
+   @@ -10,2 +10,3 @@ fn main() {
+    10/10 |     let config = load();
+   +  11 |     let value = parse().unwrap();
+    11/12 |     run(value);
+   ```
+
+   This unwrap panics on bad input. Handle it.
+````
+
+rexview copies through the terminal, with OSC 52, so the text reaches the clipboard of the computer in front of you even when Rex runs on another. A review's own comments stay only until rexview quits, as in Codiff, so copy them first. On a pull request, `Y` copies the drafts as well, and `P` and `S` still send them to GitHub. The `review_comments_prefix` setting changes the heading, and an empty one leaves it out.
+
 ## Opening rexview in Rex
 
 `rexview install` adds an action to Rex that opens rexview over the current window with shift+cmd+r and closes it again with the same key. It asks what to review in the command palette, where nothing means the local changes and the words are read as a shell reads them, so `"/tmp/my repo"` stays one path, and starts in the directory of the focused terminal. When the palette can't ask, it opens the local changes. A rexview that fails within a minute, such as outside a repository, keeps its terminal open so the error can be read.
@@ -183,6 +204,7 @@ rexview reads settings from `config.jsonc` in `$XDG_CONFIG_HOME/rexview`, or in 
   // "model": "gpt-5.5",      // the agent's model
   // "effort": "high",        // the agent's reasoning effort, or Pi's thinking level
   // "walkthrough_prompt": "Write in Korean.",
+  // "review_comments_prefix": "# Address these Review Comments",
 }
 ```
 

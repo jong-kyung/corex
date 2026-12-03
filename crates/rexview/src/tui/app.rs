@@ -241,6 +241,10 @@ pub struct App {
     /// The summary of a review GitHub refused, to start the next try with.
     pub review_summary: String,
     pub answers: Vec<Asked>,
+    /// Text to put on the clipboard, which the event loop sends to the terminal.
+    pub clipboard: Option<String>,
+    /// What heads copied comments, from the settings.
+    pub comments_prefix: Option<String>,
     /// The questions no agent has taken yet, by id.
     pub to_ask: Vec<u64>,
     questions: u64,
@@ -415,6 +419,8 @@ impl App {
             send_error: None,
             review_summary: String::new(),
             answers: Vec::new(),
+            clipboard: None,
+            comments_prefix: None,
             to_ask: Vec::new(),
             questions: 0,
             mode,
@@ -451,6 +457,7 @@ impl App {
         // The questions stay, since their answers may still be on their way, and so do the
         // drafts, which may sit on lines the new diff still has.
         next.agent = std::mem::take(&mut self.agent);
+        next.comments_prefix = self.comments_prefix.take();
         next.rex_palette = self.rex_palette;
         next.upgrade = self.upgrade.take();
         next.sending = self.sending;
@@ -1681,9 +1688,8 @@ impl App {
                     None => self.ask_line(target),
                 }
             }
-            Action::Comment => match (&self.state.pull_request, self.selected_lines()) {
-                (None, _) => self.notice = Some("Comments are for pull requests.".to_owned()),
-                (Some(_), Some((last, first))) => {
+            Action::Comment => match self.selected_lines() {
+                Some((last, first)) => {
                     let label = match &first {
                         Some(first) if first.line != last.line => {
                             format!("{}:{}-{}", last.path, first.line, last.line)
@@ -1694,7 +1700,7 @@ impl App {
                     let title = format!("Comment on {label}");
                     self.request_input(Purpose::NewDraft(last, first), title, String::new());
                 }
-                (Some(_), None) => {
+                None => {
                     if self.selection.take().is_some() {
                         self.notice = Some("A comment's lines stay within one hunk.".to_owned());
                     }
@@ -1709,6 +1715,11 @@ impl App {
                 };
             }
             Action::SendComment => match self.draft_at_cursor() {
+                Some(_) if self.state.pull_request.is_none() => {
+                    self.notice = Some(
+                        "Comments go to GitHub only on a pull request. Y copies them.".to_owned(),
+                    )
+                }
                 _ if self.sending => self.notice = Some("Still sending.".to_owned()),
                 Some(_) if self.outdated_at_cursor() => {
                     self.notice = Some("This draft's line is gone; edit or delete it.".to_owned())
@@ -1721,6 +1732,24 @@ impl App {
                 Some(_) if self.sending => self.notice = Some("Still sending.".to_owned()),
                 Some(_) => self.choose_review(),
             },
+            Action::CopyComments => {
+                let prefix = self.comments_prefix.as_deref();
+                match comments::review_comments(&self.state.files, &self.code, &self.drafts, prefix)
+                {
+                    Some(markdown) => {
+                        let count = self
+                            .drafts
+                            .drafts
+                            .iter()
+                            .filter(|draft| !draft.body.trim().is_empty())
+                            .count();
+                        let unit = if count == 1 { "comment" } else { "comments" };
+                        self.notice = Some(format!("Copied {count} {unit}."));
+                        self.clipboard = Some(markdown);
+                    }
+                    None => self.notice = Some("No comments to copy.".to_owned()),
+                }
+            }
             Action::EditComment => {
                 if let Some(draft) = self.draft_at_cursor().and_then(|id| self.drafts.get(id)) {
                     let title = format!("Edit the comment on {}", draft.label());

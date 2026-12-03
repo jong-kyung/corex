@@ -401,6 +401,131 @@ pub fn fits(code: &Code, at: usize, draft: &Draft) -> bool {
     })
 }
 
+/// The drafts as markdown for an agent to address, as Codiff copies a review's comments:
+/// each with where it is and the diff around it, in the files' order. `prefix` heads it,
+/// with Codiff's heading when there is none and no heading when it is empty.
+pub fn review_comments(
+    files: &[ChangedFile],
+    code: &Code,
+    drafts: &Drafts,
+    prefix: Option<&str>,
+) -> Option<String> {
+    let mut written: Vec<&Draft> = drafts
+        .drafts
+        .iter()
+        .filter(|draft| !draft.body.trim().is_empty())
+        .collect();
+    if written.is_empty() {
+        return None;
+    }
+    // A draft whose file left the review comes first, as Codiff sorts it.
+    let place = |draft: &Draft| files.iter().position(|file| file.path == draft.path);
+    written.sort_by_key(|draft| (place(draft), draft.line, draft.id));
+    let indent = |text: &str| {
+        text.split('\n')
+            .map(|line| format!("   {line}"))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    let items: Vec<String> = written
+        .iter()
+        .enumerate()
+        .map(|(index, draft)| {
+            let excerpt = excerpt(files, code, draft);
+            let mut fence = "```".to_owned();
+            while excerpt.contains(&fence) {
+                fence.push('`');
+            }
+            let block = format!("{fence}diff\n{excerpt}\n{fence}");
+            format!(
+                "{}. **{}** ({})\n\n{}\n\n{}",
+                index + 1,
+                draft.path,
+                location(draft),
+                indent(&block),
+                indent(draft.body.trim())
+            )
+        })
+        .collect();
+    let heading = match prefix {
+        None => "# Address these Review Comments\n\n".to_owned(),
+        Some("") => String::new(),
+        Some(prefix) => format!("{prefix}\n\n"),
+    };
+    Some(format!("{heading}{}", items.join("\n\n")))
+}
+
+/// Where a draft is, such as "New line 12" or "Old line 3 to New line 5".
+fn location(draft: &Draft) -> String {
+    let side = |old: bool| if old { "Old" } else { "New" };
+    match draft.start_line {
+        Some(start) if (start, draft.start_old_side) != (draft.line, draft.old_side) => {
+            match draft.start_old_side == draft.old_side {
+                true => format!("{} lines {start}-{}", side(draft.old_side), draft.line),
+                false => format!(
+                    "{} line {start} to {} line {}",
+                    side(draft.start_old_side),
+                    side(draft.old_side),
+                    draft.line
+                ),
+            }
+        }
+        _ => format!("{} line {}", side(draft.old_side), draft.line),
+    }
+}
+
+/// The hunk's lines from three before a draft's lines to three after them, each with
+/// its sign and number, under the hunk's own first line. A draft whose lines the diff
+/// doesn't have gets its file's summary or patch instead.
+fn excerpt(files: &[ChangedFile], code: &Code, draft: &Draft) -> String {
+    let at = files.iter().position(|file| file.path == draft.path);
+    let on = |code_line: &CodeLine, old: bool, line: u32| {
+        anchors(&code_line.line, old).is_some_and(|(_, number)| number == line)
+    };
+    for hunk in at.into_iter().flat_map(|at| hunks(code, at)) {
+        let lines = &hunk.lines;
+        let Some(end) = lines
+            .iter()
+            .position(|code_line| on(code_line, draft.old_side, draft.line))
+        else {
+            continue;
+        };
+        let start = draft
+            .start_line
+            .and_then(|start| {
+                lines
+                    .iter()
+                    .position(|code_line| on(code_line, draft.start_old_side, start))
+            })
+            .unwrap_or(end);
+        let from = start.min(end).saturating_sub(3);
+        let to = (start.max(end) + 4).min(lines.len());
+        let number =
+            |number: Option<u32>| number.map(|number| number.to_string()).unwrap_or_default();
+        let shown = lines[from..to].iter().map(|code_line| {
+            let line = &code_line.line;
+            let (sign, number) = match line.kind {
+                LineKind::Added => ('+', number(line.new)),
+                LineKind::Deleted => ('-', number(line.old)),
+                LineKind::Context => (' ', format!("{}/{}", number(line.old), number(line.new))),
+            };
+            format!("{sign}{number:>4} | {}", line.text)
+        });
+        let header = Some(hunk.header.trim().to_owned()).filter(|header| !header.is_empty());
+        return header
+            .into_iter()
+            .chain(shown)
+            .collect::<Vec<_>>()
+            .join("\n");
+    }
+    let section = at.and_then(|at| files[at].sections.first());
+    section
+        .and_then(|section| section.summary.clone())
+        .or_else(|| section.map(|section| section.patch.trim().to_owned()))
+        .filter(|text| !text.is_empty())
+        .unwrap_or_else(|| "No patch context available.".to_owned())
+}
+
 /// The drafts that fit their lines in the review, which are the ones that can be sent.
 pub fn sendable<'a>(files: &[ChangedFile], code: &Code, drafts: &'a Drafts) -> Vec<&'a Draft> {
     drafts

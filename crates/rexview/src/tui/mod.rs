@@ -108,6 +108,7 @@ pub async fn run(
             let mut app = App::new(state, label, style, keymap, mode, None, viewed);
             app.can_regenerate = matches!(narrative, Narrative::Agent(_));
             app.rex_palette = palette::available();
+            app.comments_prefix = config.review_comments_prefix.clone();
             if let Some(pull_request) = &app.state.pull_request {
                 let url = pull_request.reference.url();
                 app.set_drafts(Drafts::load(Drafts::default_store(), &url));
@@ -559,6 +560,9 @@ async fn review(
             let previous = app.walkthrough.clone();
             session.generation = Some(generate(app, generator, previous.as_ref()));
         }
+        if let Some(text) = app.clipboard.take() {
+            copy(&text);
+        }
         // Synchronized output shows each frame at once instead of line by line.
         execute!(stdout(), BeginSynchronizedUpdate)?;
         let drawn = terminal.draw(|frame| view::draw(frame, app));
@@ -704,6 +708,15 @@ fn generate(app: &mut App, generator: &Generator, previous: Option<&Walkthrough>
         started: Instant::now(),
     });
     generator.start(&app.state, previous)
+}
+
+/// Puts `text` on the clipboard through the terminal with OSC 52, which Rex hands on to the
+/// app in front of the user, wherever its server runs.
+fn copy(text: &str) {
+    use base64::Engine;
+    let encoded = base64::engine::general_purpose::STANDARD.encode(text);
+    let _ = stdout().write_all(format!("\x1b]52;c;{encoded}\x07").as_bytes());
+    let _ = stdout().flush();
 }
 
 /// Tells the terminal what rexview is doing with Rex's program status protocol, OSC 7501,

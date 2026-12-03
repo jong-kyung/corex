@@ -63,6 +63,11 @@
       "type": "string",
       "description": "Extra instructions for walkthroughs, such as \"Write in Korean.\""
     },
+    "review_comments_prefix": {
+      "type": "string",
+      "default": "# Address these Review Comments",
+      "description": "What heads the comments Y copies for an agent. An empty string leaves the heading out."
+    },
     "keys": {
       "type": "object",
       "additionalProperties": false,
@@ -240,6 +245,11 @@
           "$ref": "#/definitions/binding",
           "description": "Submit a review of the pull request.",
           "default": "S"
+        },
+        "copy_comments": {
+          "$ref": "#/definitions/binding",
+          "description": "Copy the comments for an agent.",
+          "default": "Y"
         },
         "toggle_diff_style": {
           "$ref": "#/definitions/binding",
