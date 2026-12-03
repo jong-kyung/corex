@@ -2091,3 +2091,29 @@ fn copied_comments_reach_the_clipboard_through_the_terminal() {
     );
     assert!(copied.ends_with("\n\n   Why?"), "{copied}");
 }
+
+#[test]
+fn a_link_in_a_comment_opens_from_the_terminal() {
+    let repo = review();
+    repo.git(&["remote", "add", "origin", "git@github.com:owner/repo.git"]);
+    let gh = fake_gh();
+    std::fs::write(
+        gh.path().join("comments.json"),
+        r#"[[{"id":1,"user":{"login":"alice"},"body":"See [the repro](https://e.com/r).","path":"src/app.rs","line":2,"side":"RIGHT"}]]"#,
+    )
+    .unwrap();
+    let state_home = TempDir::new().unwrap();
+    let mut session = open_pull_request(&repo, &gh, &state_home, &[]);
+    session.wait_for_card("alice", "See the repro.");
+    session.send(b"q");
+    assert!(session.wait_exit().success());
+    let output = String::from_utf8_lossy(&session.output_after_exit()).into_owned();
+    let opened = output
+        .find("\x1b]8;;https://e.com/r\x1b\\")
+        .expect("the link opens");
+    let text = opened
+        + output[opened..]
+            .find("the repro")
+            .expect("its text follows");
+    assert!(output[text..].contains("\x1b]8;;\x1b\\"), "{output:?}");
+}

@@ -192,6 +192,7 @@ pub struct App {
     /// Where the last frame put the sidebar list and the diff, for scrolling and clicks.
     pub files_area: Rect,
     pub diff_area: Rect,
+    pub links: Vec<view::ShownLink>,
     /// The first sidebar line on screen.
     pub tree_scroll: usize,
     /// Set when the selection changes, so the next frame scrolls the tree to it. Wheel
@@ -394,6 +395,7 @@ impl App {
             quit: false,
             files_area: Rect::default(),
             diff_area: Rect::default(),
+            links: Vec::new(),
             tree_scroll: 0,
             reveal_selection: false,
             status: None,

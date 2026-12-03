@@ -1,13 +1,17 @@
+use std::sync::Arc;
+
 use pulldown_cmark::{Event, Parser, Tag, TagEnd};
 use unicode_width::UnicodeWidthChar;
 
 use super::text::{sanitize, width, wrap};
 
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Look {
     pub code: bool,
     pub bold: bool,
     pub italic: bool,
+    /// Where the text links to.
+    pub link: Option<Arc<str>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -59,8 +63,8 @@ pub fn markdown(text: &str, cells: usize, soft_break: SoftBreak) -> Vec<Shown> {
 struct Writer {
     cells: usize,
     soft_break: SoftBreak,
-    /// Each link being read, by where it goes and its text so far.
-    links: Vec<(String, String)>,
+    /// Where each link being read goes.
+    links: Vec<Arc<str>>,
     lines: Vec<Shown>,
     line: Vec<Part>,
     pending_marker: Option<String>,
@@ -88,6 +92,7 @@ impl Writer {
             code: false,
             bold: self.bold > 0,
             italic: self.italic > 0,
+            link: self.links.last().cloned(),
         }
     }
 
@@ -96,9 +101,6 @@ impl Writer {
     }
 
     fn text(&mut self, text: &str, look: Look) {
-        if let Some((_, shown)) = self.links.last_mut() {
-            shown.push_str(text);
-        }
         push(&mut self.line, text, look);
     }
 
@@ -186,18 +188,12 @@ impl Writer {
                 self.push_marker();
                 self.indents.pop();
             }
-            // A terminal can't follow a link, so where it goes shows after its text,
-            // unless the text says it already.
+            // A link shows only its text, which the terminal opens when clicked.
             Event::Start(Tag::Link { dest_url, .. } | Tag::Image { dest_url, .. }) => {
-                self.links.push((dest_url.into_string(), String::new()))
+                self.links.push(Arc::from(dest_url.as_ref()))
             }
             Event::End(TagEnd::Link | TagEnd::Image) => {
-                if let Some((to, shown)) = self.links.pop()
-                    && !to.is_empty()
-                    && shown != to
-                {
-                    self.text(&format!(" ({to})"), self.look());
-                }
+                self.links.pop();
             }
             Event::Start(Tag::Strong) => self.bold += 1,
             Event::End(TagEnd::Strong) => self.bold -= 1,
@@ -277,7 +273,7 @@ fn wrap_parts(parts: &[Part], cells: usize) -> Vec<Vec<Part>> {
             (0..text.len())
                 .map(|at| {
                     let character = if kept(at) { KEPT_SPACE } else { text[at] };
-                    (character, part.look)
+                    (character, part.look.clone())
                 })
                 .collect::<Vec<_>>()
         })
@@ -289,7 +285,7 @@ fn wrap_parts(parts: &[Part], cells: usize) -> Vec<Vec<Part>> {
         let mut line: Vec<Part> = Vec::new();
         for character in piece.chars() {
             if character == ' '
-                && let Some(&(_, look)) = styled.get(at)
+                && let Some((_, look)) = styled.get(at).cloned()
             {
                 while styled
                     .get(at)
@@ -303,7 +299,7 @@ fn wrap_parts(parts: &[Part], cells: usize) -> Vec<Vec<Part>> {
             while styled.get(at).is_some_and(|(other, _)| *other != character) {
                 at += 1;
             }
-            if let Some(&(character, look)) = styled.get(at) {
+            if let Some((character, look)) = styled.get(at).cloned() {
                 let character = if character == KEPT_SPACE {
                     ' '
                 } else {
@@ -340,6 +336,9 @@ mod tests {
                         if part.look.bold {
                             text = format!("*{text}*");
                         }
+                        if let Some(link) = &part.look.link {
+                            text = format!("<{text}|{link}>");
+                        }
                         text
                     })
                     .collect(),
@@ -348,13 +347,15 @@ mod tests {
     }
 
     #[test]
-    fn a_link_keeps_where_it_goes() {
+    fn a_link_shows_its_text_and_keeps_where_it_goes() {
         assert_eq!(
             shown(
                 "See [the repro](https://e.com/r), <https://e.com/a>, and ![shot](https://e.com/s.png).",
                 200
             ),
-            ["See the repro (https://e.com/r), https://e.com/a, and shot (https://e.com/s.png)."]
+            [
+                "See <the repro|https://e.com/r>, <https://e.com/a|https://e.com/a>, and <shot|https://e.com/s.png>."
+            ]
         );
     }
 

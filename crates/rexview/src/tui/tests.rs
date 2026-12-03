@@ -2867,3 +2867,28 @@ fn the_blank_half_beside_a_card_acts_on_nothing() {
     press(&mut app, KeyCode::Char('d'));
     assert_eq!(app.drafts.drafts.len(), 3, "{}", render(&mut app, 110, 40));
 }
+
+#[test]
+fn a_link_in_a_comment_is_found_where_its_text_shows() {
+    let mut app = pull_request_app(vec![review_comment(
+        1,
+        None,
+        "alice",
+        "See [the repro](https://e.com/r) first.",
+    )]);
+    let screen = render(&mut app, 110, 40);
+    let [link] = &app.links[..] else {
+        panic!("{:?}", app.links);
+    };
+    assert_eq!(&*link.to, "https://e.com/r");
+    // Each line of the backend's text starts with a quote.
+    let line: Vec<char> = screen
+        .lines()
+        .nth(usize::from(link.y))
+        .unwrap()
+        .chars()
+        .collect();
+    let x = usize::from(link.x) + 1;
+    let shown: String = line[x..x + usize::from(link.width)].iter().collect();
+    assert_eq!(shown, "the repro", "{screen}");
+}

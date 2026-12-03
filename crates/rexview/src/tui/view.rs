@@ -1,5 +1,7 @@
 //! Draws the review: a top bar, the file sidebar, the diff, and a key hint line.
 
+use std::sync::Arc;
+
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Position, Rect};
 use ratatui::style::{Color, Modifier, Style, Stylize};
@@ -80,6 +82,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         }
     }
     draw_diff(frame, app, diff);
+    app.links = shown_links(app, diff);
     match input {
         Some(row) => {
             draw_composer_hints(frame, app, bottom);
@@ -111,6 +114,66 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
             area,
         );
     }
+}
+
+/// Text on screen that links somewhere: its first cell, how many cells it takes, and
+/// where it goes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShownLink {
+    pub x: u16,
+    pub y: u16,
+    pub width: u16,
+    pub to: Arc<str>,
+}
+
+/// Where the half a card shows in starts, within a diff `cells` wide.
+fn half_start(cells: usize, old_side: Option<bool>) -> usize {
+    match old_side {
+        Some(false) => side_cells(cells, Some(true)) + 1,
+        _ => 0,
+    }
+}
+
+/// The links in the cards on screen, which the event loop makes the terminal open.
+fn shown_links(app: &App, area: Rect) -> Vec<ShownLink> {
+    let cells = usize::from(area.width);
+    let skip = usize::from(app.sticky().is_some());
+    let mut links = Vec::new();
+    for (offset, row) in app.rows.rows[app.scroll..]
+        .iter()
+        .enumerate()
+        .take(usize::from(area.height))
+        .skip(skip)
+    {
+        for card in row.card_lines() {
+            let Row::Comment {
+                kind: CardLine::Text(parts),
+                old_side,
+                ..
+            } = card
+            else {
+                continue;
+            };
+            let start = half_start(cells, *old_side);
+            let end = start + side_cells(cells, *old_side);
+            let mut x = start + width(CARD_BAR);
+            for part in parts {
+                let shown = width(&part.text).min(end.saturating_sub(x));
+                if let Some(to) = &part.look.link
+                    && shown > 0
+                {
+                    links.push(ShownLink {
+                        x: area.x + u16::try_from(x).unwrap_or(u16::MAX),
+                        y: area.y + u16::try_from(offset).unwrap_or(u16::MAX),
+                        width: u16::try_from(shown).unwrap_or(u16::MAX),
+                        to: to.clone(),
+                    });
+                }
+                x += shown;
+            }
+        }
+    }
+    links
 }
 
 fn is_input(card: &Row) -> bool {
@@ -161,10 +224,7 @@ fn put_input_cursor(frame: &mut Frame, app: &App, area: Rect, row: usize) {
         return;
     };
     let cells = usize::from(area.width);
-    let from = match old_side {
-        Some(false) => side_cells(cells, Some(true)) + 1,
-        _ => 0,
-    };
+    let from = half_start(cells, *old_side);
     let x = (width(CARD_BAR) + width(text)).min(side_cells(cells, *old_side).saturating_sub(1));
     frame.set_cursor_position(Position::new(
         area.x + u16::try_from(from + x).unwrap_or(u16::MAX),
@@ -613,6 +673,9 @@ fn answer_span(part: &Part) -> Span<'static> {
     }
     if part.look.italic {
         style = style.add_modifier(Modifier::ITALIC);
+    }
+    if part.look.link.is_some() {
+        style = style.add_modifier(Modifier::UNDERLINED);
     }
     Span::styled(part.text.clone(), style)
 }
