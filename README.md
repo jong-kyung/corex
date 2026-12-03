@@ -45,7 +45,7 @@ Run rexview inside a Git repository. Without arguments it shows the local change
 | `rexview main` | The current branch against where it left `main`, with the local changes |
 | `rexview main..feature` | The changes from `main` to `feature` |
 | `rexview main...feature` | The changes on `feature` since it left `main` |
-| `rexview pr 75` | Pull request 75 on GitHub, also written `rexview '#75'` or as its URL |
+| `rexview pr 75` | Pull request 75 on GitHub, also written `rexview '#75'`, or as its URL with or without `pr` |
 | `rexview ../other-repo` | The local changes of another repository, and any target above can come after the path |
 
 The top bar names what is on screen, and `q` quits.
@@ -112,7 +112,7 @@ While you review local changes, alone or on a branch, rexview checks the reposit
 
 ### Pull requests
 
-`rexview pr 75` reads a pull request with the GitHub CLI, `gh`, which must be installed and logged in. A number refers to the GitHub repository of the remote `origin`, or of another remote when `origin` isn't on GitHub. A URL must name a repository that one of the remotes points at. GitLab merge requests aren't supported.
+`rexview pr 75` reads a pull request with the GitHub CLI, `gh`, which must be installed and logged in. A number refers to the GitHub repository of a remote, picked as the GitHub CLI picks it: `upstream`, then `github`, then `origin`, then any other. So in a fork's clone, whose `origin` is the fork and whose `upstream` is the repository it was forked from, `rexview pr 75` reads the upstream's pull request 75. A URL must name a repository that one of the remotes points at, so the fork's own pull requests open by their URL. GitLab merge requests aren't supported.
 
 A pull request shows the review comments under the lines they are on, leaving out resolved threads and threads on lines that are gone. Each comment and reply shows whole as its own card, under who wrote it, with its markdown and its line breaks. A link shows its text underlined, and a click opens it when its address starts with `https://`. A link to anything else, such as a file or an app, shows only its text, since its address is out of sight. Your drafts show under your name, marked as drafts, and an agent's answer shows under the agent's name, right after what it answers. rexview starts from the files you have marked viewed on GitHub, and marking or unmarking a whole file in rexview saves it to GitHub too.
 

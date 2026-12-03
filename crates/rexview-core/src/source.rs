@@ -1,5 +1,4 @@
-//! Turns positional CLI arguments into a repository path and review source,
-//! so the same arguments pick the same diff as Codiff.
+//! Turns positional CLI arguments into a repository path and review source.
 
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
@@ -88,20 +87,24 @@ pub async fn parse_target(args: &[String], cwd: &Path) -> Result<Target> {
                 pull_request_number = Some(number);
                 continue;
             }
-            let marker = arg.to_ascii_lowercase();
-            if let Some(number) = args
-                .get(index)
-                .and_then(|next| pull_request_number_in(next))
-            {
-                match marker.as_str() {
-                    "pr" | "pull-request" => {
+            let next = args.get(index).map(String::as_str);
+            match (arg.to_ascii_lowercase().as_str(), next) {
+                ("pr" | "pull-request", Some(next)) => {
+                    if let Some(reference) = parse_review_url(next)? {
+                        pull_request = Some(reference);
+                        index += 1;
+                        continue;
+                    }
+                    if let Some(number) = pull_request_number_in(next) {
                         pull_request_number = Some(number);
                         index += 1;
                         continue;
                     }
-                    "mr" | "merge-request" => bail!("GitLab merge requests are not supported"),
-                    _ => {}
                 }
+                ("mr" | "merge-request", Some(next)) if pull_request_number_in(next).is_some() => {
+                    bail!("GitLab merge requests are not supported")
+                }
+                _ => {}
             }
         }
         if range_candidate.is_none()
@@ -228,13 +231,14 @@ pub fn parse_review_url(arg: &str) -> Result<Option<PullRequestRef>> {
     Ok(None)
 }
 
-/// The pull request with `number` in the GitHub repository a remote points at, origin
-/// first, as Codiff picks it.
+/// The pull request with `number` in the GitHub repository a remote points at, picked as
+/// the GitHub CLI picks it: upstream, then github, then origin, then any other, so a
+/// fork's clone finds its upstream's pull requests.
 async fn resolve_pull_request(repo: &Path, number: u32) -> Result<PullRequestRef> {
     let remotes = crate::git::git(repo, &["remote", "-v"])
         .await
         .unwrap_or_default();
-    let mut candidates: Vec<(u8, String, String)> = Vec::new();
+    let mut candidates: Vec<((u8, bool), String, String)> = Vec::new();
     for line in remotes.lines() {
         let mut fields = line.split_whitespace();
         let (Some(name), Some(url), Some(direction)) =
@@ -245,12 +249,7 @@ async fn resolve_pull_request(repo: &Path, number: u32) -> Result<PullRequestRef
         let Some((owner, name_of_repo)) = github_repository(url) else {
             continue;
         };
-        let priority = match (name == "origin", direction == "(fetch)") {
-            (true, true) => 0,
-            (true, false) => 1,
-            (false, true) => 2,
-            (false, false) => 3,
-        };
+        let priority = (remote_rank(name), direction != "(fetch)");
         candidates.push((priority, owner, name_of_repo));
     }
     candidates.sort();
@@ -264,6 +263,16 @@ async fn resolve_pull_request(repo: &Path, number: u32) -> Result<PullRequestRef
         repo: repo_name,
         number,
     })
+}
+
+/// How early a remote comes when picking one, as the GitHub CLI picks it.
+pub(crate) fn remote_rank(name: &str) -> u8 {
+    match name {
+        "upstream" => 0,
+        "github" => 1,
+        "origin" => 2,
+        _ => 3,
+    }
 }
 
 /// The owner and name of a github.com remote URL, in SSH or URL form.

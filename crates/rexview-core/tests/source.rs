@@ -90,15 +90,16 @@ async fn unresolved_ranges_fail_unless_they_name_a_directory() {
 }
 
 #[tokio::test]
-async fn reads_pull_requests_like_codiff() {
+async fn reads_pull_requests_from_the_upstream_of_a_fork_first() {
     let repo = Repo::new();
     repo.write("a.txt", "a\n");
     repo.commit_all("base");
-    repo.git(&["remote", "add", "upstream", "git@github.com:other/fork.git"]);
+    // Each remote that should lose has an owner that sorts first, so a tie would pick it.
+    repo.git(&["remote", "add", "origin", "git@github.com:A/fork.git"]);
     repo.git(&[
         "remote",
         "add",
-        "origin",
+        "upstream",
         "https://github.com/Owner/Repo.git",
     ]);
     let pull_request = |number| {
@@ -111,9 +112,13 @@ async fn reads_pull_requests_like_codiff() {
     assert_eq!(
         source(&repo, &["#75"]).await,
         pull_request(75),
-        "origin first"
+        "upstream first"
     );
     assert_eq!(source(&repo, &["pr", "75"]).await, pull_request(75));
+    assert_eq!(
+        source(&repo, &["pr", "https://github.com/Owner/Repo/pull/9"]).await,
+        pull_request(9)
+    );
     assert_eq!(
         source(&repo, &["PULL-REQUEST", "#75"]).await,
         pull_request(75)
@@ -153,4 +158,28 @@ async fn reads_pull_requests_like_codiff() {
     let bare = Repo::new();
     let error = parse(&bare, &["#3"]).await.unwrap_err().to_string();
     assert!(error.starts_with("could not resolve PR #3"), "{error}");
+
+    let clone = Repo::new();
+    for (name, url) in [
+        ("mirror", "https://github.com/A/mirror.git"),
+        ("origin", "https://github.com/B/origin.git"),
+        ("github", "https://github.com/Owner/Repo.git"),
+    ] {
+        clone.git(&["remote", "add", name, url]);
+    }
+    assert_eq!(
+        source(&clone, &["#75"]).await,
+        pull_request(75),
+        "github before origin"
+    );
+    clone.git(&["remote", "remove", "github"]);
+    assert_eq!(
+        source(&clone, &["#75"]).await,
+        Some(Source::PullRequest(PullRequestRef {
+            owner: "B".into(),
+            repo: "origin".into(),
+            number: 75,
+        })),
+        "origin before the rest"
+    );
 }
