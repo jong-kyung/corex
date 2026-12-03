@@ -156,6 +156,11 @@
           "description": "Show only the files whose path matches.",
           "default": "f"
         },
+        "search_diffs": {
+          "$ref": "#/definitions/binding",
+          "description": "Find text in the diffs.",
+          "default": "/"
+        },
         "next_hunk": {
           "$ref": "#/definitions/binding",
           "description": "Next hunk.",

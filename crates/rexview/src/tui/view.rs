@@ -1,5 +1,6 @@
 //! Draws the review: a top bar, the file sidebar, the diff, and a key hint line.
 
+use std::ops::Range;
 use std::sync::Arc;
 
 use ratatui::Frame;
@@ -21,7 +22,8 @@ use unicode_width::UnicodeWidthChar;
 
 use super::highlight::Palette;
 use super::markdown::Part;
-use super::rows::{CardLine, CodeLine, DiffStyle, Row, side_cells};
+use super::rows::{CardLine, CodeLine, DiffStyle, Row, file_title, side_cells};
+use super::search::{Found, Search};
 use super::text::{fit, shown, width};
 use super::tree::Entry;
 
@@ -89,7 +91,10 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
             put_input_cursor(frame, app, diff, row);
         }
         None if app.filtering => draw_filter_hints(frame, bottom),
-        None => draw_hints(frame, app, bottom),
+        None => match &app.search {
+            Some(search) => draw_search(frame, search, bottom),
+            None => draw_hints(frame, app, bottom),
+        },
     }
     if app.show_help {
         draw_help(frame, app);
@@ -322,6 +327,31 @@ fn keep_end(text: &str, cells: usize) -> String {
     std::iter::once('…').chain(kept.into_iter().rev()).collect()
 }
 
+/// The search at the bottom, with which of its matches is current out of how many, as
+/// Codiff counts them.
+fn draw_search(frame: &mut Frame, search: &Search, area: Rect) {
+    let count = match (search.is_blank(), search.found.len()) {
+        (true, _) => String::new(),
+        (false, 0) => "  0/0".to_owned(),
+        (false, total) => format!("  {}/{total}", search.current + 1),
+    };
+    let label = " Find in diffs: ";
+    let keys = "  enter next · shift+enter previous · esc closes";
+    let room =
+        usize::from(area.width).saturating_sub(width(label) + width(&count) + width(keys) + 1);
+    let query = keep_end(&search.query, room);
+    let line = format!("{label}{query}{count}{keys}");
+    frame.render_widget(
+        Paragraph::new(fit(&line, usize::from(area.width))).reversed(),
+        area,
+    );
+    let x = u16::try_from(width(label) + width(&query)).unwrap_or(u16::MAX);
+    frame.set_cursor_position(Position::new(
+        area.x + x.min(area.width.saturating_sub(1)),
+        area.y,
+    ));
+}
+
 fn draw_filter_hints(frame: &mut Frame, area: Rect) {
     let hints = " Filter files by path · enter keeps it · esc clears it";
     frame.render_widget(
@@ -479,27 +509,39 @@ fn draw_diff(frame: &mut Frame, app: &App, area: Rect) {
         return;
     }
     if app.rows.rows.is_empty() {
-        frame.render_widget(Paragraph::new("  No matching files").dim(), area);
+        let empty = match app.search {
+            Some(_) => "  No matches in diffs",
+            None => "  No matching files",
+        };
+        frame.render_widget(Paragraph::new(empty).dim(), area);
         return;
     }
     let width = usize::from(area.width);
     let mut lines: Vec<Line> = app.rows.rows[app.scroll..]
         .iter()
+        .enumerate()
         .take(usize::from(area.height))
-        .map(|row| row_line(app, row, width))
+        .map(|(offset, row)| {
+            let found: Vec<(&Found, bool)> = app
+                .search
+                .iter()
+                .flat_map(|search| search.on_row(app.scroll + offset))
+                .collect();
+            row_line(app, row, width, &found)
+        })
         .collect();
     if let (Some(header), Some(top)) = (app.sticky(), lines.first_mut()) {
-        *top = row_line(app, &app.rows.rows[header], width);
+        *top = row_line(app, &app.rows.rows[header], width, &[]);
     }
     frame.render_widget(Paragraph::new(lines), area);
     draw_cursor(frame, app, area);
 }
 
 /// One diff row drawn `width` cells wide.
-fn row_line(app: &App, row: &Row, width: usize) -> Line<'static> {
+fn row_line(app: &App, row: &Row, width: usize, found: &[(&Found, bool)]) -> Line<'static> {
     let number_width = app.rows.number_width;
     match row {
-        Row::File(index) => file_header(app, *index, width),
+        Row::File(index) => file_header(app, *index, width, &on_side(found, None)),
         Row::Section(kind) => {
             let label = match kind {
                 SectionKind::Commit => "Committed",
@@ -513,7 +555,14 @@ fn row_line(app: &App, row: &Row, width: usize) -> Line<'static> {
             let unit = if *count == 1 { "line" } else { "lines" };
             Line::from(fit(&format!("  ⋯ {count} unmodified {unit}"), width)).dim()
         }
-        Row::Line(line) => unified_line(line, &app.palette, number_width, width, app.scroll_x),
+        Row::Line(line) => unified_line(
+            line,
+            &app.palette,
+            number_width,
+            width,
+            app.scroll_x,
+            &on_side(found, None),
+        ),
         Row::Pair(left, right) => {
             let half = width.saturating_sub(1) / 2;
             let mut spans = split_side(
@@ -523,6 +572,7 @@ fn row_line(app: &App, row: &Row, width: usize) -> Line<'static> {
                 half,
                 true,
                 app.scroll_x,
+                &on_side(found, Some(true)),
             );
             spans.push(Span::raw("│").dim());
             spans.extend(split_side(
@@ -532,6 +582,7 @@ fn row_line(app: &App, row: &Row, width: usize) -> Line<'static> {
                 width - half - 1,
                 false,
                 app.scroll_x,
+                &on_side(found, Some(false)),
             ));
             Line::from(spans)
         }
@@ -757,7 +808,7 @@ fn card_header(
         };
         title.push_str(&format!(" · {label}"));
     }
-    header(&title, count, (viewed, folded), width, &app.palette)
+    header(&title, count, (viewed, folded), width, &app.palette, &[])
 }
 
 /// A file or card header, with its viewed checkbox at the right end after the line counts,
@@ -768,6 +819,7 @@ fn header(
     (viewed, folded): (bool, bool),
     width: usize,
     palette: &Palette,
+    found: &[(Range<usize>, bool)],
 ) -> Line<'static> {
     let arrow = if folded { "▸" } else { "▾" };
     let checkbox = if viewed { "[✓] Viewed" } else { "[ ] Viewed" };
@@ -775,6 +827,16 @@ fn header(
     let mut line = with_counts(&format!("{arrow} {title}"), count, room);
     if !viewed {
         line.spans[0].style = line.spans[0].style.add_modifier(Modifier::BOLD);
+    }
+    // Matches in the title, which starts after the arrow and its space.
+    let shift = arrow.len() + 1;
+    let found: Vec<(Range<usize>, bool)> = found
+        .iter()
+        .map(|(at, current)| (at.start + shift..at.end + shift, *current))
+        .collect();
+    let label = line.spans.remove(0);
+    for (at, span) in set_apart(label, &found).into_iter().enumerate() {
+        line.spans.insert(at, span);
     }
     line.spans
         .extend([Span::raw(CHECKBOX_GAP), Span::raw(checkbox)]);
@@ -878,20 +940,22 @@ fn draw_next(frame: &mut Frame, app: &App, area: Rect) {
     frame.render_widget(Paragraph::new(line), area);
 }
 
-fn file_header(app: &App, index: usize, width: usize) -> Line<'static> {
+fn file_header(
+    app: &App,
+    index: usize,
+    width: usize,
+    found: &[(Range<usize>, bool)],
+) -> Line<'static> {
     let file = &app.state.files[index];
-    let mut title = file.path.clone();
-    if let (Some(old_path), FileStatus::Renamed) = (&file.old_path, file.status) {
-        title.push_str(&format!(" ← {old_path}"));
-    }
     let viewed = app.marks.files[index];
     let folded = app.folds.folded(&file.path, &[], viewed);
     header(
-        &title,
+        &file_title(file),
         app.counts[index],
         (viewed, folded),
         width,
         &app.palette,
+        found,
     )
 }
 
@@ -909,6 +973,7 @@ fn code_spans(
     palette: &Palette,
     width: usize,
     scroll_x: usize,
+    found: &[(Range<usize>, bool)],
 ) -> Vec<Span<'static>> {
     let (sign, sign_color, line, word) = match code.line.kind {
         LineKind::Added => (
@@ -941,8 +1006,9 @@ fn code_spans(
         used = 1;
     }
 
-    // Both range lists are sorted, so each advances once across the line.
-    let (mut color_at, mut changed_at) = (0, 0);
+    // The range lists, the matches among them, are sorted, so each advances once across
+    // the line.
+    let (mut color_at, mut changed_at, mut found_at) = (0, 0, 0);
     let mut skipped = 0;
     let text = code.line.text.strip_suffix('\r').unwrap_or(&code.line.text);
     'line: for (at, character) in text.char_indices() {
@@ -973,6 +1039,20 @@ fn code_spans(
         {
             style = style.bg(color);
         }
+        while found
+            .get(found_at)
+            .is_some_and(|(range, _)| range.end <= at)
+        {
+            found_at += 1;
+        }
+        if let Some((range, current)) = found.get(found_at)
+            && range.contains(&at)
+        {
+            style = match current {
+                true => style.bg(Color::Yellow).fg(Color::Black),
+                false => style.add_modifier(Modifier::REVERSED),
+            };
+        }
         let (shown, count) = shown(character);
         for shown in &shown[..count] {
             let cells_wide = shown.width().unwrap_or(0);
@@ -998,12 +1078,45 @@ fn code_spans(
     spans
 }
 
+/// `span` with the text in `found` set apart as matches are, the current one most.
+fn set_apart(span: Span<'static>, found: &[(Range<usize>, bool)]) -> Vec<Span<'static>> {
+    let mut spans = Vec::new();
+    let mut from = 0;
+    let text = span.content.to_string();
+    let look = |current: bool| match current {
+        true => span.style.bg(Color::Yellow).fg(Color::Black),
+        false => span.style.add_modifier(Modifier::REVERSED),
+    };
+    for (at, current) in found {
+        let (start, end) = (at.start.min(text.len()), at.end.min(text.len()));
+        if start < from || !text.is_char_boundary(start) || !text.is_char_boundary(end) {
+            continue;
+        }
+        spans.push(Span::styled(text[from..start].to_owned(), span.style));
+        spans.push(Span::styled(text[start..end].to_owned(), look(*current)));
+        from = end;
+    }
+    spans.push(Span::styled(text[from..].to_owned(), span.style));
+    spans.retain(|span| !span.content.is_empty());
+    spans
+}
+
+/// The matches on one side of a row, or on both for a unified one.
+fn on_side(found: &[(&Found, bool)], old_side: Option<bool>) -> Vec<(Range<usize>, bool)> {
+    found
+        .iter()
+        .filter(|(found, _)| old_side.is_none_or(|old_side| found.old_side == old_side))
+        .flat_map(|(found, current)| found.at.iter().map(|at| (at.clone(), *current)))
+        .collect()
+}
+
 fn unified_line(
     code: &CodeLine,
     palette: &Palette,
     number_width: usize,
     width: usize,
     scroll_x: usize,
+    found: &[(Range<usize>, bool)],
 ) -> Line<'static> {
     let gutter = format!(
         "{} {} ",
@@ -1012,7 +1125,7 @@ fn unified_line(
     );
     let room = width.saturating_sub(gutter.len());
     let mut spans = vec![Span::raw(gutter).dim()];
-    spans.extend(code_spans(code, false, palette, room, scroll_x));
+    spans.extend(code_spans(code, false, palette, room, scroll_x, found));
     Line::from(spans)
 }
 
@@ -1024,6 +1137,7 @@ fn split_side(
     width: usize,
     old: bool,
     scroll_x: usize,
+    found: &[(Range<usize>, bool)],
 ) -> Vec<Span<'static>> {
     let Some(code) = code else {
         return vec![Span::raw(" ".repeat(width))];
@@ -1037,7 +1151,7 @@ fn split_side(
     );
     let room = width.saturating_sub(gutter.len());
     let mut spans = vec![Span::raw(gutter).dim()];
-    spans.extend(code_spans(code, old, palette, room, scroll_x));
+    spans.extend(code_spans(code, old, palette, room, scroll_x, found));
     spans
 }
 
@@ -1302,13 +1416,13 @@ mod tests {
         let started = Instant::now();
         for _ in 0..20 {
             assert_eq!(
-                text(&code_spans(&line, false, &palette, 80, 0))
+                text(&code_spans(&line, false, &palette, 80, 0, &[]))
                     .chars()
                     .count(),
                 80
             );
             assert_eq!(
-                text(&code_spans(&line, false, &palette, 80, 19_950))
+                text(&code_spans(&line, false, &palette, 80, 19_950, &[]))
                     .chars()
                     .count(),
                 80
@@ -1336,6 +1450,7 @@ mod tests {
             &palette,
             6,
             0,
+            &[],
         );
         assert_eq!(text(&spans), " a·b  ");
     }

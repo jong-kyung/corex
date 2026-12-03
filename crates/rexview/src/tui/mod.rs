@@ -7,6 +7,7 @@ pub mod keys;
 mod markdown;
 mod narrative;
 mod rows;
+mod search;
 pub mod store;
 pub mod text;
 mod tree;

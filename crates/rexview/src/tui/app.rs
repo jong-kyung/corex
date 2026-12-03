@@ -17,6 +17,8 @@ use super::highlight::{Highlighter, Mode, Palette};
 use super::keys::{Action, Keymap};
 use super::narrative::{self, Outline};
 use super::rows::{self, CardLine, Code, DiffStyle, Row, Rows};
+use super::search::{self, Found, Search};
+use super::text;
 use super::tree::{self, Entry};
 use super::view;
 use super::viewed::{self, Change, FileMarks, Folds, Marks, Viewed};
@@ -220,6 +222,7 @@ pub struct App {
     pub composer: Option<Composer>,
     pub filter: String,
     pub filtering: bool,
+    pub search: Option<Search>,
     pub author: String,
     /// The pull request's review threads, and the reviewer's drafts.
     pub threads: Vec<Thread>,
@@ -294,6 +297,23 @@ fn row_at(rows: &Rows, (place, wrapping): (usize, bool)) -> usize {
     row.min(rows.rows.len().saturating_sub(1))
 }
 
+/// Edits a line of text with a key, a plain character typed or Backspace, and says whether
+/// the text changed.
+fn edit_line(text: &mut String, key: KeyEvent) -> bool {
+    match key.code {
+        KeyCode::Backspace => text.pop().is_some(),
+        KeyCode::Char(character)
+            if !key
+                .modifiers
+                .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SUPER) =>
+        {
+            text.push(character);
+            true
+        }
+        _ => false,
+    }
+}
+
 /// Moves a scroll position from `old` rows to `new` ones, keeping its offset within the
 /// selected item and staying inside that item.
 fn rebase(old: &Rows, new: &Rows, scroll: usize, selected: usize) -> usize {
@@ -350,7 +370,15 @@ impl App {
             .as_ref()
             .map_or(&[][..], |pull_request| &pull_request.comments[..]);
         let threads = comments::threads(comments);
-        let mut rows = rows::build(&state.files, &code, style, &marks, &Folds::default(), &[]);
+        let mut rows = rows::build(
+            &state.files,
+            &code,
+            style,
+            &marks,
+            &Folds::default(),
+            &[],
+            false,
+        );
         let cards = comments::Cards {
             comments,
             threads: &threads,
@@ -381,6 +409,7 @@ impl App {
             tree: tree::build(&state.files, &[]),
             filter: String::new(),
             filtering: false,
+            search: None,
             counts,
             totals,
             state,
@@ -475,6 +504,7 @@ impl App {
         next.drafts = std::mem::replace(&mut self.drafts, Drafts::in_memory());
         next.filter = std::mem::take(&mut self.filter);
         next.filtering = self.filtering;
+        next.search = self.search.take();
         // A file that changed unfolds, as in Codiff.
         let was: HashMap<&str, &str> = self
             .state
@@ -504,11 +534,16 @@ impl App {
         {
             next.select_file(index);
         }
+        // A search open through the refresh goes back to its current match.
+        next.show_found();
         *self = next;
     }
 
     /// Shows `walkthrough`, keeping the tree's place for switching back to it.
     pub fn open_walkthrough(&mut self, walkthrough: Walkthrough) {
+        if self.search.take().is_some() {
+            self.rebuild();
+        }
         self.first_files = narrative::first_files(&self.state.files, &walkthrough);
         // A guess before the first frame, which rewraps for the real width.
         let width = if self.diff_area.width > 0 {
@@ -587,11 +622,23 @@ impl App {
     /// and line breaks, as typing gives it. Pasted anywhere else, it does nothing, so its
     /// letters can't act as keys.
     pub fn paste(&mut self, text: &str) {
+        // The search and the filter are one line each.
+        let line: String = text
+            .chars()
+            .map(|character| match character {
+                '\r' | '\n' => ' ',
+                character => character,
+            })
+            .filter(|character| !character.is_control())
+            .collect();
+        if let Some(search) = &mut self.search {
+            search.query.push_str(&line);
+            self.find_from_cursor();
+            return;
+        }
         if self.filtering {
             let before = self.shown();
-            let line = text.replace(['\r', '\n'], " ");
-            self.filter
-                .extend(line.chars().filter(|character| !character.is_control()));
+            self.filter.push_str(&line);
             self.apply_filter(before);
             return;
         }
@@ -1000,14 +1047,146 @@ impl App {
 
     /// Whether each file passes the file filter, or nothing when it keeps them all.
     fn shown(&self) -> Vec<bool> {
-        if self.filter.trim().is_empty() {
+        let needle = self.searching().map(Search::needle);
+        if self.filter.trim().is_empty() && needle.is_none() {
             return Vec::new();
         }
         self.state
             .files
             .iter()
-            .map(|file| tree::passes(&file.path, &self.filter))
+            .zip(&self.code)
+            .map(|(file, code)| {
+                tree::passes(&file.path, &self.filter)
+                    && needle
+                        .as_ref()
+                        .is_none_or(|needle| search::in_file(needle, file, code))
+            })
             .collect()
+    }
+
+    /// The search, once it has something to find.
+    fn searching(&self) -> Option<&Search> {
+        self.search.as_ref().filter(|search| !search.is_blank())
+    }
+
+    fn type_search(&mut self, key: KeyEvent) {
+        let Some(search) = &mut self.search else {
+            return;
+        };
+        match key.code {
+            KeyCode::Esc => self.close_search(),
+            // Alt+enter goes back too, where the terminal can't tell shift+enter.
+            KeyCode::Enter
+                if key
+                    .modifiers
+                    .intersects(KeyModifiers::SHIFT | KeyModifiers::ALT) =>
+            {
+                self.step_found(false)
+            }
+            KeyCode::Enter => self.step_found(true),
+            _ if edit_line(&mut search.query, key) => self.find_from_cursor(),
+            _ => {}
+        }
+    }
+
+    /// Shows the files with matches for the search as it now is, and goes to the first
+    /// match at or after the cursor.
+    fn find_from_cursor(&mut self) {
+        self.rebuild();
+        let cursor = self.cursor;
+        if let Some(search) = &mut self.search {
+            search.current = search
+                .found
+                .iter()
+                .position(|found| found.row >= cursor)
+                .unwrap_or(0);
+        }
+        self.show_found();
+    }
+
+    fn step_found(&mut self, forward: bool) {
+        let Some(search) = self
+            .search
+            .as_mut()
+            .filter(|search| !search.found.is_empty())
+        else {
+            return;
+        };
+        let count = search.found.len();
+        search.current = match forward {
+            true => (search.current + 1) % count,
+            false => (search.current + count - 1) % count,
+        };
+        self.show_found();
+    }
+
+    fn show_found(&mut self) {
+        let Some(found) = self
+            .search
+            .as_ref()
+            .and_then(|search| search.found.get(search.current))
+            .cloned()
+        else {
+            return;
+        };
+        self.cursor_old = self.style == DiffStyle::Split && found.old_side;
+        self.move_cursor(found.row);
+        self.scroll_to_found(&found);
+    }
+
+    fn scroll_to_found(&mut self, found: &Found) {
+        let text = match &self.rows.rows[found.row] {
+            Row::Line(code) => Some(&code.line.text),
+            Row::Pair(old, new) => match found.old_side {
+                true => old.as_ref(),
+                false => new.as_ref(),
+            }
+            .map(|code| &code.line.text),
+            _ => None,
+        };
+        let (Some(text), Some(at)) = (text, found.at.first()) else {
+            return;
+        };
+        let start = text::width(&text::sanitize(&text[..at.start]));
+        let end = start + text::width(&text::sanitize(&text[at.clone()]));
+        let room = self.code_width();
+        if start < self.scroll_x || end > self.scroll_x + room {
+            self.scroll_x = start.saturating_sub(room / 4).min(self.max_scroll_x());
+        }
+    }
+
+    fn close_search(&mut self) {
+        let line = self.target_at(self.cursor, self.cursor_old);
+        let file = self.file_at(self.cursor);
+        // A folded file the search opened stays open while the cursor is on its line.
+        if line.is_some()
+            && let Some(file) = file
+        {
+            let (path, viewed) = (&self.state.files[file].path, self.marks.files[file]);
+            if self.folds.folded(path, &[], viewed) {
+                self.folds.toggle(path, &[], viewed);
+            }
+        }
+        self.search = None;
+        self.rebuild();
+        let Some(file) = file else {
+            return;
+        };
+        // The line is among its file's rows, which are all that need looking through.
+        let starts = &self.rows.item_starts;
+        let rows = starts.get(file).copied().unwrap_or(0)
+            ..starts
+                .get(file + 1)
+                .copied()
+                .unwrap_or(self.rows.rows.len());
+        let row = line.and_then(|line| {
+            rows.into_iter()
+                .find(|&row| self.target_at(row, line.old_side).as_ref() == Some(&line))
+        });
+        match row {
+            Some(row) => self.move_cursor(row),
+            None => self.select_file(file),
+        }
     }
 
     fn type_filter(&mut self, key: KeyEvent) {
@@ -1021,18 +1200,7 @@ impl App {
                 self.filtering = false;
                 return;
             }
-            KeyCode::Backspace => {
-                if self.filter.pop().is_none() {
-                    return;
-                }
-            }
-            KeyCode::Char(character)
-                if !key.modifiers.intersects(
-                    KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SUPER,
-                ) =>
-            {
-                self.filter.push(character)
-            }
+            _ if edit_line(&mut self.filter, key) => {}
             _ => return,
         }
         self.apply_filter(before);
@@ -1615,6 +1783,8 @@ impl App {
         });
         let shown = self.shown();
         self.tree = tree::build(&self.state.files, &shown);
+        // A file with matches opens, as in Codiff.
+        let unfold = self.searching().is_some();
         let mut tree = rows::build(
             &self.state.files,
             &self.code,
@@ -1622,6 +1792,7 @@ impl App {
             &self.marks,
             &self.folds,
             &shown,
+            unfold,
         );
         tree.wrap_width = match (self.view, &self.stash) {
             (View::Walkthrough, Some(stash)) => stash.rows.wrap_width,
@@ -1653,6 +1824,9 @@ impl App {
         self.rows = active;
         self.cursor = self.settle(self.cursor);
         self.reveal_cursor();
+        if let Some(search) = self.search.as_mut().filter(|_| self.view == View::Tree) {
+            search.find_in(&self.rows, &self.state.files);
+        }
     }
 
     /// Switches between the walkthrough and the file tree, each keeping its place.
@@ -1689,6 +1863,10 @@ impl App {
         }
         if self.filtering {
             self.type_filter(key);
+            return;
+        }
+        if self.search.is_some() {
+            self.type_search(key);
             return;
         }
         if let Some(chooser) = &self.chooser {
@@ -1733,6 +1911,12 @@ impl App {
                     self.toggle_view();
                 }
                 self.filtering = true;
+            }
+            Action::SearchDiffs => {
+                if self.view == View::Walkthrough {
+                    self.toggle_view();
+                }
+                self.search = Some(Search::default());
             }
             Action::Help => {
                 self.show_help = true;
@@ -1930,7 +2114,7 @@ impl App {
             }
             return;
         }
-        if self.composer.is_some() || self.filtering {
+        if self.composer.is_some() || self.filtering || self.search.is_some() {
             return;
         }
         let position = Position::new(mouse.column, mouse.row);

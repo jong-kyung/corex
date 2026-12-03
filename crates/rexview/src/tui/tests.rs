@@ -2972,3 +2972,197 @@ fn a_walkthrough_that_opens_while_the_filter_is_typed_ends_the_typing() {
     press(&mut app, KeyCode::Char('q'));
     assert!(app.quit && app.filter == "s");
 }
+
+fn search(app: &mut App, query: &str) {
+    press(app, KeyCode::Char('/'));
+    for character in query.chars() {
+        press(app, KeyCode::Char(character));
+    }
+}
+
+#[test]
+fn a_search_shows_the_files_it_finds_and_moves_between_its_matches() {
+    let mut app = app(DiffStyle::Unified);
+    let mut terminal = Terminal::new(TestBackend::new(110, 30)).unwrap();
+    terminal.draw(|frame| view::draw(frame, &mut app)).unwrap();
+    search(&mut app, "MOD");
+    terminal.draw(|frame| view::draw(frame, &mut app)).unwrap();
+    let screen = terminal.backend().to_string();
+    assert!(screen.contains("Find in diffs: MOD  1/4"), "{screen}");
+    assert!(
+        !screen.contains("main.rs") && !screen.contains("README.md"),
+        "{screen}"
+    );
+    let text = |app: &App| app.target_at(app.cursor, false).map(|target| target.text);
+    assert_eq!(text(&app).as_deref(), Some("pub mod a;"));
+    // The cell of a line's "mod", past the quote each line of the backend's text starts
+    // with.
+    let cell = |text: &str| {
+        let y = screen.lines().position(|line| line.contains(text)).unwrap();
+        let line = screen.lines().nth(y).unwrap().strip_prefix('"').unwrap();
+        let x = line[..line.find(text).unwrap()].chars().count() + "-pub ".len();
+        &terminal.backend().buffer()[(x as u16, y as u16)]
+    };
+    assert_eq!(cell("-pub mod a;").bg, ratatui::style::Color::Yellow);
+    assert!(
+        cell("+pub mod b;")
+            .modifier
+            .contains(ratatui::style::Modifier::REVERSED)
+    );
+
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(text(&app).as_deref(), Some("pub mod b;"));
+    app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::SHIFT));
+    app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::SHIFT));
+    assert_eq!(text(&app).as_deref(), Some("pub mod c;"), "it comes round");
+
+    press(&mut app, KeyCode::Esc);
+    assert_eq!(text(&app).as_deref(), Some("pub mod c;"), "esc stays");
+    let screen = render(&mut app, 110, 30);
+    assert!(screen.contains("README.md") && !screen.contains("Find in"));
+    // A line both sides of a split row show counts once.
+    app.set_style(DiffStyle::Split);
+    search(&mut app, "mod");
+    assert!(render(&mut app, 110, 30).contains("/4 "));
+}
+
+#[test]
+fn a_search_finds_paths_within_the_filter_and_opens_folded_files() {
+    let mut app = app(DiffStyle::Unified);
+    render(&mut app, 110, 30);
+    search(&mut app, "readme");
+    let screen = render(&mut app, 110, 30);
+    assert!(screen.contains("1/1"), "{screen}");
+    assert!(matches!(app.rows.rows[app.cursor], Row::File(3)));
+    press(&mut app, KeyCode::Esc);
+
+    let header = app.rows.item_starts[1];
+    move_to(&mut app, header);
+    press(&mut app, KeyCode::Char('z'));
+    assert!(!render(&mut app, 110, 30).contains("pub mod a;"));
+    search(&mut app, "mod a");
+    assert!(render(&mut app, 110, 30).contains("pub mod a;"));
+    press(&mut app, KeyCode::Esc);
+
+    press(&mut app, KeyCode::Char('f'));
+    for character in "main".chars() {
+        press(&mut app, KeyCode::Char(character));
+    }
+    press(&mut app, KeyCode::Enter);
+    search(&mut app, "mod");
+    let screen = render(&mut app, 110, 30);
+    assert!(
+        screen.contains("No matches in diffs") && screen.contains("0/0"),
+        "{screen}"
+    );
+}
+
+#[test]
+fn a_walkthrough_that_opens_during_a_search_closes_it() {
+    let walkthrough = walkthrough_app().walkthrough.unwrap();
+    let mut app = app(DiffStyle::Unified);
+    render(&mut app, 110, 30);
+    search(&mut app, "mod");
+    app.open_walkthrough(walkthrough);
+    press(&mut app, KeyCode::Char('w'));
+    let screen = render(&mut app, 110, 30);
+    assert!(
+        app.search.is_none() && screen.contains("README.md"),
+        "{screen}"
+    );
+    // Searching from the walkthrough searches the file tree.
+    press(&mut app, KeyCode::Char('w'));
+    press(&mut app, KeyCode::Char('/'));
+    assert!(app.view == super::app::View::Tree && app.search.is_some());
+}
+
+#[test]
+fn a_match_past_the_edge_of_a_long_line_comes_into_view() {
+    let mut state = review();
+    state.files[3].sections[0].patch = format!("@@ -0,0 +1 @@\n+{}needle\n", "x".repeat(300));
+    let mut app = App::new(
+        state,
+        "Local changes".into(),
+        DiffStyle::Unified,
+        Keymap::default(),
+        Mode::Dark,
+        None,
+        Viewed::in_memory(),
+    );
+    render(&mut app, 110, 30);
+    search(&mut app, "needle");
+    let screen = render(&mut app, 110, 30);
+    let diff = screen
+        .lines()
+        .filter(|line| !line.contains("Find in diffs"));
+    assert!(
+        diff.into_iter().any(|line| line.contains("needle")),
+        "{screen}"
+    );
+}
+
+#[test]
+fn closing_a_search_leaves_a_folded_file_open_on_the_last_match() {
+    let mut app = app(DiffStyle::Unified);
+    render(&mut app, 110, 30);
+    let header = app.rows.item_starts[1];
+    move_to(&mut app, header);
+    press(&mut app, KeyCode::Char('z'));
+    search(&mut app, "mod a");
+    press(&mut app, KeyCode::Esc);
+    let text = app.target_at(app.cursor, false).map(|target| target.text);
+    assert_eq!(text.as_deref(), Some("pub mod a;"));
+}
+
+#[test]
+fn a_match_in_a_path_is_set_apart_in_its_header() {
+    let mut app = app(DiffStyle::Unified);
+    let mut terminal = Terminal::new(TestBackend::new(110, 30)).unwrap();
+    terminal.draw(|frame| view::draw(frame, &mut app)).unwrap();
+    search(&mut app, "lib");
+    terminal.draw(|frame| view::draw(frame, &mut app)).unwrap();
+    let screen = terminal.backend().to_string();
+    assert!(screen.contains("1/1"), "{screen}");
+    let y = screen
+        .lines()
+        .position(|line| line.contains("▾ src/lib.rs"))
+        .unwrap();
+    let line = screen.lines().nth(y).unwrap().strip_prefix('"').unwrap();
+    let x = line[..line.find("lib.rs").unwrap()].chars().count();
+    let cell = &terminal.backend().buffer()[(x as u16, y as u16)];
+    assert_eq!(cell.bg, ratatui::style::Color::Yellow, "{screen}");
+}
+
+#[test]
+fn a_refresh_during_a_search_keeps_the_cursor_on_the_current_match() {
+    let mut app = app(DiffStyle::Unified);
+    render(&mut app, 110, 30);
+    search(&mut app, "mod");
+    press(&mut app, KeyCode::Enter);
+    let text = |app: &App| app.target_at(app.cursor, false).map(|target| target.text);
+    assert_eq!(text(&app).as_deref(), Some("pub mod b;"));
+    app.reload(review());
+    assert_eq!(text(&app).as_deref(), Some("pub mod b;"));
+}
+
+#[test]
+fn a_search_counts_and_moves_by_line_as_codiff_does() {
+    let mut state = review();
+    state.files[3].sections[0].patch =
+        "@@ -0,0 +1,2 @@\n+x.unwrap().unwrap()\n+y.unwrap()\n".into();
+    let mut app = App::new(
+        state,
+        "Local changes".into(),
+        DiffStyle::Unified,
+        Keymap::default(),
+        Mode::Dark,
+        None,
+        Viewed::in_memory(),
+    );
+    render(&mut app, 110, 30);
+    search(&mut app, "unwrap");
+    assert!(render(&mut app, 110, 30).contains("1/2"));
+    press(&mut app, KeyCode::Enter);
+    let text = app.target_at(app.cursor, false).map(|target| target.text);
+    assert_eq!(text.as_deref(), Some("y.unwrap()"));
+}
