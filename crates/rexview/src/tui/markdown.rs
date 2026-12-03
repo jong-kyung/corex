@@ -31,9 +31,12 @@ pub enum Shown {
     Code(String),
 }
 
-pub fn markdown(text: &str, cells: usize) -> Vec<Shown> {
+/// `text` as lines `cells` wide. With `breaks`, a line break in a paragraph starts a
+/// new line, as GitHub shows a comment, and otherwise it is a space, as markdown has it.
+pub fn markdown(text: &str, cells: usize, breaks: bool) -> Vec<Shown> {
     let mut writer = Writer {
         cells,
+        breaks,
         ..Writer::default()
     };
     for event in Parser::new(text) {
@@ -46,6 +49,7 @@ pub fn markdown(text: &str, cells: usize) -> Vec<Shown> {
 #[derive(Default)]
 struct Writer {
     cells: usize,
+    breaks: bool,
     lines: Vec<Shown>,
     line: Vec<Part>,
     pending_marker: Option<String>,
@@ -197,6 +201,7 @@ impl Writer {
                 };
                 self.text(&code, look);
             }
+            Event::SoftBreak if self.breaks => self.flush(),
             Event::SoftBreak => self.text(" ", self.look()),
             Event::HardBreak => self.flush(),
             Event::Rule => {
@@ -291,7 +296,7 @@ mod tests {
     use super::*;
 
     fn shown(text: &str, cells: usize) -> Vec<String> {
-        markdown(text, cells)
+        markdown(text, cells, false)
             .into_iter()
             .map(|line| match line {
                 Shown::Code(code) => format!("|{code}"),

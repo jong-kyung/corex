@@ -20,7 +20,7 @@ use unicode_width::UnicodeWidthChar;
 use super::highlight::Palette;
 use super::markdown::Part;
 use super::rows::{CardLine, CodeLine, DiffStyle, Row, side_cells};
-use super::text::{fit, shown, width, wrap_indented};
+use super::text::{fit, shown, width};
 use super::tree::Entry;
 
 const SIDEBAR_WIDTH: u16 = 34;
@@ -111,9 +111,6 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
             area,
         );
     }
-    if app.popup.is_some() {
-        draw_comment(frame, app);
-    }
 }
 
 fn is_input(card: &Row) -> bool {
@@ -198,56 +195,6 @@ fn draw_summary_box(frame: &mut Frame, app: &App, bottom: Rect) {
         cursor.min(area.right().saturating_sub(2)),
         area.y + 1,
     ));
-}
-
-/// A comment or a thread in full.
-fn draw_comment(frame: &mut Frame, app: &mut App) {
-    let Some((title, body)) = &app.popup else {
-        return;
-    };
-    let text_width = usize::from(
-        frame
-            .area()
-            .width
-            .saturating_sub(4)
-            .min(84)
-            .saturating_sub(4),
-    )
-    .max(1);
-    let lines: Vec<Line> = wrap_indented(body, text_width)
-        .into_iter()
-        .map(|line| Line::from(format!(" {line}")))
-        .collect();
-    let title = format!(" {title} ");
-    draw_popup(frame, title, lines, &mut app.popup_scroll);
-}
-
-/// `lines` in a box in the middle of the screen, scrolled by `scroll`.
-fn draw_popup(frame: &mut Frame, title: String, lines: Vec<Line<'static>>, scroll: &mut usize) {
-    let area = frame.area();
-    let popup_width = area.width.saturating_sub(4).min(84);
-    let height = (lines.len() as u16 + 2).min(area.height);
-    let visible = usize::from(height.saturating_sub(2));
-    *scroll = (*scroll).min(lines.len().saturating_sub(visible));
-    let [_, middle, _] = Layout::vertical([
-        Constraint::Fill(1),
-        Constraint::Length(height),
-        Constraint::Fill(1),
-    ])
-    .areas(area);
-    let [_, popup, _] = Layout::horizontal([
-        Constraint::Fill(1),
-        Constraint::Length(popup_width),
-        Constraint::Fill(1),
-    ])
-    .areas(middle);
-    frame.render_widget(Clear, popup);
-    frame.render_widget(
-        Paragraph::new(lines)
-            .block(Block::bordered().title(title))
-            .scroll((*scroll as u16, 0)),
-        popup,
-    );
 }
 
 fn draw_top_bar(frame: &mut Frame, app: &App, area: Rect) {
@@ -523,6 +470,7 @@ fn row_line(app: &App, row: &Row, width: usize) -> Line<'static> {
 /// A card's line `cells` cells wide, with its look on each span so it can sit beside
 /// another half.
 fn card_half(app: &App, row: &Row, cells: usize) -> Vec<Span<'static>> {
+    let blank = |cells: usize| Span::raw(" ".repeat(cells));
     let Row::Comment {
         reference,
         text,
@@ -530,43 +478,45 @@ fn card_half(app: &App, row: &Row, cells: usize) -> Vec<Span<'static>> {
         ..
     } = row
     else {
-        return vec![Span::raw(" ".repeat(cells))];
+        return vec![blank(cells)];
     };
-    let line = || Line::from(fit(&format!("{CARD_BAR}{text}"), cells));
-    let bar = || Span::raw(CARD_BAR).cyan();
-    let card = match reference {
-        CommentRef::Draft(_) => line().yellow(),
-        CommentRef::Thread(_) => line().italic(),
-        CommentRef::Input { .. } => match kind {
-            CardLine::Author => line().bold(),
-            _ => line(),
-        },
-        CommentRef::Answer(id) => {
-            let asked = app.answers.iter().find(|asked| asked.id == *id);
-            match (kind, asked.map(|asked| &asked.answer)) {
-                (CardLine::Question, _) => line().cyan().bold(),
-                (_, Some(Some(Err(_)))) => line().red(),
-                (_, Some(None)) => line().cyan().dim(),
-                (CardLine::Code, _) => line().cyan(),
-                (CardLine::Answer(parts), _) => Line::from(
-                    std::iter::once(bar())
-                        .chain(parts.iter().map(answer_span))
-                        .collect::<Vec<_>>(),
-                ),
-                _ => line(),
-            }
+    if *kind == CardLine::Gap {
+        return vec![blank(cells)];
+    }
+    // The bar tells whose card it is: the reviewer's draft, the agent's answer, or a
+    // comment.
+    let agent = matches!(reference, CommentRef::Answer(_))
+        && !matches!(kind, CardLine::Author | CardLine::Question);
+    let bar = Span::raw(CARD_BAR);
+    let bar = match reference {
+        CommentRef::Draft(_) => bar.yellow(),
+        _ if agent => bar.cyan(),
+        _ => bar.dim(),
+    };
+    let room = cells.saturating_sub(width(CARD_BAR));
+    let plain = || Span::raw(fit(text, room).trim_end().to_owned());
+    let failed = match reference {
+        CommentRef::Answer(id) => app
+            .answers
+            .iter()
+            .any(|asked| asked.id == *id && matches!(asked.answer, Some(Err(_)))),
+        _ => false,
+    };
+    let mut spans = vec![bar];
+    match kind {
+        CardLine::Author if matches!(reference, CommentRef::Draft(_)) => {
+            spans.push(plain().bold().yellow())
         }
-    };
-    let (style, used) = (card.style, card.width());
-    let mut spans: Vec<Span> = card
-        .spans
-        .into_iter()
-        .map(|span| {
-            let patched = style.patch(span.style);
-            span.style(patched)
-        })
-        .collect();
-    spans.push(Span::raw(" ".repeat(cells.saturating_sub(used))));
+        CardLine::Author => spans.push(plain().bold()),
+        CardLine::Agent => spans.push(plain().bold().cyan()),
+        CardLine::Text(parts) => spans.extend(parts.iter().map(answer_span)),
+        CardLine::Code => spans.push(plain().cyan()),
+        CardLine::Note if failed => spans.push(plain().red()),
+        CardLine::Note => spans.push(plain().dim()),
+        CardLine::Question | CardLine::Input | CardLine::Gap => spans.push(plain()),
+    }
+    let used: usize = spans.iter().map(Span::width).sum();
+    spans.push(blank(cells.saturating_sub(used)));
     spans
 }
 

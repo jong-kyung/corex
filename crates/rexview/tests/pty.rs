@@ -217,6 +217,22 @@ impl Session {
         self.wait_until(&format!("{text:?}"), |frame| frame.contains(text))
     }
 
+    /// Waits for a comment card: who wrote it on one line, and its text starting the next.
+    fn wait_for_card(&self, author: &str, body: &str) -> String {
+        let (author, body) = (format!("┃ {author}"), format!("┃ {body}"));
+        self.wait_until(&format!("{author:?} over {body:?}"), |frame| {
+            let lines: Vec<&str> = frame.lines().collect();
+            lines
+                .windows(2)
+                .any(|pair| pair[0].trim_end().ends_with(&author) && pair[1].contains(&body))
+        })
+    }
+
+    /// Waits for a draft whose text starts with `body`.
+    fn wait_for_draft(&self, body: &str) -> String {
+        self.wait_for_card("Git user · draft", body)
+    }
+
     /// Waits for `text` anywhere on the screen, for output printed outside the TUI.
     fn wait_for_output(&self, text: &str) {
         let started = Instant::now();
@@ -816,7 +832,10 @@ fn a_question_about_a_line_gets_the_agents_answer() {
     session.wait_for("Ask claude sonnet about src/app.rs:1");
     session.send("왜 바꿨나요?\r".as_bytes());
     let screen = session.wait_for("This change names the top");
-    assert!(screen.contains("claude sonnet · 왜 바꿨나요?"), "{screen}");
+    assert!(
+        screen.contains("┃ 왜 바꿨나요?") && screen.contains("◆ claude sonnet"),
+        "{screen}"
+    );
     let prompt = std::fs::read_to_string(claude.path().join("prompt")).unwrap();
     assert!(prompt.contains("\"body\": \"왜 바꿨나요?\"") && prompt.contains("\"lineNumber\": 1"));
     let args = std::fs::read_to_string(claude.path().join("args")).unwrap();
@@ -1110,11 +1129,11 @@ fn a_comment_typed_in_rexview_outlives_it() {
     .unwrap();
     let state_home = TempDir::new().unwrap();
     let mut session = open_pull_request(&repo, &gh, &state_home, &[]);
-    session.wait_for("┃ alice: Why rename?");
+    session.wait_for_card("alice", "Why rename?");
     session.send(b"jc");
     session.wait_for("Comment on src/app.rs:1");
     session.send("첫 줄은 그대로\r".as_bytes());
-    session.wait_for("✎ draft: 첫 줄은 그대로");
+    session.wait_for_draft("첫 줄은 그대로");
     session.send(b"q");
     assert!(session.wait_exit().success());
 
@@ -1126,9 +1145,9 @@ fn a_comment_typed_in_rexview_outlives_it() {
     std::fs::set_permissions(&editor, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     let env = [("EDITOR", editor.to_str().unwrap())];
     let mut session = open_pull_request(&repo, &gh, &state_home, &env);
-    session.wait_for("✎ draft: 첫 줄은 그대로");
+    session.wait_for_draft("첫 줄은 그대로");
     session.send(b"jjE");
-    session.wait_for("✎ draft: Edited outside");
+    session.wait_for_draft("Edited outside");
     session.send(b"q");
     assert!(session.wait_exit().success());
 }
@@ -1144,7 +1163,7 @@ fn a_review_goes_to_github_with_its_drafts() {
     session.send(b"jc");
     session.wait_for("Comment on src/app.rs:1");
     session.send(b"Why?\r");
-    session.wait_for("✎ draft: Why?");
+    session.wait_for_draft("Why?");
     session.send(b"S");
     session.wait_for("Submit a review with 1 comment");
     session.send(b"a");
@@ -1178,7 +1197,7 @@ fn quitting_waits_for_a_comment_on_its_way() {
     session.send(b"jc");
     session.wait_for("Comment on src/app.rs:1");
     session.send(b"Why?\r");
-    session.wait_for("✎ draft: Why?");
+    session.wait_for_draft("Why?");
     session.send(b"jP");
     session.wait_for("Sending to GitHub");
     session.send(b"q");
@@ -1201,11 +1220,11 @@ fn a_comment_github_refuses_for_a_pending_review_stays_a_draft() {
     session.send(b"jc");
     session.wait_for("Comment on src/app.rs:1");
     session.send(b"Why?\r");
-    session.wait_for("✎ draft: Why?");
+    session.wait_for_draft("Why?");
     // The draft is the row under the line.
     session.send(b"jP");
     let screen = session.wait_for("You already have a pending GitHub review on this pull request.");
-    assert!(screen.contains("✎ draft: Why?"), "{screen}");
+    assert!(screen.contains("┃ Why?"), "{screen}");
     let posts = std::fs::read_to_string(gh.path().join("posts")).unwrap();
     assert!(posts.contains(r#""commit_id":"abc123""#), "{posts}");
     session.send(b"q");
@@ -1349,7 +1368,7 @@ fn quitting_says_when_a_comment_on_its_way_fails() {
     session.send(b"jc");
     session.wait_for("Comment on src/app.rs:1");
     session.send(b"Why?\r");
-    session.wait_for("\u{270e} draft: Why?");
+    session.wait_for_draft("Why?");
     session.send(b"jP");
     session.wait_for("Sending to GitHub");
     session.send(b"q");
@@ -1423,7 +1442,7 @@ fn quitting_says_when_a_retried_comment_fails_again() {
     session.send(b"jc");
     session.wait_for("Comment on src/app.rs:1");
     session.send(b"Why?\r");
-    session.wait_for("\u{270e} draft: Why?");
+    session.wait_for_draft("Why?");
     session.send(b"jP");
     session.wait_for("Validation Failed");
     // The retry fails the same way, after the reviewer quit.
@@ -1450,7 +1469,7 @@ fn a_comment_being_written_outlives_the_refresh_a_sent_one_asks_for() {
     session.send(b"jc");
     session.wait_for("Comment on src/app.rs:1");
     session.send(b"First\r");
-    session.wait_for("\u{270e} draft: First");
+    session.wait_for_draft("First");
     session.send(b"jP");
     session.wait_for("Sending to GitHub");
     // GitHub has the comment once it is sent, so the refresh sees a changed review.
@@ -1466,7 +1485,7 @@ fn a_comment_being_written_outlives_the_refresh_a_sent_one_asks_for() {
     let screen = session.wait_until("the first sent", |frame| frame.contains("Comment sent."));
     assert!(screen.contains("Half written"), "{screen}");
     session.send(b"\r");
-    session.wait_for("\u{270e} draft: Half written");
+    session.wait_for_draft("Half written");
     session.send(b"q");
     assert!(session.wait_exit().success());
 }
@@ -1511,11 +1530,11 @@ fn a_refresh_that_changes_only_comments_lets_the_agent_finish() {
     session.send(b"jc");
     session.wait_for("Comment on src/app.rs:1");
     session.send(b"First\r");
-    session.wait_for("\u{270e} draft: First");
+    session.wait_for_draft("First");
     std::fs::write(gh.path().join("comments.json"), ONE_COMMENT).unwrap();
     session.send(b"jP");
     // The refresh after sending shows the comment GitHub has now, and the diff is the same.
-    session.wait_for("me: First");
+    session.wait_for_card("me", "First");
     std::fs::write(claude.path().join("go"), "").unwrap();
     session.wait_for("Run 1");
     let runs = std::fs::read_to_string(claude.path().join("count")).unwrap();
@@ -1533,7 +1552,7 @@ fn a_refresh_keeps_an_agent_rewriting_the_walkthrough_on_screen() {
     session.wait_for("Writing a walkthrough");
     std::fs::write(gh.path().join("comments.json"), ONE_COMMENT).unwrap();
     session.send(b"r");
-    let screen = session.wait_for("me: First");
+    let screen = session.wait_for_card("me", "First");
     assert!(
         screen.contains("Writing a walkthrough"),
         "the agent's progress still shows:\n{screen}"
@@ -1559,7 +1578,7 @@ fn a_refresh_that_changes_the_pull_requests_title_keeps_the_walkthrough() {
     std::fs::write(gh.path().join("comments.json"), ONE_COMMENT).unwrap();
     std::fs::write(claude.path().join("go"), "").unwrap();
     session.send(b"r");
-    let screen = session.wait_for("me: First");
+    let screen = session.wait_for_card("me", "First");
     assert!(screen.contains("Run 1"), "{screen}");
     let runs = std::fs::read_to_string(claude.path().join("count")).unwrap();
     assert_eq!(runs.trim(), "1", "the agent wasn't started again");
@@ -1788,11 +1807,11 @@ fn keys_typed_in_the_editor_reach_the_editor() {
     session.send(b"jc");
     session.wait_for("Comment on src/app.rs:1");
     session.send(b"First\r");
-    session.wait_for("\u{270e} draft: First");
+    session.wait_for_draft("First");
     session.send(b"jE");
     session.wait_for_output("Type the comment:");
     session.send(b"Typed in the editor\r");
-    session.wait_for("\u{270e} draft: Typed in the editor");
+    session.wait_for_draft("Typed in the editor");
     session.send(b"q");
     assert!(session.wait_exit().success());
 }
@@ -1902,7 +1921,7 @@ fn quitting_says_when_a_sent_draft_couldnt_be_cleared() {
     session.send(b"jc");
     session.wait_for("Comment on src/app.rs:1");
     session.send(b"Why?\r");
-    session.wait_for("\u{270e} draft: Why?");
+    session.wait_for_draft("Why?");
     session.send(b"jP");
     session.wait_for("Sending to GitHub");
     let state = state_home.path().join("rexview");
@@ -1937,9 +1956,14 @@ fn pasted_lines_go_into_the_text_box() {
     session.send(&paste(b"First line\r\nq"));
     session.wait_for("First line");
     session.send(b"\r");
-    let screen = session.wait_for("\u{270e} draft: First line");
+    let screen = session.wait_for_draft("First line");
+    let lines: Vec<&str> = screen.lines().collect();
+    let first = lines
+        .iter()
+        .position(|line| line.contains("┃ First line"))
+        .unwrap();
     assert!(
-        screen.contains("┃   q"),
+        lines[first + 1].contains("┃ q"),
         "the pasted line break stays: {screen}"
     );
     session.send(b"q");
@@ -2047,7 +2071,7 @@ fn copied_comments_reach_the_clipboard_through_the_terminal() {
     session.send(b"jc");
     session.wait_for("Comment on src/app.rs:");
     session.send(b"Why?\r");
-    session.wait_for("draft: Why?");
+    session.wait_for_draft("Why?");
     session.send(b"Y");
     session.wait_for("Copied 1 comment.");
     session.send(b"q");

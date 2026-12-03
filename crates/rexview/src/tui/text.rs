@@ -129,26 +129,6 @@ pub fn break_lines(text: &str, cells: usize) -> Vec<String> {
     lines
 }
 
-/// Like [`wrap`], but each line keeps its indentation.
-pub fn wrap_indented(text: &str, cells: usize) -> Vec<String> {
-    let mut lines = Vec::new();
-    for line in text.lines() {
-        let body = line.trim_start();
-        if body.is_empty() {
-            lines.push(String::new());
-            continue;
-        }
-        let indent = line[..line.len() - body.len()].replace('\t', "    ");
-        let room = cells.saturating_sub(width(&indent)).max(1);
-        lines.extend(
-            wrap(body, room)
-                .into_iter()
-                .map(|part| format!("{indent}{part}")),
-        );
-    }
-    lines
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -159,21 +139,6 @@ mod tests {
         assert_eq!(break_lines("한글자", 4), ["한글", "자"]);
         assert_eq!(break_lines("a\n", 3), ["a", ""]);
         assert_eq!(break_lines("abc", 3), ["abc", ""]);
-    }
-
-    #[test]
-    fn wrapping_keeps_indentation() {
-        assert_eq!(
-            wrap_indented("if x:\n    raise ValueError(\"too big\")\n\n\tdone", 16),
-            [
-                "if x:",
-                "    raise",
-                "    ValueError(\"",
-                "    too big\")",
-                "",
-                "    done"
-            ]
-        );
     }
 
     #[test]

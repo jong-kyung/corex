@@ -80,12 +80,21 @@ impl Row {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CardLine {
-    Text,
-    Question,
-    Code,
-    Answer(Vec<Part>),
+    /// Who wrote a comment or asked a question, or who is writing, at the top of what
+    /// they wrote.
     Author,
+    /// The agent, at the top of its answer.
+    Agent,
+    /// A line of a question asked about a line.
+    Question,
+    /// A line of a comment or an answer.
+    Text(Vec<Part>),
+    Code,
+    /// A line of an answer that isn't in yet, or of why it failed.
+    Note,
     Input,
+    /// The space between two cards, or two comments of a thread.
+    Gap,
 }
 
 /// A hunk line with its syntax colors and the words that changed against its pair.
