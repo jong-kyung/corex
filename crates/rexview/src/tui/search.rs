@@ -8,7 +8,6 @@ use rexview_core::repo::ChangedFile;
 
 use super::rows::{Hunk, Row, Rows};
 
-/// The search being typed, what it found on screen, and which of that is current.
 #[derive(Debug, Default)]
 pub struct Search {
     pub query: String,
@@ -26,26 +25,15 @@ pub struct Found {
 }
 
 impl Search {
+    pub fn is_blank(&self) -> bool {
+        self.query.trim().is_empty()
+    }
+
     /// The query as it matches: without the spaces around it, and in lowercase.
-    fn needle(&self) -> Vec<char> {
+    pub fn needle(&self) -> Vec<char> {
         lowercase(self.query.trim())
             .map(|(_, letter)| letter)
             .collect()
-    }
-
-    /// Whether the file has a match in its path or its hunks' lines, which the diff shows
-    /// it for.
-    pub fn in_file(&self, file: &ChangedFile, code: &[Vec<Hunk>]) -> bool {
-        let needle = self.needle();
-        let mut texts = std::iter::once(file.path.as_str())
-            .chain(file.old_path.as_deref())
-            .chain(
-                code.iter()
-                    .flatten()
-                    .flat_map(|hunk| &hunk.lines)
-                    .map(|line| line.line.text.as_str()),
-            );
-        texts.any(|text| !find(text, &needle).is_empty())
     }
 
     /// Finds the matches in the rows on screen, keeping the current one in range. A line
@@ -95,7 +83,6 @@ impl Search {
         self.current = self.current.min(self.found.len().saturating_sub(1));
     }
 
-    /// The matches on `row`, by side and where they are, and whether each is current.
     pub fn on_row(&self, row: usize) -> impl Iterator<Item = (&Found, bool)> {
         let first = self.found.partition_point(|found| found.row < row);
         self.found[first..]
@@ -106,15 +93,33 @@ impl Search {
     }
 }
 
-/// Each character of `text` in lowercase, by where it starts, one for one, so a match
-/// maps back to the original text.
+pub fn in_file(needle: &[char], file: &ChangedFile, code: &[Vec<Hunk>]) -> bool {
+    let mut texts = std::iter::once(file.path.as_str())
+        .chain(file.old_path.as_deref())
+        .chain(
+            code.iter()
+                .flatten()
+                .flat_map(|hunk| &hunk.lines)
+                .map(|line| line.line.text.as_str()),
+        );
+    texts.any(|text| contains(text, needle))
+}
+
+fn contains(text: &str, needle: &[char]) -> bool {
+    !needle.is_empty()
+        && text.char_indices().any(|(at, _)| {
+            lowercase(&text[at..])
+                .map(|(_, letter)| letter)
+                .take(needle.len())
+                .eq(needle.iter().copied())
+        })
+}
+
 fn lowercase(text: &str) -> impl Iterator<Item = (usize, char)> + '_ {
     text.char_indices()
         .map(|(at, letter)| (at, letter.to_lowercase().next().unwrap_or(letter)))
 }
 
-/// Where `needle` is in `text`, ignoring case, by byte ranges of `text`, none of them
-/// overlapping.
 fn find(text: &str, needle: &[char]) -> Vec<Range<usize>> {
     if needle.is_empty() {
         return Vec::new();
@@ -157,5 +162,8 @@ mod tests {
         assert_eq!(at("éAB", "ab"), [(2, 4)], "by byte, after a letter of two");
         assert_eq!(at("aaa", "aa"), [(0, 2)], "matches don't overlap");
         assert!(at("abc", "").is_empty());
+        // A letter whose lowercase is two letters stays one, so ranges stay on the text.
+        assert_eq!(at("İx", "i"), [(0, 2)]);
+        assert!(contains("xAbab", &['a', 'b']) && !contains("ba", &['a', 'b']));
     }
 }

@@ -2993,14 +2993,14 @@ fn a_search_shows_the_files_it_finds_and_moves_between_its_matches() {
         !screen.contains("main.rs") && !screen.contains("README.md"),
         "{screen}"
     );
-    // The current match stands out from the rest.
     let text = |app: &App| app.target_at(app.cursor, false).map(|target| target.text);
     assert_eq!(text(&app).as_deref(), Some("pub mod a;"));
-    // Each line of the backend's text starts with a quote.
+    // The cell of a line's "mod", past the quote each line of the backend's text starts
+    // with.
     let cell = |text: &str| {
         let y = screen.lines().position(|line| line.contains(text)).unwrap();
-        let line = screen.lines().nth(y).unwrap();
-        let x = line[..line.find(text).unwrap()].chars().count() + 5 - 1;
+        let line = screen.lines().nth(y).unwrap().strip_prefix('"').unwrap();
+        let x = line[..line.find(text).unwrap()].chars().count() + "-pub ".len();
         &terminal.backend().buffer()[(x as u16, y as u16)]
     };
     assert_eq!(cell("-pub mod a;").bg, ratatui::style::Color::Yellow);
@@ -3014,17 +3014,16 @@ fn a_search_shows_the_files_it_finds_and_moves_between_its_matches() {
     assert_eq!(text(&app).as_deref(), Some("pub mod b;"));
     app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::SHIFT));
     app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::SHIFT));
-    assert_eq!(app.search.as_ref().unwrap().current, 3, "it comes round");
-    assert_eq!(text(&app).as_deref(), Some("pub mod c;"));
+    assert_eq!(text(&app).as_deref(), Some("pub mod c;"), "it comes round");
 
-    // A line both sides of a split row show counts once.
     press(&mut app, KeyCode::Esc);
     assert_eq!(text(&app).as_deref(), Some("pub mod c;"), "esc stays");
     let screen = render(&mut app, 110, 30);
     assert!(screen.contains("README.md") && !screen.contains("Find in"));
+    // A line both sides of a split row show counts once.
     app.set_style(DiffStyle::Split);
     search(&mut app, "mod");
-    assert_eq!(app.search.as_ref().unwrap().found.len(), 4);
+    assert!(render(&mut app, 110, 30).contains("/4 "));
 }
 
 #[test]
@@ -3037,7 +3036,6 @@ fn a_search_finds_paths_within_the_filter_and_opens_folded_files() {
     assert!(matches!(app.rows.rows[app.cursor], Row::File(3)));
     press(&mut app, KeyCode::Esc);
 
-    // Folded files open for their matches.
     let header = app.rows.item_starts[1];
     move_to(&mut app, header);
     press(&mut app, KeyCode::Char('z'));
@@ -3046,7 +3044,6 @@ fn a_search_finds_paths_within_the_filter_and_opens_folded_files() {
     assert!(render(&mut app, 110, 30).contains("pub mod a;"));
     press(&mut app, KeyCode::Esc);
 
-    // Only the files the filter keeps are searched.
     press(&mut app, KeyCode::Char('f'));
     for character in "main".chars() {
         press(&mut app, KeyCode::Char(character));
@@ -3073,6 +3070,10 @@ fn a_walkthrough_that_opens_during_a_search_closes_it() {
         app.search.is_none() && screen.contains("README.md"),
         "{screen}"
     );
+    // Searching from the walkthrough searches the file tree.
+    press(&mut app, KeyCode::Char('w'));
+    press(&mut app, KeyCode::Char('/'));
+    assert!(app.view == super::app::View::Tree && app.search.is_some());
 }
 
 #[test]

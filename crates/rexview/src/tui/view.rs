@@ -23,6 +23,7 @@ use unicode_width::UnicodeWidthChar;
 use super::highlight::Palette;
 use super::markdown::Part;
 use super::rows::{CardLine, CodeLine, DiffStyle, Row, side_cells};
+use super::search::{Found, Search};
 use super::text::{fit, shown, width};
 use super::tree::Entry;
 
@@ -90,8 +91,10 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
             put_input_cursor(frame, app, diff, row);
         }
         None if app.filtering => draw_filter_hints(frame, bottom),
-        None if app.search.is_some() => draw_search(frame, app, bottom),
-        None => draw_hints(frame, app, bottom),
+        None => match &app.search {
+            Some(search) => draw_search(frame, search, bottom),
+            None => draw_hints(frame, app, bottom),
+        },
     }
     if app.show_help {
         draw_help(frame, app);
@@ -324,13 +327,10 @@ fn keep_end(text: &str, cells: usize) -> String {
     std::iter::once('…').chain(kept.into_iter().rev()).collect()
 }
 
-/// The search at the bottom: its text with the cursor after it, which of its matches is
-/// current out of how many, as Codiff counts them, and its keys.
-fn draw_search(frame: &mut Frame, app: &App, area: Rect) {
-    let Some(search) = &app.search else {
-        return;
-    };
-    let count = match (search.query.trim().is_empty(), search.found.len()) {
+/// The search at the bottom, with which of its matches is current out of how many, as
+/// Codiff counts them.
+fn draw_search(frame: &mut Frame, search: &Search, area: Rect) {
+    let count = match (search.is_blank(), search.found.len()) {
         (true, _) => String::new(),
         (false, 0) => "  0/0".to_owned(),
         (false, total) => format!("  {}/{total}", search.current + 1),
@@ -522,11 +522,10 @@ fn draw_diff(frame: &mut Frame, app: &App, area: Rect) {
         .enumerate()
         .take(usize::from(area.height))
         .map(|(offset, row)| {
-            let found: Vec<Highlight> = app
+            let found: Vec<(&Found, bool)> = app
                 .search
                 .iter()
                 .flat_map(|search| search.on_row(app.scroll + offset))
-                .map(|(found, current)| (found.old_side, found.at.clone(), current))
                 .collect();
             row_line(app, row, width, &found)
         })
@@ -539,11 +538,7 @@ fn draw_diff(frame: &mut Frame, app: &App, area: Rect) {
 }
 
 /// One diff row drawn `width` cells wide.
-/// A match to set apart in a line: the side of a split row it is on, where it is in the
-/// line's text, and whether it is the current one.
-type Highlight = (bool, Range<usize>, bool);
-
-fn row_line(app: &App, row: &Row, width: usize, found: &[Highlight]) -> Line<'static> {
+fn row_line(app: &App, row: &Row, width: usize, found: &[(&Found, bool)]) -> Line<'static> {
     let number_width = app.rows.number_width;
     match row {
         Row::File(index) => file_header(app, *index, width),
@@ -1061,13 +1056,12 @@ fn code_spans(
     spans
 }
 
-/// The matches on one side of a row, or on both for a unified one, by where they are and
-/// whether each is current.
-fn on_side(found: &[Highlight], old_side: Option<bool>) -> Vec<(Range<usize>, bool)> {
+/// The matches on one side of a row, or on both for a unified one.
+fn on_side(found: &[(&Found, bool)], old_side: Option<bool>) -> Vec<(Range<usize>, bool)> {
     found
         .iter()
-        .filter(|(side, ..)| old_side.is_none_or(|old_side| *side == old_side))
-        .map(|(_, at, current)| (at.clone(), *current))
+        .filter(|(found, _)| old_side.is_none_or(|old_side| found.old_side == old_side))
+        .map(|(found, current)| (found.at.clone(), *current))
         .collect()
 }
 
