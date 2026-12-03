@@ -736,7 +736,7 @@ async fn check_remote(root: &Path, reference: &PullRequestRef, head_sha: &str) -
             );
         }
     }
-    remotes.sort_by_key(|(name, _)| name != "origin");
+    remotes.sort_by_key(|(name, _)| crate::source::remote_rank(name));
     let same = |owner: &str, repo: &str| {
         owner.eq_ignore_ascii_case(&reference.owner) && repo.eq_ignore_ascii_case(&reference.repo)
     };

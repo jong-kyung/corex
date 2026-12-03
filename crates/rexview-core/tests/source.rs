@@ -94,8 +94,8 @@ async fn reads_pull_requests_from_the_upstream_of_a_fork_first() {
     let repo = Repo::new();
     repo.write("a.txt", "a\n");
     repo.commit_all("base");
-    // A fork's clone, as the GitHub CLI reads its remotes: upstream before origin.
-    repo.git(&["remote", "add", "origin", "git@github.com:me/fork.git"]);
+    // Each remote that should lose has an owner that sorts first, so a tie would pick it.
+    repo.git(&["remote", "add", "origin", "git@github.com:A/fork.git"]);
     repo.git(&[
         "remote",
         "add",
@@ -159,15 +159,27 @@ async fn reads_pull_requests_from_the_upstream_of_a_fork_first() {
     let error = parse(&bare, &["#3"]).await.unwrap_err().to_string();
     assert!(error.starts_with("could not resolve PR #3"), "{error}");
 
-    // Without an upstream, a remote named github comes before origin, and origin before
-    // the rest.
     let clone = Repo::new();
     for (name, url) in [
-        ("mirror", "https://github.com/x/mirror.git"),
-        ("origin", "https://github.com/x/origin.git"),
+        ("mirror", "https://github.com/A/mirror.git"),
+        ("origin", "https://github.com/B/origin.git"),
         ("github", "https://github.com/Owner/Repo.git"),
     ] {
         clone.git(&["remote", "add", name, url]);
     }
-    assert_eq!(source(&clone, &["#75"]).await, pull_request(75));
+    assert_eq!(
+        source(&clone, &["#75"]).await,
+        pull_request(75),
+        "github before origin"
+    );
+    clone.git(&["remote", "remove", "github"]);
+    assert_eq!(
+        source(&clone, &["#75"]).await,
+        Some(Source::PullRequest(PullRequestRef {
+            owner: "B".into(),
+            repo: "origin".into(),
+            number: 75,
+        })),
+        "origin before the rest"
+    );
 }
