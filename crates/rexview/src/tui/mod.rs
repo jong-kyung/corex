@@ -77,22 +77,18 @@ pub fn watched(source: Option<&Source>) -> bool {
     matches!(source, None | Some(Source::Branch(_)))
 }
 
-/// The settings rexview starts with, and what changes them as it runs.
 pub struct Setup {
     pub config: Config,
-    /// config.jsonc, which is read again each time it changes.
-    pub location: Option<PathBuf>,
-    /// The agent, model, and effort the command line gives, over the settings'.
-    pub overrides: (Option<Agent>, Option<String>, Option<String>),
+    pub config_path: Option<PathBuf>,
+    pub overrides: Overrides,
     pub settings: Settings,
 }
 
-/// How the status bar names the agent, with its model.
-fn agent_label(settings: &Settings) -> String {
-    match &settings.model {
-        Some(model) => format!("{} {model}", settings.agent.name()),
-        None => settings.agent.name().to_owned(),
-    }
+#[derive(Debug, Clone, Default)]
+pub struct Overrides {
+    pub agent: Option<Agent>,
+    pub model: Option<String>,
+    pub effort: Option<String>,
 }
 
 /// Woken by whatever the review waits for, once its answer is in, which goes before the
@@ -111,7 +107,7 @@ pub async fn run(
 ) -> Result<()> {
     let Setup {
         config,
-        location,
+        config_path,
         overrides,
         settings,
     } = setup;
@@ -148,7 +144,7 @@ pub async fn run(
                 let url = pull_request.reference.url();
                 app.set_drafts(Drafts::load(Drafts::default_store(), &url));
             }
-            app.agent = agent_label(&settings);
+            app.agent = settings.label();
             let mut session = Session {
                 watcher,
                 source,
@@ -166,8 +162,8 @@ pub async fn run(
                 linked: Vec::new(),
                 upgrade: crate::upgrade::check_in_background(),
                 delivering: None,
-                settings_watcher: location.clone().map(FileWatcher::start),
-                location,
+                settings_watcher: config_path.clone().map(FileWatcher::start),
+                config_path,
                 overrides,
             };
             session.narrate(&mut app, None).await;
@@ -201,9 +197,9 @@ struct Session {
     /// The look for a newer rexview, until it answers.
     upgrade: Option<Receiver<String>>,
     delivering: Option<Receiver<(app::Outgoing, Delivered)>>,
-    location: Option<PathBuf>,
+    config_path: Option<PathBuf>,
     settings_watcher: Option<FileWatcher>,
-    overrides: (Option<Agent>, Option<String>, Option<String>),
+    overrides: Overrides,
     /// What is on its way to GitHub, with the drafts as they went.
     sending: Option<(app::Send, Vec<Draft>, oneshot::Receiver<Sent>)>,
     /// The review being read again, with how many viewed marks had gone to GitHub when it
@@ -240,15 +236,17 @@ impl Delivered {
 }
 
 impl Session {
-    /// Takes config.jsonc as it is now. A setting that can't change what is on screen,
-    /// such as the diff style it starts with, waits for the next start.
     fn apply_settings(&mut self, app: &mut App) {
-        let Some(location) = &self.location else {
+        let Some(config_path) = &self.config_path else {
             return;
         };
-        let read = crate::config::load(location).and_then(|config| {
+        let read = crate::config::load(config_path).and_then(|config| {
             let keymap = keys::Keymap::new(&config.keys)?;
-            let (agent, model, effort) = self.overrides.clone();
+            let Overrides {
+                agent,
+                model,
+                effort,
+            } = self.overrides.clone();
             let settings = config.agent_settings(agent, model, effort, crate::agent::available)?;
             Ok((config, keymap, settings))
         });
@@ -261,7 +259,7 @@ impl Session {
         };
         app.keymap = keymap;
         app.comments_prefix = config.review_comments_prefix;
-        app.agent = agent_label(&settings);
+        app.agent = settings.label();
         if let Narrative::Agent(generator) = &mut self.narrative {
             generator.settings = settings.clone();
             generator.custom_prompt = config.walkthrough_prompt;
@@ -473,12 +471,7 @@ impl Session {
         // an agent still writing one, as in Codiff. A new title, description, comment, or
         // viewed mark only shows.
         if state.files == app.state.files {
-            let (walkthrough, status) = (app.walkthrough.take(), app.status.take());
-            app.reload(state);
-            if let Some(walkthrough) = walkthrough {
-                app.open_walkthrough(walkthrough);
-            }
-            app.status = status;
+            app.reload_keeping_walkthrough(state);
             self.reread_file(app).await;
             return;
         }
@@ -607,8 +600,8 @@ async fn review(
             None => true,
         });
         if std::mem::take(&mut app.open_settings) {
-            match &session.location {
-                Some(location) => open_settings(terminal, app, location)?,
+            match &session.config_path {
+                Some(config_path) => open_settings(terminal, app, config_path)?,
                 None => app.notice = Some("Settings need HOME to be set.".to_owned()),
             }
         }
@@ -844,8 +837,6 @@ fn edit_externally(screen: &mut DefaultTerminal, text: &str) -> Result<String> {
     Ok(std::fs::read_to_string(scratch.path())?)
 }
 
-/// Shows the settings screen, over Rex's window or else in place of the review, which
-/// takes what it saves once the file changes.
 fn open_settings(terminal: &mut DefaultTerminal, app: &mut App, path: &Path) -> Result<()> {
     let opened = match &app.in_rex {
         Some(_) => crate::rex::open_settings(path),
@@ -869,9 +860,8 @@ fn open_settings(terminal: &mut DefaultTerminal, app: &mut App, path: &Path) -> 
     Ok(())
 }
 
-/// Hands the terminal to `run`, such as an editor, and takes it back. The same terminal
-/// goes back to the shell's screen and returns, which keeps it from asking the terminal
-/// where its cursor is.
+/// The same terminal goes back to the shell's screen and returns, which keeps it from
+/// asking the terminal where its cursor is.
 fn away<T>(screen: &mut DefaultTerminal, run: impl FnOnce() -> T) -> Result<T> {
     terminal::disable_raw_mode()?;
     release_input()?;

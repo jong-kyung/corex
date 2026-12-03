@@ -110,7 +110,7 @@ fn beside(init: &Path, name: &str) -> PathBuf {
 }
 
 /// The text of `path`, or nothing when it doesn't exist.
-fn read(path: &Path) -> Result<String> {
+pub fn read(path: &Path) -> Result<String> {
     match std::fs::read_to_string(path) {
         Err(error) if error.kind() == ErrorKind::NotFound => Ok(String::new()),
         read => read.with_context(|| format!("Could not read {}", path.display())),

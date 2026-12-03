@@ -23,6 +23,15 @@ pub enum Agent {
 impl Agent {
     pub const PREFERRED: [Agent; 3] = [Agent::Codex, Agent::Claude, Agent::Pi];
 
+    /// The first agent installed, or Codex when none is, so an error names its missing
+    /// program.
+    pub fn first_available(available: impl Fn(Agent) -> bool) -> Agent {
+        Agent::PREFERRED
+            .into_iter()
+            .find(|&agent| available(agent))
+            .unwrap_or(Agent::Codex)
+    }
+
     /// How prompts and messages name the agent.
     pub fn label(self) -> &'static str {
         match self {
@@ -69,6 +78,16 @@ pub struct Settings {
     pub model: Option<String>,
     /// Codex's `model_reasoning_effort`, Claude's `--effort`, or Pi's `--thinking`.
     pub effort: Option<String>,
+}
+
+impl Settings {
+    /// How the status bar names the agent, with its model.
+    pub fn label(&self) -> String {
+        match &self.model {
+            Some(model) => format!("{} {model}", self.agent.name()),
+            None => self.agent.name().to_owned(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -226,8 +245,6 @@ pub async fn run(
     }
 }
 
-/// The models the agent's CLI offers, as its `--model` takes them, or none when it
-/// can't say.
 pub fn models(agent: Agent) -> Vec<String> {
     let listed = |args: &[&str]| {
         std::process::Command::new(program(agent))
@@ -250,7 +267,6 @@ pub fn models(agent: Agent) -> Vec<String> {
     }
 }
 
-/// The models Codex's catalog shows in its own picker.
 fn codex_models(catalog: &str) -> Vec<String> {
     #[derive(Deserialize)]
     struct Catalog {
@@ -266,6 +282,7 @@ fn codex_models(catalog: &str) -> Vec<String> {
             catalog
                 .models
                 .into_iter()
+                // Codex's own picker shows the models listed, and hides the rest.
                 .filter(|model| model.visibility.as_deref() == Some("list"))
                 .map(|model| model.slug)
                 .collect()
@@ -273,7 +290,6 @@ fn codex_models(catalog: &str) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// Pi's table of models, as `provider/model`.
 fn pi_models(table: &str) -> Vec<String> {
     table
         .lines()

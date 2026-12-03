@@ -67,7 +67,6 @@ rex.action{
 
 local SETTINGS = "rexview settings"
 
--- Shows the settings screen over the window, or the one open already.
 rex.action{
   name = "rexview_settings",
   title = "rexview: settings",

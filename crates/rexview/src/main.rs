@@ -33,7 +33,9 @@ async fn main() -> ExitCode {
         [Some("skill"), Some("--remove")] => install::remove_skill_command(),
         [Some("settings")] => settings::run(None),
         // Rex's window gets the file of the review that opens it, whatever its environment.
-        [Some("settings"), Some(path)] => settings::run(Some(path.into())),
+        [Some("settings"), Some(path)] if !path.starts_with('-') => {
+            settings::run(Some(path.into()))
+        }
         [Some("implode")] => install::implode(false),
         [Some("implode"), Some("--yes" | "-y")] => install::implode(true),
         [Some("upgrade"), ref rest @ ..] if rest.len() <= 2 => upgrade_command(rest),
@@ -149,8 +151,12 @@ async fn run(cli: Cli) -> Result<()> {
     };
     let setup = tui::Setup {
         config,
-        location,
-        overrides: (cli.agent, cli.model, cli.effort),
+        config_path: location,
+        overrides: tui::Overrides {
+            agent: cli.agent,
+            model: cli.model,
+            effort: cli.effort,
+        },
         settings,
     };
     tui::run(review, setup, keymap, narrative, viewed, watcher).await

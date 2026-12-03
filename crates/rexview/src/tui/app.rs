@@ -487,14 +487,17 @@ impl App {
         app
     }
 
-    /// Draws code in `mode`, keeping the walkthrough on screen.
     pub fn set_mode(&mut self, mode: Mode) {
         if mode == self.mode {
             return;
         }
         self.mode = mode;
+        self.reload_keeping_walkthrough(self.state.clone());
+    }
+
+    pub fn reload_keeping_walkthrough(&mut self, state: ReviewState) {
         let (walkthrough, status) = (self.walkthrough.take(), self.status.take());
-        self.reload(self.state.clone());
+        self.reload(state);
         if let Some(walkthrough) = walkthrough {
             self.open_walkthrough(walkthrough);
         }

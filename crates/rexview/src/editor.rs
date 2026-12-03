@@ -1,10 +1,7 @@
-//! The reader's own editor, `$VISUAL` or `$EDITOR`, or vi.
-
 use std::path::Path;
 
 use anyhow::{Result, bail};
 
-/// Edits the file at `path` in this terminal, and returns once the editor is closed.
 pub fn edit(path: &Path) -> Result<()> {
     let editor = ["VISUAL", "EDITOR"]
         .iter()

@@ -20,6 +20,15 @@ pub enum DiffStyle {
     Unified,
 }
 
+impl DiffStyle {
+    pub fn name(self) -> &'static str {
+        match self {
+            DiffStyle::Split => "split",
+            DiffStyle::Unified => "unified",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Row {
     /// The header of the file at this index of the review.

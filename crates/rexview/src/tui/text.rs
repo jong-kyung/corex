@@ -130,6 +130,24 @@ pub fn break_lines(text: &str, cells: usize) -> Vec<String> {
     lines
 }
 
+/// `text` cut to its last `cells` terminal cells, starting with `…` when it was cut.
+pub fn keep_end(text: &str, cells: usize) -> String {
+    if width(text) <= cells {
+        return text.to_owned();
+    }
+    let mut kept: Vec<char> = Vec::new();
+    let mut used = 1;
+    for character in text.chars().rev() {
+        let wide = character.width().unwrap_or(0);
+        if used + wide > cells {
+            break;
+        }
+        kept.push(character);
+        used += wide;
+    }
+    std::iter::once('…').chain(kept.into_iter().rev()).collect()
+}
+
 /// Edits a line of text with a key, a plain character typed or Backspace, and says whether
 /// the text changed.
 pub fn edit_line(text: &mut String, key: KeyEvent) -> bool {

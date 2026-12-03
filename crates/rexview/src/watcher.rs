@@ -1,4 +1,4 @@
-//! Polls the working tree and says once when it has changed, and polls the settings.
+//! Polls the working tree and says once when it has changed.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -52,7 +52,6 @@ impl Drop for Watcher {
     }
 }
 
-/// Polls a file, such as the settings, and says each time it has changed.
 pub struct FileWatcher {
     changed: Arc<AtomicBool>,
     task: JoinHandle<()>,
@@ -77,7 +76,6 @@ impl FileWatcher {
         Self { changed, task }
     }
 
-    /// Whether the file has changed since this was last asked.
     pub fn changed(&self) -> bool {
         self.changed.swap(false, Ordering::Relaxed)
     }

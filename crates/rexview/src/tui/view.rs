@@ -24,7 +24,7 @@ use super::highlight::Palette;
 use super::markdown::Part;
 use super::rows::{CardLine, CodeLine, DiffStyle, Row, file_title, side_cells};
 use super::search::{Found, Search};
-use super::text::{fit, shown, width};
+use super::text::{fit, keep_end, shown, width};
 use super::tree::Entry;
 
 const SIDEBAR_WIDTH: u16 = 34;
@@ -313,24 +313,6 @@ fn draw_top_bar(frame: &mut Frame, app: &App, area: Rect) {
 /// what follows it on the line still shows.
 fn clip(text: &str, cells: usize) -> String {
     fit(text, cells.min(width(text)))
-}
-
-/// `text` cut to its last `cells` terminal cells, starting with `…` when it was cut.
-fn keep_end(text: &str, cells: usize) -> String {
-    if width(text) <= cells {
-        return text.to_owned();
-    }
-    let mut kept: Vec<char> = Vec::new();
-    let mut used = 1;
-    for character in text.chars().rev() {
-        let wide = character.width().unwrap_or(0);
-        if used + wide > cells {
-            break;
-        }
-        kept.push(character);
-        used += wide;
-    }
-    std::iter::once('…').chain(kept.into_iter().rev()).collect()
 }
 
 /// The search at the bottom, with which of its matches is current out of how many, as

@@ -1,9 +1,6 @@
-//! `rexview settings`: a screen that changes config.jsonc in place, keeping what the
-//! reader wrote there.
-
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::mpsc::{self, Receiver};
+use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::Duration;
 
 use anyhow::{Context, Result};
@@ -18,7 +15,8 @@ use ratatui::{DefaultTerminal, Frame};
 use crate::agent::{self, Agent};
 use crate::config::{self, Config, Theme};
 use crate::tui::DiffStyle;
-use crate::tui::text::{edit_line, fit, width};
+use crate::tui::comments::DEFAULT_PREFIX;
+use crate::tui::text::{edit_line, fit, keep_end, width};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Row {
@@ -45,8 +43,7 @@ const ROWS: [Row; 9] = [
     Row::Keys,
 ];
 
-/// The width of the labels' column.
-const LABEL: usize = 20;
+const LABEL_WIDTH: usize = 20;
 
 impl Row {
     fn label(self) -> &'static str {
@@ -82,7 +79,6 @@ impl Row {
     }
 }
 
-/// What the file gets for a setting.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Value {
     Text(String),
@@ -102,8 +98,6 @@ fn text(text: &str) -> Option<Value> {
     Some(Value::Text(text.to_owned()))
 }
 
-/// A value a row can take, as it shows and as the file gets it, with none for the
-/// default, which leaves the setting out.
 type Choice = (String, Option<Value>);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -116,27 +110,21 @@ struct Form {
     path: PathBuf,
     config: Config,
     row: usize,
-    /// The text typed into the row, while it is typed.
     input: Option<String>,
-    /// Each agent's models, once its CLI has listed them.
     models: HashMap<Agent, Vec<String>>,
-    /// The agent the settings get when they name none.
-    installed: Agent,
+    fallback: Agent,
     notice: Option<Notice>,
     quit: bool,
     edit_file: bool,
 }
 
-/// Opens the settings screen on config.jsonc, or the file at `path`, writing the template
-/// there first when there is no file.
 pub fn run(path: Option<PathBuf>) -> Result<()> {
     let path = match path {
         Some(path) => path,
         None => config::location().context("no place for config.jsonc; set HOME")?,
     };
     config::write_template(&path)?;
-    let installed = Config::default().agent_or_installed(agent::available);
-    let mut form = Form::open(path, installed);
+    let mut form = Form::open(path, Agent::first_available(agent::available));
     let models = list_models();
     let mut terminal = ratatui::try_init()?;
     let shown = show(&mut terminal, &mut form, &models);
@@ -144,7 +132,6 @@ pub fn run(path: Option<PathBuf>) -> Result<()> {
     shown
 }
 
-/// Asks each installed agent for its models, which take a moment to list.
 fn list_models() -> Receiver<(Agent, Vec<String>)> {
     let (sender, receiver) = mpsc::channel();
     for agent in Agent::PREFERRED
@@ -164,63 +151,77 @@ fn show(
     form: &mut Form,
     models: &Receiver<(Agent, Vec<String>)>,
 ) -> Result<()> {
+    let mut listing = true;
+    let mut changed = true;
     while !form.quit {
-        while let Ok((agent, listed)) = models.try_recv() {
-            form.models.insert(agent, listed);
+        while listing {
+            match models.try_recv() {
+                Ok((agent, listed)) => {
+                    form.models.insert(agent, listed);
+                    changed = true;
+                }
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => listing = false,
+            }
         }
-        terminal.draw(|frame| draw(frame, form))?;
-        if event::poll(Duration::from_millis(100))?
-            && let Event::Key(key) = event::read()?
-            && key.kind == KeyEventKind::Press
-        {
-            form.press(key);
+        if std::mem::take(&mut changed) {
+            terminal.draw(|frame| draw(frame, form))?;
+        }
+        // Keys are waited for in turns while the models are still being listed.
+        if !listing || event::poll(Duration::from_millis(100))? {
+            // A resize redraws too.
+            changed = true;
+            if let Event::Key(key) = event::read()?
+                && key.kind == KeyEventKind::Press
+            {
+                form.press(key);
+            }
         }
         if std::mem::take(&mut form.edit_file) {
             ratatui::restore();
             let edited = crate::editor::edit(&form.path);
             *terminal = ratatui::try_init()?;
-            form.reread(edited);
+            form.settle(
+                edited.and_then(|()| config::load(&form.path)),
+                "Read config.jsonc.",
+            );
         }
     }
     Ok(())
 }
 
 impl Form {
-    fn open(path: PathBuf, installed: Agent) -> Self {
+    fn open(path: PathBuf, fallback: Agent) -> Self {
         let mut form = Self {
             path,
             config: Config::default(),
             row: 0,
             input: None,
             models: HashMap::new(),
-            installed,
+            fallback,
             notice: None,
             quit: false,
             edit_file: false,
         };
-        form.reread(Ok(()));
-        form.notice = form
-            .notice
-            .take()
-            .filter(|notice| matches!(notice, Notice::Failed(_)));
+        match config::load(&form.path) {
+            Ok(config) => form.config = config,
+            Err(error) => form.notice = Some(Notice::Failed(format!("{error:#}"))),
+        }
         form
     }
 
-    /// Takes the file as it is now, after the reader's editor had it.
-    fn reread(&mut self, edited: Result<()>) {
-        let read = edited.and_then(|()| config::load(&self.path));
+    fn settle(&mut self, read: Result<Config>, done: &str) {
         self.notice = Some(match read {
             Ok(config) => {
                 self.config = config;
-                Notice::Done("Read config.jsonc.".to_owned())
+                Notice::Done(done.to_owned())
             }
             Err(error) => Notice::Failed(format!("{error:#}")),
         });
     }
 
     fn agent(&self) -> Agent {
-        self.config
-            .agent_or_installed(|agent| agent == self.installed)
+        self.config.agent.unwrap_or(self.fallback)
     }
 
     fn choices(&self, row: Row) -> Vec<Choice> {
@@ -230,63 +231,64 @@ impl Form {
                 .map(|name| ((*name).to_owned(), text(name)))
                 .collect()
         };
-        let mut choices = match row {
-            Row::DiffStyle => vec![("split".to_owned(), None)],
-            Row::Whitespace => vec![
-                ("off".to_owned(), None),
-                ("on".to_owned(), Some(Value::Flag(true))),
-            ],
-            Row::Theme => vec![("auto".to_owned(), None)],
-            Row::Agent => vec![(format!("auto, {}", self.installed.label()), None)],
+        let with_default = |default: String, rest: Vec<Choice>| {
+            std::iter::once((default, None)).chain(rest).collect()
+        };
+        match row {
+            Row::DiffStyle => with_default(
+                DiffStyle::Split.name().to_owned(),
+                named(&[DiffStyle::Unified.name()]),
+            ),
+            Row::Whitespace => with_default(
+                "off".to_owned(),
+                vec![("on".to_owned(), Some(Value::Flag(true)))],
+            ),
+            Row::Theme => with_default(
+                Theme::Auto.name().to_owned(),
+                named(&[Theme::Dark.name(), Theme::Light.name()]),
+            ),
+            Row::Agent => with_default(
+                format!("auto, {}", self.fallback.label()),
+                Agent::PREFERRED
+                    .iter()
+                    .map(|agent| (agent.label().to_owned(), text(agent.name())))
+                    .collect(),
+            ),
             Row::Model => {
                 let agent = self.agent();
                 let default = match config::default_model(agent) {
                     Some(model) => format!("default, {model}"),
                     None => format!("{}'s default", agent.label()),
                 };
-                vec![(default, None)]
+                let listed = self
+                    .models
+                    .get(&agent)
+                    .map(Vec::as_slice)
+                    .unwrap_or_default();
+                let typed = self
+                    .config
+                    .model
+                    .as_ref()
+                    .filter(|model| !listed.contains(model));
+                let models = typed.into_iter().chain(listed);
+                with_default(
+                    default,
+                    models.map(|model| (model.clone(), text(model))).collect(),
+                )
             }
-            Row::Effort => vec![("default".to_owned(), None)],
-            Row::Prompt | Row::Heading | Row::Keys => return Vec::new(),
-        };
-        match row {
-            Row::DiffStyle => choices.extend(named(&["unified"])),
-            Row::Theme => choices.extend(named(&["dark", "light"])),
-            Row::Agent => choices.extend(
-                Agent::PREFERRED
-                    .iter()
-                    .map(|agent| (agent.label().to_owned(), text(agent.name()))),
-            ),
-            Row::Model => {
-                let listed = self.models.get(&self.agent()).cloned().unwrap_or_default();
-                // A model the reader typed stays among them.
-                if let Some(model) = &self.config.model
-                    && !listed.contains(model)
-                {
-                    choices.push((model.clone(), text(model)));
-                }
-                choices.extend(listed.iter().map(|model| (model.clone(), text(model))));
-            }
-            Row::Effort => choices.extend(named(self.agent().efforts())),
-            _ => {}
+            Row::Effort => with_default("default".to_owned(), named(self.agent().efforts())),
+            Row::Prompt | Row::Heading | Row::Keys => Vec::new(),
         }
-        choices
     }
 
-    /// The row's value in the settings, as its choices give it.
     fn value(&self, row: Row) -> Option<Value> {
         let config = &self.config;
         match row {
-            Row::DiffStyle => match config.diff_style {
-                DiffStyle::Split => None,
-                DiffStyle::Unified => text("unified"),
-            },
+            Row::DiffStyle => (config.diff_style != DiffStyle::default())
+                .then(|| Value::Text(config.diff_style.name().to_owned())),
             Row::Whitespace => config.show_whitespace.then_some(Value::Flag(true)),
-            Row::Theme => match config.theme {
-                Theme::Auto => None,
-                Theme::Dark => text("dark"),
-                Theme::Light => text("light"),
-            },
+            Row::Theme => (config.theme != Theme::default())
+                .then(|| Value::Text(config.theme.name().to_owned())),
             Row::Agent => config.agent.and_then(|agent| text(agent.name())),
             Row::Model => config.model.as_deref().and_then(text),
             Row::Effort => config.effort.as_deref().and_then(text),
@@ -349,41 +351,25 @@ impl Form {
 
     fn set(&mut self, row: Row, value: Option<Value>) {
         let mut edits = vec![(row.setting(), value)];
-        // A model and an effort are their agent's.
         if row == Row::Agent {
             edits.extend([("model", None), ("effort", None)]);
         }
-        self.notice = Some(match self.write(edits) {
-            Ok(config) => {
-                self.config = config;
-                Notice::Done("Saved.".to_owned())
-            }
-            Err(error) => Notice::Failed(format!("{error:#}")),
-        });
+        let written = self.write(edits);
+        self.settle(written, "Saved.");
     }
 
-    /// Writes the edits into the file as it is now, when the settings they make are ones
-    /// rexview takes.
     fn write(&self, edits: Vec<(&str, Option<Value>)>) -> Result<Config> {
-        let text = match std::fs::read_to_string(&self.path) {
-            Ok(text) => text,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
-            Err(error) => {
-                return Err(error)
-                    .with_context(|| format!("could not read {}", self.path.display()));
-            }
-        };
+        let text = crate::install::read(&self.path)?;
         let text = edits.into_iter().try_fold(text, |text, (setting, value)| {
             config::edit(&text, setting, value.map(Into::into))
         })?;
         let config = config::parse(&text).context("config.jsonc has an error")?;
-        config.agent_settings(None, None, None, |agent| agent == self.installed)?;
+        config.agent_settings(None, None, None, |agent| agent == self.fallback)?;
         crate::install::write(&self.path, &text)?;
         Ok(config)
     }
 
-    fn shown(&self, row: Row) -> String {
-        let choices = self.choices(row);
+    fn shown(&self, row: Row, choices: &[Choice]) -> String {
         let value = self.value(row);
         if let Some((label, _)) = choices.iter().find(|(_, choice)| *choice == value) {
             return label.clone();
@@ -391,7 +377,7 @@ impl Form {
         match (row, value) {
             (Row::Keys, _) => "edit config.jsonc".to_owned(),
             (_, Some(Value::Text(text))) => text,
-            (Row::Heading, None) => "default, # Address these Review Comments".to_owned(),
+            (Row::Heading, None) => format!("default, {DEFAULT_PREFIX}"),
             _ => "none".to_owned(),
         }
     }
@@ -399,7 +385,7 @@ impl Form {
 
 fn draw(frame: &mut Frame, form: &Form) {
     let area = frame.area();
-    let room = usize::from(area.width).saturating_sub(LABEL + 7);
+    let room = usize::from(area.width).saturating_sub(LABEL_WIDTH + 7);
     let mut lines = vec![
         Line::from(vec![
             " Settings ".bold(),
@@ -410,27 +396,27 @@ fn draw(frame: &mut Frame, form: &Form) {
     let mut cursor = None;
     for (index, row) in ROWS.iter().enumerate() {
         let selected = index == form.row;
-        let label = format!("{:<LABEL$}", row.label());
+        let label = format!("{:<LABEL_WIDTH$}", row.label());
         let mut line = Line::from(vec![
             Span::raw(if selected { " › " } else { "   " }),
             if selected { label.bold() } else { label.into() },
         ]);
         match (&form.input, selected) {
             (Some(input), true) => {
-                let tail: String = fit_tail(input, room);
+                let tail = keep_end(input, room.saturating_sub(1));
                 cursor = Some(Position::new(
-                    (3 + LABEL + 2 + width(&tail)) as u16,
+                    (3 + LABEL_WIDTH + 2 + width(&tail)) as u16,
                     lines.len() as u16,
                 ));
                 line.push_span(Span::raw(format!("  {tail}")).reversed());
             }
             _ => {
-                let shown = fit(&form.shown(*row), room);
+                let choices = form.choices(*row);
+                let shown = fit(&form.shown(*row, &choices), room);
                 let shown = shown.trim_end();
-                let choosable = !form.choices(*row).is_empty();
-                line.push_span(match (selected, choosable) {
-                    (true, true) => Span::raw(format!("‹ {shown} ›")).cyan(),
-                    (true, false) => Span::raw(format!("  {shown}")).cyan(),
+                line.push_span(match (selected, choices.is_empty()) {
+                    (true, false) => Span::raw(format!("‹ {shown} ›")).cyan(),
+                    (true, true) => Span::raw(format!("  {shown}")).cyan(),
                     (false, _) => Span::raw(format!("  {shown}")),
                 });
             }
@@ -460,21 +446,6 @@ fn draw(frame: &mut Frame, form: &Form) {
     if let Some(cursor) = cursor {
         frame.set_cursor_position(cursor);
     }
-}
-
-/// The end of `text` that fits in `cells`, so the end being typed stays in view.
-fn fit_tail(text: &str, cells: usize) -> String {
-    let mut tail: Vec<char> = Vec::new();
-    let mut used = 0;
-    for character in text.chars().rev() {
-        let cells_of = width(&character.to_string());
-        if used + cells_of > cells.saturating_sub(1) {
-            break;
-        }
-        used += cells_of;
-        tail.push(character);
-    }
-    tail.into_iter().rev().collect()
 }
 
 #[cfg(test)]
@@ -515,7 +486,6 @@ mod tests {
         );
         assert!(file(&form).contains("// \"theme\": \"auto\","));
         assert_eq!(form.notice, Some(Notice::Done("Saved.".into())));
-        // Back at the default, the setting leaves the file.
         press(&mut form, "h");
         assert_eq!(file(&form), config::TEMPLATE);
     }
@@ -551,11 +521,8 @@ mod tests {
             .map(|(label, _)| label)
             .collect();
         assert_eq!(labels, ["default, gpt-6.1-terra", "mine", "gpt-5.5"]);
-        press(&mut form, "jjjjl");
-        assert_eq!(
-            config::parse(&file(&form)).unwrap().model,
-            Some("gpt-5.5".into())
-        );
+        press(&mut form, "jjjjh");
+        assert_eq!(config::parse(&file(&form)).unwrap().model, None);
     }
 
     #[test]

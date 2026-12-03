@@ -43,7 +43,6 @@ pub fn send(to: &AgentTerminal, text: &str) -> Result<()> {
     Ok(())
 }
 
-/// Shows the settings screen over Rex's window, or brings forward the one open already.
 pub fn open_settings(path: &Path) -> Result<()> {
     #[derive(Deserialize)]
     struct Shown {

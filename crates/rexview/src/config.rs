@@ -46,6 +46,14 @@ pub enum Theme {
 }
 
 impl Theme {
+    pub fn name(self) -> &'static str {
+        match self {
+            Theme::Auto => "auto",
+            Theme::Dark => "dark",
+            Theme::Light => "light",
+        }
+    }
+
     /// The color mode to draw with, or `None` to ask the terminal.
     pub fn mode(self) -> Option<Mode> {
         match self {
@@ -60,17 +68,6 @@ impl Theme {
 const CODEX_MODEL: &str = "gpt-6.1-terra";
 
 impl Config {
-    /// The agent the settings name, or else the first installed, or Codex when none is
-    /// there, so an error names its missing program.
-    pub fn agent_or_installed(&self, available: impl Fn(Agent) -> bool) -> Agent {
-        self.agent.unwrap_or_else(|| {
-            Agent::PREFERRED
-                .into_iter()
-                .find(|&agent| available(agent))
-                .unwrap_or(Agent::Codex)
-        })
-    }
-
     /// The agent settings, with the command line's choices over the config's. Codex uses
     /// its default model at medium effort, and Claude uses Sonnet, unless told otherwise.
     pub fn agent_settings(
@@ -80,7 +77,9 @@ impl Config {
         effort: Option<String>,
         available: impl Fn(Agent) -> bool,
     ) -> Result<Settings> {
-        let configured = self.agent_or_installed(available);
+        let configured = self
+            .agent
+            .unwrap_or_else(|| Agent::first_available(available));
         let agent = agent.unwrap_or(configured);
         // The settings' model and effort are their agent's, so another agent ignores them.
         let (model, effort) = if agent == configured {
@@ -117,7 +116,6 @@ impl Config {
     }
 }
 
-/// The model an agent gets unless the settings name one, or none for the agent's own.
 pub fn default_model(agent: Agent) -> Option<&'static str> {
     match agent {
         Agent::Codex => Some(CODEX_MODEL),
@@ -143,7 +141,6 @@ pub const TEMPLATE: &str = include_str!("../config.jsonc");
 
 /// Writes the template at `path` when nothing is there, and says whether it did.
 pub fn write_template(path: &Path) -> Result<bool> {
-    // Anything there stays, even a link whose file is gone, which writing would replace.
     if std::fs::symlink_metadata(path).is_ok() {
         return Ok(false);
     }
@@ -190,8 +187,6 @@ pub fn parse(text: &str) -> Result<Config> {
     Ok(serde_json::from_slice(&json)?)
 }
 
-/// `text` with the setting `name` at `value`, or without it when there is none, keeping
-/// everything else as the reader wrote it.
 pub fn edit(text: &str, name: &str, value: Option<CstInputValue>) -> Result<String> {
     let root = CstRootNode::parse(text, &ParseOptions::default())
         .map_err(|error| anyhow::anyhow!("{error}"))?;
@@ -212,6 +207,16 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_template_leaves_a_link_whose_file_is_gone() {
+        let home = tempfile::TempDir::new().unwrap();
+        let link = home.path().join("config.jsonc");
+        std::os::unix::fs::symlink(home.path().join("gone.jsonc"), &link).unwrap();
+        assert!(!write_template(&link).unwrap());
+        assert!(link.is_symlink());
+        assert!(!home.path().join("gone.jsonc").exists());
+    }
+
+    #[test]
     fn an_edit_keeps_the_readers_comments() {
         let text =
             "{\n  // Mine.\n  \"agent\": \"pi\", // also mine\n  // \"theme\": \"auto\",\n}\n";
@@ -221,11 +226,9 @@ mod tests {
             text,
             "{\n  // Mine.\n  \"agent\": \"claude\", // also mine\n  \"show_whitespace\": true,\n  // \"theme\": \"auto\",\n}\n"
         );
-        let text = edit(&text, "agent", None).unwrap();
-        assert!(!text.contains("agent"), "{text}");
-        assert!(
-            text.contains("// also mine") || text.contains("// Mine."),
-            "{text}"
+        assert_eq!(
+            edit(&text, "agent", None).unwrap(),
+            "{\n  // Mine.\n  \"show_whitespace\": true,\n  // \"theme\": \"auto\",\n}\n"
         );
         assert_eq!(
             edit("", "theme", Some("dark".into())).unwrap(),

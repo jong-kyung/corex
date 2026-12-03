@@ -2166,7 +2166,6 @@ fn settings_open_over_rex_and_apply_as_they_are_saved() {
     let mut session = Session::start_with(&repo, &[], None, &TempDir::new().unwrap(), &env);
     session.wait_for("fn top() {}");
     session.send(b",");
-    // A settings screen open already comes forward.
     let args = rex.path().join("args");
     let deadline = std::time::Instant::now() + Duration::from_secs(10);
     while std::fs::read_to_string(&args).unwrap_or_default() != "focus\nblock:settings\n" {
