@@ -89,6 +89,17 @@ pub async fn parse_target(args: &[String], cwd: &Path) -> Result<Target> {
                 continue;
             }
             let marker = arg.to_ascii_lowercase();
+            if matches!(marker.as_str(), "pr" | "pull-request")
+                && let Some(reference) = args
+                    .get(index)
+                    .map(|next| parse_review_url(next))
+                    .transpose()?
+                    .flatten()
+            {
+                pull_request = Some(reference);
+                index += 1;
+                continue;
+            }
             if let Some(number) = args
                 .get(index)
                 .and_then(|next| pull_request_number_in(next))
@@ -228,8 +239,9 @@ pub fn parse_review_url(arg: &str) -> Result<Option<PullRequestRef>> {
     Ok(None)
 }
 
-/// The pull request with `number` in the GitHub repository a remote points at, origin
-/// first, as Codiff picks it.
+/// The pull request with `number` in the GitHub repository a remote points at, picked as
+/// the GitHub CLI picks it: upstream, then github, then origin, then any other, so a
+/// fork's clone finds its upstream's pull requests.
 async fn resolve_pull_request(repo: &Path, number: u32) -> Result<PullRequestRef> {
     let remotes = crate::git::git(repo, &["remote", "-v"])
         .await
@@ -245,12 +257,13 @@ async fn resolve_pull_request(repo: &Path, number: u32) -> Result<PullRequestRef
         let Some((owner, name_of_repo)) = github_repository(url) else {
             continue;
         };
-        let priority = match (name == "origin", direction == "(fetch)") {
-            (true, true) => 0,
-            (true, false) => 1,
-            (false, true) => 2,
-            (false, false) => 3,
+        let rank = match name {
+            "upstream" => 0,
+            "github" => 1,
+            "origin" => 2,
+            _ => 3,
         };
+        let priority = 2 * rank + u8::from(direction != "(fetch)");
         candidates.push((priority, owner, name_of_repo));
     }
     candidates.sort();
