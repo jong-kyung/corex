@@ -86,15 +86,24 @@ case ":$PATH:" in
   *":$directory:"*) ;;
   *) echo "$directory isn't on PATH. Add it to your shell's profile, such as with: export PATH=\"$directory:\$PATH\"" ;;
 esac
+# Rex's terminals name its directory, and its rex says "rex <version>" to `rex version`,
+# which tells it from another program of the same name, such as a deployment tool's.
+in_rex() {
+  [ -x "${REX_BIN_DIR:-}/rex" ] && return 0
+  command -v rex >/dev/null 2>&1 &&
+    rex version 2>/dev/null </dev/null | head -n 1 | grep -Eq '^rex [0-9]'
+}
+
 # In a terminal, rexview sets itself up: in Rex when Rex is there, and otherwise the
 # agent skill alone. Its questions read the terminal, since sh reads this from a pipe.
 if [ -t 1 ] && (: </dev/tty) 2>/dev/null; then
-  if command -v rex >/dev/null 2>&1 || [ -x "${REX_BIN_DIR:-}/rex" ]; then
+  if in_rex; then
     "$directory/rexview" install </dev/tty ||
       echo "Run \`rexview install\` again to open rexview from Rex with shift+cmd+r."
   else
     "$directory/rexview" skill </dev/tty ||
       echo "Run \`rexview skill\` again for the agent skill."
+    echo "To open rexview from Rex with shift+cmd+r, run \`rexview install\` there."
   fi
 else
   echo "Run \`rexview install\` to open rexview from Rex with shift+cmd+r, or \`rexview skill\` for the agent skill alone."
