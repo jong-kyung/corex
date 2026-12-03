@@ -22,7 +22,7 @@ use unicode_width::UnicodeWidthChar;
 
 use super::highlight::Palette;
 use super::markdown::Part;
-use super::rows::{CardLine, CodeLine, DiffStyle, Row, side_cells};
+use super::rows::{CardLine, CodeLine, DiffStyle, Row, file_title, side_cells};
 use super::search::{Found, Search};
 use super::text::{fit, shown, width};
 use super::tree::Entry;
@@ -541,7 +541,7 @@ fn draw_diff(frame: &mut Frame, app: &App, area: Rect) {
 fn row_line(app: &App, row: &Row, width: usize, found: &[(&Found, bool)]) -> Line<'static> {
     let number_width = app.rows.number_width;
     match row {
-        Row::File(index) => file_header(app, *index, width),
+        Row::File(index) => file_header(app, *index, width, &on_side(found, None)),
         Row::Section(kind) => {
             let label = match kind {
                 SectionKind::Commit => "Committed",
@@ -808,7 +808,7 @@ fn card_header(
         };
         title.push_str(&format!(" · {label}"));
     }
-    header(&title, count, (viewed, folded), width, &app.palette)
+    header(&title, count, (viewed, folded), width, &app.palette, &[])
 }
 
 /// A file or card header, with its viewed checkbox at the right end after the line counts,
@@ -819,6 +819,7 @@ fn header(
     (viewed, folded): (bool, bool),
     width: usize,
     palette: &Palette,
+    found: &[(Range<usize>, bool)],
 ) -> Line<'static> {
     let arrow = if folded { "▸" } else { "▾" };
     let checkbox = if viewed { "[✓] Viewed" } else { "[ ] Viewed" };
@@ -826,6 +827,16 @@ fn header(
     let mut line = with_counts(&format!("{arrow} {title}"), count, room);
     if !viewed {
         line.spans[0].style = line.spans[0].style.add_modifier(Modifier::BOLD);
+    }
+    // Matches in the title, which starts after the arrow and its space.
+    let shift = arrow.len() + 1;
+    let found: Vec<(Range<usize>, bool)> = found
+        .iter()
+        .map(|(at, current)| (at.start + shift..at.end + shift, *current))
+        .collect();
+    let label = line.spans.remove(0);
+    for (at, span) in set_apart(label, &found).into_iter().enumerate() {
+        line.spans.insert(at, span);
     }
     line.spans
         .extend([Span::raw(CHECKBOX_GAP), Span::raw(checkbox)]);
@@ -929,20 +940,22 @@ fn draw_next(frame: &mut Frame, app: &App, area: Rect) {
     frame.render_widget(Paragraph::new(line), area);
 }
 
-fn file_header(app: &App, index: usize, width: usize) -> Line<'static> {
+fn file_header(
+    app: &App,
+    index: usize,
+    width: usize,
+    found: &[(Range<usize>, bool)],
+) -> Line<'static> {
     let file = &app.state.files[index];
-    let mut title = file.path.clone();
-    if let (Some(old_path), FileStatus::Renamed) = (&file.old_path, file.status) {
-        title.push_str(&format!(" ← {old_path}"));
-    }
     let viewed = app.marks.files[index];
     let folded = app.folds.folded(&file.path, &[], viewed);
     header(
-        &title,
+        &file_title(file),
         app.counts[index],
         (viewed, folded),
         width,
         &app.palette,
+        found,
     )
 }
 
@@ -1053,6 +1066,29 @@ fn code_spans(
     for _ in used..width {
         push(' ', base);
     }
+    spans
+}
+
+/// `span` with the text in `found` set apart as matches are, the current one most.
+fn set_apart(span: Span<'static>, found: &[(Range<usize>, bool)]) -> Vec<Span<'static>> {
+    let mut spans = Vec::new();
+    let mut from = 0;
+    let text = span.content.to_string();
+    let look = |current: bool| match current {
+        true => span.style.bg(Color::Yellow).fg(Color::Black),
+        false => span.style.add_modifier(Modifier::REVERSED),
+    };
+    for (at, current) in found {
+        let (start, end) = (at.start.min(text.len()), at.end.min(text.len()));
+        if start < from || !text.is_char_boundary(start) || !text.is_char_boundary(end) {
+            continue;
+        }
+        spans.push(Span::styled(text[from..start].to_owned(), span.style));
+        spans.push(Span::styled(text[start..end].to_owned(), look(*current)));
+        from = end;
+    }
+    spans.push(Span::styled(text[from..].to_owned(), span.style));
+    spans.retain(|span| !span.content.is_empty());
     spans
 }
 

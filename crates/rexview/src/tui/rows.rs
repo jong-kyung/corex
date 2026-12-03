@@ -246,6 +246,14 @@ pub fn side_cells(width: usize, old_side: Option<bool>) -> usize {
     }
 }
 
+/// What a file's header calls it: its path, and the one it had when it was renamed.
+pub fn file_title(file: &ChangedFile) -> String {
+    match (&file.old_path, file.status) {
+        (Some(old_path), FileStatus::Renamed) => format!("{} ← {old_path}", file.path),
+        _ => file.path.clone(),
+    }
+}
+
 /// The rows of the file tree view. A folded file is only its header.
 pub fn build(
     files: &[ChangedFile],

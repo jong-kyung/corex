@@ -3100,3 +3100,35 @@ fn a_match_past_the_edge_of_a_long_line_comes_into_view() {
         "{screen}"
     );
 }
+
+#[test]
+fn closing_a_search_leaves_a_folded_file_open_on_the_last_match() {
+    let mut app = app(DiffStyle::Unified);
+    render(&mut app, 110, 30);
+    let header = app.rows.item_starts[1];
+    move_to(&mut app, header);
+    press(&mut app, KeyCode::Char('z'));
+    search(&mut app, "mod a");
+    press(&mut app, KeyCode::Esc);
+    let text = app.target_at(app.cursor, false).map(|target| target.text);
+    assert_eq!(text.as_deref(), Some("pub mod a;"));
+}
+
+#[test]
+fn a_match_in_a_path_is_set_apart_in_its_header() {
+    let mut app = app(DiffStyle::Unified);
+    let mut terminal = Terminal::new(TestBackend::new(110, 30)).unwrap();
+    terminal.draw(|frame| view::draw(frame, &mut app)).unwrap();
+    search(&mut app, "lib");
+    terminal.draw(|frame| view::draw(frame, &mut app)).unwrap();
+    let screen = terminal.backend().to_string();
+    assert!(screen.contains("1/1"), "{screen}");
+    let y = screen
+        .lines()
+        .position(|line| line.contains("▾ src/lib.rs"))
+        .unwrap();
+    let line = screen.lines().nth(y).unwrap().strip_prefix('"').unwrap();
+    let x = line[..line.find("lib.rs").unwrap()].chars().count();
+    let cell = &terminal.backend().buffer()[(x as u16, y as u16)];
+    assert_eq!(cell.bg, ratatui::style::Color::Yellow, "{screen}");
+}

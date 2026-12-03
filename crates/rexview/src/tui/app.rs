@@ -1156,6 +1156,15 @@ impl App {
     fn close_search(&mut self) {
         let line = self.target_at(self.cursor, self.cursor_old);
         let file = self.file_at(self.cursor);
+        // A folded file the search opened stays open while the cursor is on its line.
+        if line.is_some()
+            && let Some(file) = file
+        {
+            let (path, viewed) = (&self.state.files[file].path, self.marks.files[file]);
+            if self.folds.folded(path, &[], viewed) {
+                self.folds.toggle(path, &[], viewed);
+            }
+        }
         self.search = None;
         self.rebuild();
         let Some(file) = file else {

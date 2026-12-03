@@ -6,7 +6,7 @@ use std::ops::Range;
 use rexview_core::hunks::LineKind;
 use rexview_core::repo::ChangedFile;
 
-use super::rows::{Hunk, Row, Rows};
+use super::rows::{Hunk, Row, Rows, file_title};
 
 #[derive(Debug, Default)]
 pub struct Search {
@@ -16,7 +16,7 @@ pub struct Search {
 }
 
 /// A match: its row, the side of a split row it is on, and where it is in that line's
-/// text. One in a file's path is at its header, with an empty range.
+/// text, or in the title of the file's header.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Found {
     pub row: usize,
@@ -50,19 +50,7 @@ impl Search {
                     }
                 };
                 match shown {
-                    Row::File(index) => {
-                        let file = &files[*index];
-                        let paths = std::iter::once(&file.path).chain(&file.old_path);
-                        for path in paths {
-                            for _ in find(path, &needle) {
-                                found.push(Found {
-                                    row,
-                                    old_side: false,
-                                    at: 0..0,
-                                });
-                            }
-                        }
-                    }
+                    Row::File(index) => take(&file_title(&files[*index]), false),
                     Row::Line(line) => take(&line.line.text, line.line.kind == LineKind::Deleted),
                     Row::Pair(old, new) => {
                         if let Some(old) = old
@@ -94,14 +82,13 @@ impl Search {
 }
 
 pub fn in_file(needle: &[char], file: &ChangedFile, code: &[Vec<Hunk>]) -> bool {
-    let mut texts = std::iter::once(file.path.as_str())
-        .chain(file.old_path.as_deref())
-        .chain(
-            code.iter()
-                .flatten()
-                .flat_map(|hunk| &hunk.lines)
-                .map(|line| line.line.text.as_str()),
-        );
+    let title = file_title(file);
+    let mut texts = std::iter::once(title.as_str()).chain(
+        code.iter()
+            .flatten()
+            .flat_map(|hunk| &hunk.lines)
+            .map(|line| line.line.text.as_str()),
+    );
     texts.any(|text| contains(text, needle))
 }
 
