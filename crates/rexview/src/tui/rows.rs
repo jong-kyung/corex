@@ -254,6 +254,7 @@ pub fn build(
     marks: &Marks,
     folds: &Folds,
     shown: &[bool],
+    unfold: bool,
 ) -> Rows {
     let mut out = Rows::default();
     let mut largest = 0;
@@ -263,7 +264,7 @@ pub fn build(
             continue;
         }
         out.rows.push(Row::File(index));
-        if folds.folded(&file.path, &[], marks.files.get(index) == Some(&true)) {
+        if !unfold && folds.folded(&file.path, &[], marks.files.get(index) == Some(&true)) {
             out.rows.push(Row::Spacer);
             continue;
         }

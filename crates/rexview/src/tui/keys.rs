@@ -22,6 +22,7 @@ pub enum Action {
     NextFile,
     PreviousFile,
     FilterFiles,
+    SearchDiffs,
     NextHunk,
     PreviousHunk,
     NextChapter,
@@ -50,7 +51,7 @@ pub enum Action {
 }
 
 impl Action {
-    pub const ALL: [Action; 38] = [
+    pub const ALL: [Action; 39] = [
         Action::MoveDown,
         Action::MoveUp,
         Action::ScrollLeft,
@@ -64,6 +65,7 @@ impl Action {
         Action::NextFile,
         Action::PreviousFile,
         Action::FilterFiles,
+        Action::SearchDiffs,
         Action::NextHunk,
         Action::PreviousHunk,
         Action::NextChapter,
@@ -119,6 +121,7 @@ impl Action {
                 &["f"],
                 "show only the files whose path matches",
             ),
+            Action::SearchDiffs => ("search_diffs", &["/"], "find text in the diffs"),
             Action::NextHunk => ("next_hunk", &["]"], "next hunk"),
             Action::PreviousHunk => ("previous_hunk", &["["], "previous hunk"),
             Action::NextChapter => ("next_chapter", &["}"], "next walkthrough chapter"),

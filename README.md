@@ -62,6 +62,7 @@ A cursor marks one row of the diff, and the view follows it with a few rows to s
 | `g`, `G` | Jump to the top or the bottom |
 | `n`, `p` | Go to the next or previous file, or walkthrough stop |
 | `f` | Show only the files whose path has the typed letters in order, ignoring case, as Codiff's filter does. Enter keeps the filter and Esc clears it |
+| `/` | Find text in the paths and the changed lines, ignoring case, as Codiff's search does. Only the files with matches show, folded ones open, and the bottom bar counts them, such as `3/12`. Enter goes to the next match, Shift+Enter or Alt+Enter to the previous one, and Esc closes the search with the cursor on the last match |
 | `]`, `[` | Go to the next or previous hunk |
 | `}`, `{` | Go to the next or previous walkthrough chapter |
 | `h`, `l` | Scroll long lines left or right |
@@ -227,7 +228,7 @@ Key bindings go in the `keys` object of the same file. The format follows [herdr
 }
 ```
 
-A key is a character or a key name such as `enter`, `tab`, `down`, `pagedown`, or `f5`, with optional `ctrl`, `alt`, `shift`, or `cmd` modifiers joined by `+`. A capital letter means Shift. Press `?` in rexview to see every action and its keys, all of which can be rebound. A few keys stay fixed: Ctrl-C always quits, text being written takes Enter to finish, Shift+Enter or Alt+Enter for a new line, Esc to cancel, and Backspace to erase, the file filter takes Enter to keep it and Esc to clear it, and any key other than `move_down` and `move_up` closes the help.
+A key is a character or a key name such as `enter`, `tab`, `down`, `pagedown`, or `f5`, with optional `ctrl`, `alt`, `shift`, or `cmd` modifiers joined by `+`. A capital letter means Shift. Press `?` in rexview to see every action and its keys, all of which can be rebound. A few keys stay fixed: Ctrl-C always quits, text being written takes Enter to finish, Shift+Enter or Alt+Enter for a new line, Esc to cancel, and Backspace to erase, the file filter takes Enter to keep it and Esc to clear it, the search takes Enter, Shift+Enter, Alt+Enter, and Esc, and any key other than `move_down` and `move_up` closes the help.
 
 ### Files and environment variables
 

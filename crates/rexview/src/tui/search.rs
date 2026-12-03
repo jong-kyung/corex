@@ -1,0 +1,161 @@
+//! Finds text in the diff, as Codiff's search does: in each file's path and in every
+//! line of its hunks, ignoring case.
+
+use std::ops::Range;
+
+use rexview_core::hunks::LineKind;
+use rexview_core::repo::ChangedFile;
+
+use super::rows::{Hunk, Row, Rows};
+
+/// The search being typed, what it found on screen, and which of that is current.
+#[derive(Debug, Default)]
+pub struct Search {
+    pub query: String,
+    pub found: Vec<Found>,
+    pub current: usize,
+}
+
+/// A match: its row, the side of a split row it is on, and where it is in that line's
+/// text. One in a file's path is at its header, with an empty range.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Found {
+    pub row: usize,
+    pub old_side: bool,
+    pub at: Range<usize>,
+}
+
+impl Search {
+    /// The query as it matches: without the spaces around it, and in lowercase.
+    fn needle(&self) -> Vec<char> {
+        lowercase(self.query.trim())
+            .map(|(_, letter)| letter)
+            .collect()
+    }
+
+    /// Whether the file has a match in its path or its hunks' lines, which the diff shows
+    /// it for.
+    pub fn in_file(&self, file: &ChangedFile, code: &[Vec<Hunk>]) -> bool {
+        let needle = self.needle();
+        let mut texts = std::iter::once(file.path.as_str())
+            .chain(file.old_path.as_deref())
+            .chain(
+                code.iter()
+                    .flatten()
+                    .flat_map(|hunk| &hunk.lines)
+                    .map(|line| line.line.text.as_str()),
+            );
+        texts.any(|text| !find(text, &needle).is_empty())
+    }
+
+    /// Finds the matches in the rows on screen, keeping the current one in range. A line
+    /// both sides of a split row show is counted once, on its new side, so the count is
+    /// the same in either style.
+    pub fn find_in(&mut self, rows: &Rows, files: &[ChangedFile]) {
+        let needle = self.needle();
+        let mut found = Vec::new();
+        if !needle.is_empty() {
+            for (row, shown) in rows.rows.iter().enumerate() {
+                let mut take = |text: &str, old_side: bool| {
+                    for at in find(text, &needle) {
+                        found.push(Found { row, old_side, at });
+                    }
+                };
+                match shown {
+                    Row::File(index) => {
+                        let file = &files[*index];
+                        let paths = std::iter::once(&file.path).chain(&file.old_path);
+                        for path in paths {
+                            for _ in find(path, &needle) {
+                                found.push(Found {
+                                    row,
+                                    old_side: false,
+                                    at: 0..0,
+                                });
+                            }
+                        }
+                    }
+                    Row::Line(line) => take(&line.line.text, line.line.kind == LineKind::Deleted),
+                    Row::Pair(old, new) => {
+                        if let Some(old) = old
+                            .as_ref()
+                            .filter(|old| old.line.kind == LineKind::Deleted)
+                        {
+                            take(&old.line.text, true);
+                        }
+                        if let Some(new) = new {
+                            take(&new.line.text, false);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        self.found = found;
+        self.current = self.current.min(self.found.len().saturating_sub(1));
+    }
+
+    /// The matches on `row`, by side and where they are, and whether each is current.
+    pub fn on_row(&self, row: usize) -> impl Iterator<Item = (&Found, bool)> {
+        let first = self.found.partition_point(|found| found.row < row);
+        self.found[first..]
+            .iter()
+            .take_while(move |found| found.row == row)
+            .enumerate()
+            .map(move |(at, found)| (found, first + at == self.current))
+    }
+}
+
+/// Each character of `text` in lowercase, by where it starts, one for one, so a match
+/// maps back to the original text.
+fn lowercase(text: &str) -> impl Iterator<Item = (usize, char)> + '_ {
+    text.char_indices()
+        .map(|(at, letter)| (at, letter.to_lowercase().next().unwrap_or(letter)))
+}
+
+/// Where `needle` is in `text`, ignoring case, by byte ranges of `text`, none of them
+/// overlapping.
+fn find(text: &str, needle: &[char]) -> Vec<Range<usize>> {
+    if needle.is_empty() {
+        return Vec::new();
+    }
+    let letters: Vec<(usize, char)> = lowercase(text).collect();
+    let mut found = Vec::new();
+    let mut at = 0;
+    while at + needle.len() <= letters.len() {
+        if letters[at..at + needle.len()]
+            .iter()
+            .map(|(_, letter)| letter)
+            .eq(needle)
+        {
+            let end = letters
+                .get(at + needle.len())
+                .map_or(text.len(), |(end, _)| *end);
+            found.push(letters[at].0..end);
+            at += needle.len();
+        } else {
+            at += 1;
+        }
+    }
+    found
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn finds_every_match_ignoring_case_by_where_it_is() {
+        let at = |text: &str, needle: &str| -> Vec<(usize, usize)> {
+            let needle: Vec<char> = needle.chars().collect();
+            find(text, &needle)
+                .into_iter()
+                .map(|range| (range.start, range.end))
+                .collect()
+        };
+        assert_eq!(at("xAbabab", "ab"), [(1, 3), (3, 5), (5, 7)]);
+        assert_eq!(at("éAB", "ab"), [(2, 4)], "by byte, after a letter of two");
+        assert_eq!(at("aaa", "aa"), [(0, 2)], "matches don't overlap");
+        assert!(at("abc", "").is_empty());
+    }
+}
