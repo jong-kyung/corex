@@ -61,6 +61,21 @@ pub enum Row {
         /// In split style, the side of the line the card is under, whose half it shows in.
         old_side: Option<bool>,
     },
+    /// In split style, a line of a card on each side of a line, side by side: the old
+    /// side's on the left and the new side's on the right, both `Comment`s.
+    Beside(Box<(Row, Row)>),
+}
+
+impl Row {
+    /// The card lines a row shows: none, one, or two side by side.
+    pub fn card_lines(&self) -> impl Iterator<Item = &Row> {
+        let (one, two) = match self {
+            Row::Comment { .. } => (Some(self), None),
+            Row::Beside(pair) => (Some(&pair.0), Some(&pair.1)),
+            _ => (None, None),
+        };
+        one.into_iter().chain(two)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

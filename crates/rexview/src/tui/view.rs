@@ -425,63 +425,72 @@ fn row_line(app: &App, row: &Row, width: usize) -> Line<'static> {
             folded,
             ..
         } => card_header(app, *file, *section, *count, (*viewed, *folded), width),
-        Row::Comment {
-            reference,
-            text,
-            kind,
-            old_side,
-            ..
-        } => {
-            let cells = side_cells(width, *old_side);
-            let line = || Line::from(fit(&format!("{CARD_BAR}{text}"), cells));
-            let bar = || Span::raw(CARD_BAR).cyan();
-            let card = match reference {
-                CommentRef::Draft(_) => line().yellow(),
-                CommentRef::Thread(_) => line().italic(),
-                CommentRef::Answer(id) => {
-                    let asked = app.answers.iter().find(|asked| asked.id == *id);
-                    match (kind, asked.map(|asked| &asked.answer)) {
-                        (CardLine::Question, _) => line().cyan().bold(),
-                        (_, Some(Some(Err(_)))) => line().red(),
-                        (_, Some(None)) => line().cyan().dim(),
-                        (CardLine::Code, _) => line().cyan(),
-                        (CardLine::Answer(parts), _) => Line::from(
-                            std::iter::once(bar())
-                                .chain(parts.iter().map(answer_span))
-                                .collect::<Vec<_>>(),
-                        ),
-                        (CardLine::Text, _) => line(),
-                    }
-                }
-            };
-            let Some(old_side) = old_side else {
-                return card;
-            };
-            let (style, used) = (card.style, card.width());
-            let half = side_cells(width, Some(true));
-            let mut spans: Vec<Span> = card
-                .spans
-                .into_iter()
-                .map(|span| {
-                    let patched = style.patch(span.style);
-                    span.style(patched)
-                })
-                .collect();
-            let blank = |cells: usize| Span::raw(" ".repeat(cells));
-            if !old_side {
-                spans.insert(0, blank(half));
-                spans.insert(1, Span::raw("│").dim());
-            } else {
-                spans.push(blank(half.saturating_sub(used)));
-                spans.push(Span::raw("│").dim());
-            }
-            Line::from(spans)
+        Row::Comment { old_side, .. } => {
+            let card = card_half(app, row, side_cells(width, *old_side));
+            let blank = Span::raw(" ".repeat(side_cells(width, Some(true))));
+            let divider = Span::raw("│").dim();
+            Line::from(match old_side {
+                None => card,
+                Some(true) => [card, vec![divider]].concat(),
+                Some(false) => [vec![blank, divider], card].concat(),
+            })
+        }
+        Row::Beside(pair) => {
+            let left = card_half(app, &pair.0, side_cells(width, Some(true)));
+            let right = card_half(app, &pair.1, side_cells(width, Some(false)));
+            Line::from([left, vec![Span::raw("│").dim()], right].concat())
         }
         Row::Skipped(count) => {
             let unit = if *count == 1 { "line" } else { "lines" };
             Line::from(fit(&format!("  ⋯ {count} {unit} outside this stop"), width)).dim()
         }
     }
+}
+
+/// A card's line `cells` cells wide, with its look on each span so it can sit beside
+/// another half.
+fn card_half(app: &App, row: &Row, cells: usize) -> Vec<Span<'static>> {
+    let Row::Comment {
+        reference,
+        text,
+        kind,
+        ..
+    } = row
+    else {
+        return vec![Span::raw(" ".repeat(cells))];
+    };
+    let line = || Line::from(fit(&format!("{CARD_BAR}{text}"), cells));
+    let bar = || Span::raw(CARD_BAR).cyan();
+    let card = match reference {
+        CommentRef::Draft(_) => line().yellow(),
+        CommentRef::Thread(_) => line().italic(),
+        CommentRef::Answer(id) => {
+            let asked = app.answers.iter().find(|asked| asked.id == *id);
+            match (kind, asked.map(|asked| &asked.answer)) {
+                (CardLine::Question, _) => line().cyan().bold(),
+                (_, Some(Some(Err(_)))) => line().red(),
+                (_, Some(None)) => line().cyan().dim(),
+                (CardLine::Code, _) => line().cyan(),
+                (CardLine::Answer(parts), _) => Line::from(
+                    std::iter::once(bar())
+                        .chain(parts.iter().map(answer_span))
+                        .collect::<Vec<_>>(),
+                ),
+                (CardLine::Text, _) => line(),
+            }
+        }
+    };
+    let (style, used) = (card.style, card.width());
+    let mut spans: Vec<Span> = card
+        .spans
+        .into_iter()
+        .map(|span| {
+            let patched = style.patch(span.style);
+            span.style(patched)
+        })
+        .collect();
+    spans.push(Span::raw(" ".repeat(cells.saturating_sub(used))));
+    spans
 }
 
 /// Marks the cursor's row: the line numbers on its side are reversed, and a row without
@@ -527,12 +536,14 @@ fn draw_cursor(frame: &mut Frame, app: &App, area: Rect) {
         Some(Row::Pair(..)) if app.cursor_old => (area.x, numbers),
         Some(Row::Pair(..)) => (right, numbers),
         row => {
-            let x = match row {
-                Some(Row::Comment {
-                    old_side: Some(false),
-                    ..
-                }) => right.min(area.right().saturating_sub(1)),
-                _ => area.x,
+            let on_right = match row {
+                Some(Row::Comment { old_side, .. }) => *old_side == Some(false),
+                Some(Row::Beside(_)) => !app.cursor_old,
+                _ => false,
+            };
+            let x = match on_right {
+                true => right.min(area.right().saturating_sub(1)),
+                false => area.x,
             };
             let cell = &mut frame.buffer_mut()[(x, y)];
             if cell.symbol() == " " {

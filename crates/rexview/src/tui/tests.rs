@@ -2684,10 +2684,10 @@ fn a_card_in_split_style_shows_in_its_lines_half() {
         line.chars().count() - 1 - line.chars().rev().position(|c| c == mark).unwrap()
     };
     let divider = last(row("-pub mod a;"), '│');
-    let (new, old) = (row("new side"), row("old side"));
-    assert!(column(new, '┃') > divider, "{screen}");
+    let both = row("new side");
+    let at = |text: &str| both.find(text).map(|byte| both[..byte].chars().count());
     assert!(
-        column(old, '┃') < divider && last(old, '│') == divider,
+        at("old side") < Some(divider) && at("new side") > Some(divider),
         "{screen}"
     );
     let rest = row("diff it is in");
@@ -2696,17 +2696,26 @@ fn a_card_in_split_style_shows_in_its_lines_half() {
         "{screen}"
     );
 
-    let card = app
+    // On cards side by side, the cursor is on its side's card.
+    let beside = app
         .rows
         .rows
         .iter()
-        .position(|row| matches!(row, Row::Comment { text, .. } if text.contains("new side")))
+        .position(|row| matches!(row, Row::Beside(_)))
         .unwrap();
-    move_to(&mut app, card);
+    move_to(&mut app, beside);
+    app.cursor_old = false;
     let screen = render(&mut app, width, 40);
-    let new = screen
+    let both = screen
         .lines()
         .find(|line| line.contains("new side"))
         .unwrap();
-    assert_eq!(column(new, '▌'), divider + 1, "{screen}");
+    assert_eq!(column(both, '▌'), divider + 1, "{screen}");
+    press(&mut app, KeyCode::Char('o'));
+    press(&mut app, KeyCode::Char('d'));
+    let screen = render(&mut app, width, 40);
+    assert!(
+        screen.contains("new side") && !screen.contains("old side"),
+        "{screen}"
+    );
 }

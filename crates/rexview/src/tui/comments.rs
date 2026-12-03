@@ -803,8 +803,22 @@ pub fn attach(rows: &mut Rows, files: &[ChangedFile], code: &Code, cards: &Cards
                 );
             }
         }
+        // The lines of a split line's cards on each side go side by side.
+        let (mut left, mut right) = (Vec::new(), Vec::new());
         for (reference, old_side) in under.remove(&index).unwrap_or_default() {
-            push_card(&mut rows.rows, reference, None, old_side);
+            match old_side {
+                Some(true) => push_card(&mut left, reference, None, old_side),
+                Some(false) => push_card(&mut right, reference, None, old_side),
+                None => push_card(&mut rows.rows, reference, None, old_side),
+            }
+        }
+        let (mut left, mut right) = (left.into_iter(), right.into_iter());
+        loop {
+            rows.rows.push(match (left.next(), right.next()) {
+                (Some(old), Some(new)) => Row::Beside(Box::new((old, new))),
+                (Some(row), None) | (None, Some(row)) => row,
+                (None, None) => break,
+            });
         }
     }
     for start in rows

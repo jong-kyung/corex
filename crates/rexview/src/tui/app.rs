@@ -252,15 +252,16 @@ pub struct App {
 /// Whether `row` wraps to the width, as a walkthrough's prose and notes and the answers
 /// do. The file tree's notes don't, but they never sit by an answer.
 fn wraps(row: &Row) -> bool {
-    matches!(
-        row,
-        Row::Prose(_)
-            | Row::Note(_)
-            | Row::Comment {
-                reference: CommentRef::Answer(_),
-                ..
-            }
-    )
+    matches!(row, Row::Prose(_) | Row::Note(_))
+        || row.card_lines().any(|card| {
+            matches!(
+                card,
+                Row::Comment {
+                    reference: CommentRef::Answer(_),
+                    ..
+                }
+            )
+        })
 }
 
 /// A row's place among the rows that don't wrap, which a new width or an answer leaves
@@ -783,6 +784,7 @@ impl App {
                     | Row::Line(_)
                     | Row::Pair(..)
                     | Row::Comment { .. }
+                    | Row::Beside(_)
             )
         };
         let row = row.min(self.last_row());
@@ -824,10 +826,12 @@ impl App {
                 .cursor
                 .saturating_add_signed(delta)
                 .min(self.last_row());
-            while matches!(self.rows.rows.get(next), Some(Row::Comment { .. }))
-                && let Some(row) = next
-                    .checked_add_signed(delta.signum())
-                    .filter(|row| *row <= self.last_row())
+            while matches!(
+                self.rows.rows.get(next),
+                Some(Row::Comment { .. } | Row::Beside(_))
+            ) && let Some(row) = next
+                .checked_add_signed(delta.signum())
+                .filter(|row| *row <= self.last_row())
             {
                 next = row;
             }
@@ -1040,9 +1044,20 @@ impl App {
         self.rebuild();
     }
 
+    /// The line of a card the cursor is on, which beside another card is the one on the
+    /// cursor's side.
+    fn card_at_cursor(&self) -> Option<&Row> {
+        match self.rows.rows.get(self.cursor)? {
+            row @ Row::Comment { .. } => Some(row),
+            Row::Beside(pair) if self.cursor_old => Some(&pair.0),
+            Row::Beside(pair) => Some(&pair.1),
+            _ => None,
+        }
+    }
+
     /// The comment card the cursor is on, if any.
     fn comment_at_cursor(&self) -> Option<CommentRef> {
-        match self.rows.rows.get(self.cursor)? {
+        match self.card_at_cursor()? {
             Row::Comment { reference, .. } => Some(*reference),
             _ => None,
         }
@@ -1137,7 +1152,7 @@ impl App {
 
     fn outdated_at_cursor(&self) -> bool {
         matches!(
-            self.rows.rows.get(self.cursor),
+            self.card_at_cursor(),
             Some(Row::Comment { outdated: true, .. })
         )
     }
@@ -1309,7 +1324,9 @@ impl App {
         };
         let card = |rows: &Rows| {
             rows.rows.iter().position(|row| {
-                matches!(row, Row::Comment { reference: CommentRef::Answer(at), .. } if *at == id)
+                row.card_lines().any(|card| {
+                    matches!(card, Row::Comment { reference: CommentRef::Answer(at), .. } if *at == id)
+                })
             })
         };
         if card(&self.rows).is_none()
@@ -1323,6 +1340,12 @@ impl App {
         match card(&self.rows) {
             Some(row) => {
                 self.focus = Focus::Diff;
+                if let Row::Beside(pair) = &self.rows.rows[row] {
+                    self.cursor_old = !matches!(
+                        pair.1,
+                        Row::Comment { reference: CommentRef::Answer(at), .. } if at == id
+                    );
+                }
                 self.move_cursor(row);
             }
             None => self.notice = Some("The last question's line is hidden.".to_owned()),
