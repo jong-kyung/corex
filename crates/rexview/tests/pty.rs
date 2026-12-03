@@ -2101,7 +2101,12 @@ fn comments_paste_into_the_agent_rex_finds() {
     assert_eq!(asked["own"], "block:own");
     let sent = read_json(&rex.path().join("input"));
     assert_eq!(sent["block"], "block:agent");
-    assert!(sent["text"].as_str().unwrap().contains("Why?"), "{sent}");
+    let text = sent["text"].as_str().unwrap();
+    assert!(
+        text.starts_with("# Address these Review Comments\n\n1. **src/app.rs**"),
+        "{text}"
+    );
+    assert!(text.ends_with("\n\n   Why?"), "{text}");
     session.send(b"q");
     assert!(session.wait_exit().success());
 }
@@ -2120,13 +2125,12 @@ fn comments_on_their_way_go_once() {
 }
 
 #[test]
-fn comments_on_their_way_are_copied_when_rexview_quits_first() {
+fn rexview_says_where_comments_went_when_it_quits_first() {
     let (mut session, _rex) = send_comments_in_rex("{}", "1");
     session.send(b"q");
     assert!(session.wait_exit().success());
     let output = String::from_utf8_lossy(&session.output_after_exit()).into_owned();
-    assert!(output.contains("\x1b]52;c;"));
-    assert!(output.contains("Copied 1 comment, since no agent runs in this repository in Rex."));
+    assert!(output.contains("rexview: No agent runs in this repository in Rex."));
 }
 
 fn read_json(path: &std::path::Path) -> serde_json::Value {
@@ -2148,44 +2152,12 @@ fn comments_go_to_the_agent_chosen_among_several() {
 }
 
 #[test]
-fn comments_with_no_agent_in_rex_are_copied() {
+fn comments_with_no_agent_in_rex_stay() {
     let (mut session, _rex) = send_comments_in_rex("{}", "0");
-    session.wait_for("Copied 1 comment, since no agent runs in this repository in Rex.");
-    session.send(b"q");
-    assert!(session.wait_exit().success());
-    let output = String::from_utf8_lossy(&session.output_after_exit()).into_owned();
-    assert!(output.contains("\x1b]52;c;"));
-}
-
-#[test]
-fn copied_comments_reach_the_clipboard_through_the_terminal() {
-    use base64::Engine;
-    let repo = review();
-    let mut session = Session::start(&repo, &[], None);
-    session.wait_for("fn top() {}");
-    session.send(b"jc");
-    session.wait_for("Comment on src/app.rs:");
-    session.send(b"Why?\r");
+    session.wait_for("No agent runs in this repository in Rex.");
     session.wait_for_draft("Why?");
-    session.send(b"m");
-    session.wait_for("Copied 1 comment.");
     session.send(b"q");
     assert!(session.wait_exit().success());
-    let output = String::from_utf8_lossy(&session.output_after_exit()).into_owned();
-    let encoded = output
-        .split("\x1b]52;c;")
-        .nth(1)
-        .and_then(|rest| rest.split('\x07').next())
-        .expect("OSC 52");
-    let copied = base64::engine::general_purpose::STANDARD
-        .decode(encoded)
-        .unwrap();
-    let copied = String::from_utf8(copied).unwrap();
-    assert!(
-        copied.starts_with("# Address these Review Comments\n\n1. **src/app.rs**"),
-        "{copied}"
-    );
-    assert!(copied.ends_with("\n\n   Why?"), "{copied}");
 }
 
 #[test]

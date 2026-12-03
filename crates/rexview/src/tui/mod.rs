@@ -199,7 +199,7 @@ type Sent = Result<(), String>;
 enum Delivered {
     Pasted(String),
     Choose(Vec<crate::rex::AgentTerminal>),
-    Nowhere,
+    /// Why they went nowhere, which the comments stay in rexview for.
     Failed(String),
 }
 
@@ -208,11 +208,7 @@ impl Delivered {
         match self {
             Delivered::Pasted(agent) => app.sent_comments(&outgoing, &agent),
             Delivered::Choose(agents) => app.choose_agent(outgoing, agents),
-            Delivered::Nowhere => app.copy_comments(
-                outgoing,
-                Some("no agent runs in this repository in Rex".to_owned()),
-            ),
-            Delivered::Failed(why) => app.copy_comments(outgoing, Some(why)),
+            Delivered::Failed(why) => app.notice = Some(why),
         }
     }
 }
@@ -302,18 +298,19 @@ impl Session {
         failed
     }
 
-    /// Waits for the comments on their way to an agent's terminal, and copies them when
-    /// they didn't get there, returning what the notice would have said.
+    /// Waits for the comments on their way to an agent's terminal, and returns where they
+    /// went, which the screen can't show anymore.
     fn settle_delivery(&mut self, app: &mut App) -> Option<String> {
         let (outgoing, delivered) = self.delivering.take()?.recv().ok()?;
         match delivered {
-            Delivered::Choose(_) => app.copy_comments(
-                outgoing,
-                Some("rexview quit before an agent was chosen".to_owned()),
-            ),
+            Delivered::Choose(_) => {
+                app.notice = Some(format!(
+                    "rexview quit before an agent was chosen, so {} went nowhere.",
+                    outgoing.amount()
+                ))
+            }
             delivered => delivered.tell(app, outgoing),
         }
-        copy(&app.to_copy.take()?);
         app.notice.take()
     }
 
@@ -451,8 +448,8 @@ async fn event_loop(
             "Could not send to GitHub: {error}. Your drafts are still saved."
         ));
     }
-    // Comments are kept only while rexview runs, so those still on their way are copied
-    // when they don't reach an agent.
+    // A review's own comments are gone once rexview quits, so the reviewer learns whether
+    // those on their way got to the agent.
     failed.extend(session.settle_delivery(&mut app));
     if let Some(problem) = app.drafts.retry_save() {
         failed.push(format!(
@@ -585,9 +582,6 @@ async fn review(
             session.generation = Some(generate(app, generator, previous.as_ref()));
         }
         session.deliver(app);
-        if let Some(text) = app.to_copy.take() {
-            copy(&text);
-        }
         // Synchronized output shows each frame at once instead of line by line.
         execute!(stdout(), BeginSynchronizedUpdate)?;
         let drawn = terminal.draw(|frame| view::draw(frame, app)).map(|frame| {
@@ -658,15 +652,21 @@ fn paste_in_rex(outgoing: &app::Outgoing, in_rex: &app::InRex, root: &Path) -> D
     let to = match &outgoing.to {
         Some(to) => to.clone(),
         None => match crate::rex::agents(in_rex.from.as_deref(), root, &in_rex.own) {
-            Err(error) => return Delivered::Failed(format!("Rex couldn't look ({error})")),
+            Err(error) => {
+                return Delivered::Failed(format!("Rex couldn't find the agents: {error}."));
+            }
             Ok(mut agents) if agents.len() == 1 => agents.remove(0),
-            Ok(agents) if agents.is_empty() => return Delivered::Nowhere,
+            Ok(agents) if agents.is_empty() => {
+                return Delivered::Failed("No agent runs in this repository in Rex.".to_owned());
+            }
             Ok(agents) => return Delivered::Choose(agents),
         },
     };
     match crate::rex::send(&to, &outgoing.text) {
         Ok(()) => Delivered::Pasted(to.agent),
-        Err(error) => Delivered::Failed(format!("{} couldn't take them ({error})", to.agent)),
+        Err(error) => {
+            Delivered::Failed(format!("{} couldn't take the comments: {error}.", to.agent))
+        }
     }
 }
 
@@ -823,16 +823,6 @@ fn generate(app: &mut App, generator: &Generator, previous: Option<&Walkthrough>
         started: Instant::now(),
     });
     generator.start(&app.state, previous)
-}
-
-/// Puts `text` on the clipboard through the terminal with OSC 52, which Rex hands on to the
-/// app in front of the user, wherever its server runs.
-fn copy(text: &str) {
-    use base64::Engine;
-    let encoded = base64::engine::general_purpose::STANDARD.encode(text);
-    let mut out = stdout().lock();
-    let _ = write!(out, "\x1b]52;c;{encoded}\x07");
-    let _ = out.flush();
 }
 
 /// Tells the terminal what rexview is doing with Rex's program status protocol, OSC 7501,

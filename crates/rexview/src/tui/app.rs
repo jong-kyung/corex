@@ -115,7 +115,7 @@ pub struct Outgoing {
 }
 
 impl Outgoing {
-    fn amount(&self) -> String {
+    pub fn amount(&self) -> String {
         match self.count {
             1 => "1 comment".to_owned(),
             count => format!("{count} comments"),
@@ -273,7 +273,6 @@ pub struct App {
     /// The summary of a review GitHub refused, to start the next try with.
     pub review_summary: String,
     pub answers: Vec<Asked>,
-    pub to_copy: Option<String>,
     pub to_send: Option<Outgoing>,
     pub delivering: bool,
     pub in_rex: Option<InRex>,
@@ -488,7 +487,6 @@ impl App {
             send_error: None,
             review_summary: String::new(),
             answers: Vec::new(),
-            to_copy: None,
             to_send: None,
             delivering: false,
             in_rex: None,
@@ -531,7 +529,6 @@ impl App {
         next.agent = std::mem::take(&mut self.agent);
         next.author = std::mem::take(&mut self.author);
         next.comments_prefix = self.comments_prefix.take();
-        next.to_copy = self.to_copy.take();
         next.to_send = self.to_send.take();
         next.delivering = self.delivering;
         next.in_rex = self.in_rex.take();
@@ -1485,16 +1482,6 @@ impl App {
         self.chooser = Some(Choice { title, options });
     }
 
-    /// Copies the comments for the reviewer to paste, saying why when they were meant to
-    /// go to an agent's terminal.
-    pub fn copy_comments(&mut self, outgoing: Outgoing, why: Option<String>) {
-        self.notice = Some(match why {
-            Some(why) => format!("Copied {}, since {why}.", outgoing.amount()),
-            None => format!("Copied {}.", outgoing.amount()),
-        });
-        self.to_copy = Some(outgoing.text);
-    }
-
     pub fn sent_comments(&mut self, outgoing: &Outgoing, agent: &str) {
         self.notice = Some(format!(
             "Pasted {} into {agent}, to send from there.",
@@ -2112,7 +2099,11 @@ impl App {
                 Some(_) => self.choose_review(),
             },
             Action::SendComments => {
-                if self.in_rex.is_some() && (self.to_send.is_some() || self.delivering) {
+                if self.in_rex.is_none() {
+                    self.notice = Some("Comments go to an agent in Rex.".to_owned());
+                    return;
+                }
+                if self.to_send.is_some() || self.delivering {
                     self.notice = Some("Still sending the comments.".to_owned());
                     return;
                 }
@@ -2123,15 +2114,11 @@ impl App {
                     self.notice = Some("No comments to send.".to_owned());
                     return;
                 };
-                let outgoing = Outgoing {
+                self.to_send = Some(Outgoing {
                     count,
                     text,
                     to: None,
-                };
-                match &self.in_rex {
-                    Some(_) => self.to_send = Some(outgoing),
-                    None => self.copy_comments(outgoing, None),
-                }
+                });
             }
             Action::EditComment => {
                 if let Some(draft) = self.draft_at_cursor().and_then(|id| self.drafts.get(id)) {

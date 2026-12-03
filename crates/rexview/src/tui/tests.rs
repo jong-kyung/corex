@@ -2404,8 +2404,8 @@ fn locate(buffer: &ratatui::buffer::Buffer, needle: &str) -> (u16, u16) {
 }
 
 #[test]
-fn a_local_review_takes_comments_and_copies_them_for_an_agent() {
-    let mut app = app(DiffStyle::Unified);
+fn a_local_review_takes_comments_and_sends_them_to_an_agent() {
+    let mut app = in_rex(app(DiffStyle::Unified));
     render(&mut app, 110, 40);
     let comment = |app: &mut App, kind: SectionKind, line: &str, body: &str| {
         move_on(app, kind, line);
@@ -2455,7 +2455,7 @@ fn a_local_review_takes_comments_and_copies_them_for_an_agent() {
     );
 
     press(&mut app, KeyCode::Char('m'));
-    assert_eq!(app.notice.as_deref(), Some("Copied 2 comments."));
+    assert_eq!(app.to_send.as_ref().unwrap().count, 2);
     let expected = "# Address these Review Comments
 
 1. **src/lib.rs** (New line 1)
@@ -2481,31 +2481,55 @@ fn a_local_review_takes_comments_and_copies_them_for_an_agent() {
    ```
 
    Why louder?";
-    assert_eq!(app.to_copy.as_deref(), Some(expected));
+    assert_eq!(sent(&app), expected);
 
-    app.to_copy = None;
+    app.to_send = None;
     app.comments_prefix = Some(String::new());
     press(&mut app, KeyCode::Char('m'));
-    assert!(
-        app.to_copy
-            .as_deref()
-            .unwrap()
-            .starts_with("1. **src/lib.rs**")
-    );
+    assert!(sent(&app).starts_with("1. **src/lib.rs**"));
+}
+
+/// The app as Rex runs it, which sends comments to an agent.
+fn in_rex(mut app: App) -> App {
+    app.in_rex = Some(super::app::InRex {
+        own: "block:own".into(),
+        from: None,
+    });
+    app
+}
+
+fn sent(app: &App) -> String {
+    app.to_send.as_ref().expect("comments to send").text.clone()
 }
 
 #[test]
 fn sending_without_comments_says_so() {
-    let mut app = app(DiffStyle::Unified);
+    let mut app = in_rex(app(DiffStyle::Unified));
     render(&mut app, 110, 30);
     press(&mut app, KeyCode::Char('m'));
-    assert!(app.to_copy.is_none());
+    assert!(app.to_send.is_none());
     assert_eq!(app.notice.as_deref(), Some("No comments to send."));
 }
 
 #[test]
-fn a_comment_keeps_to_its_section_when_both_have_its_line() {
+fn comments_go_nowhere_outside_rex() {
     let mut app = app(DiffStyle::Unified);
+    render(&mut app, 110, 40);
+    move_on(&mut app, SectionKind::Staged, "pub mod b;");
+    press(&mut app, KeyCode::Char('c'));
+    press(&mut app, KeyCode::Char('x'));
+    press(&mut app, KeyCode::Enter);
+    press(&mut app, KeyCode::Char('m'));
+    assert!(app.to_send.is_none());
+    assert_eq!(
+        app.notice.as_deref(),
+        Some("Comments go to an agent in Rex.")
+    );
+}
+
+#[test]
+fn a_comment_keeps_to_its_section_when_both_have_its_line() {
+    let mut app = in_rex(app(DiffStyle::Unified));
     render(&mut app, 110, 40);
     // `pub mod b;` is line 1 of both sections of src/lib.rs.
     move_on(&mut app, SectionKind::Unstaged, "pub mod b;");
@@ -2523,7 +2547,7 @@ fn a_comment_keeps_to_its_section_when_both_have_its_line() {
     assert!(under("  pub mod b;").contains("┃ unstaged"), "{screen}");
     assert!(!under("+pub mod b;").contains("draft"), "{screen}");
     press(&mut app, KeyCode::Char('m'));
-    let copied = app.to_copy.clone().unwrap();
+    let copied = sent(&app);
     assert!(
         copied.contains("   @@ -1 +1,2 @@\n     1/1 | pub mod b;\n   +   2 | pub mod c;"),
         "{copied}"
@@ -2531,7 +2555,7 @@ fn a_comment_keeps_to_its_section_when_both_have_its_line() {
 }
 
 #[test]
-fn a_copied_line_leaves_out_its_carriage_return() {
+fn a_sent_line_leaves_out_its_carriage_return() {
     let state = ReviewState {
         pull_request: None,
         root: PathBuf::from("/work"),
@@ -2545,7 +2569,7 @@ fn a_copied_line_leaves_out_its_carriage_return() {
             )],
         )],
     };
-    let mut app = App::new(
+    let mut app = in_rex(App::new(
         state,
         "Local changes".into(),
         DiffStyle::Unified,
@@ -2553,7 +2577,7 @@ fn a_copied_line_leaves_out_its_carriage_return() {
         Mode::Dark,
         None,
         Viewed::in_memory(),
-    );
+    ));
     render(&mut app, 110, 30);
     let row = app
         .rows
@@ -2566,13 +2590,13 @@ fn a_copied_line_leaves_out_its_carriage_return() {
     press(&mut app, KeyCode::Char('x'));
     press(&mut app, KeyCode::Enter);
     press(&mut app, KeyCode::Char('m'));
-    let copied = app.to_copy.clone().unwrap();
+    let copied = sent(&app);
     assert!(!copied.contains('\r'), "{copied:?}");
 }
 
 #[test]
-fn a_copy_outlives_a_refresh_that_lands_with_it() {
-    let mut app = app(DiffStyle::Unified);
+fn comments_to_send_outlive_a_refresh_that_lands_with_them() {
+    let mut app = in_rex(app(DiffStyle::Unified));
     render(&mut app, 110, 40);
     move_on(&mut app, SectionKind::Staged, "pub mod b;");
     press(&mut app, KeyCode::Char('c'));
@@ -2580,7 +2604,7 @@ fn a_copy_outlives_a_refresh_that_lands_with_it() {
     press(&mut app, KeyCode::Enter);
     press(&mut app, KeyCode::Char('m'));
     app.reload(review());
-    assert!(app.to_copy.is_some());
+    assert!(app.to_send.is_some());
 }
 
 #[test]
@@ -2608,8 +2632,8 @@ fn asking_about_a_local_comment_sends_its_own_section() {
 }
 
 #[test]
-fn a_copied_comment_whose_line_changed_leaves_out_the_new_code() {
-    let mut app = app(DiffStyle::Unified);
+fn a_sent_comment_whose_line_changed_leaves_out_the_new_code() {
+    let mut app = in_rex(app(DiffStyle::Unified));
     render(&mut app, 110, 40);
     move_on(&mut app, SectionKind::Unstaged, "pub mod c;");
     press(&mut app, KeyCode::Char('c'));
@@ -2619,7 +2643,7 @@ fn a_copied_comment_whose_line_changed_leaves_out_the_new_code() {
     changed.files[1].sections[1].patch = "@@ -1 +1,2 @@\n pub mod b;\n+pub mod z;\n".into();
     app.reload(changed);
     press(&mut app, KeyCode::Char('m'));
-    let copied = app.to_copy.clone().unwrap();
+    let copied = sent(&app);
     assert!(!copied.contains("+   2 | pub mod z;"), "{copied}");
 }
 
