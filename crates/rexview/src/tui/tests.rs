@@ -392,6 +392,18 @@ fn help_scrolls_in_short_terminals() {
     press(&mut app, KeyCode::Char('?'));
     let screen = render(&mut app, 110, 14);
     assert!(screen.contains("Keys · j/k to scroll"));
+    app.handle_mouse(MouseEvent {
+        kind: MouseEventKind::ScrollDown,
+        column: 60,
+        row: 5,
+        modifiers: KeyModifiers::NONE,
+    });
+    assert_eq!(
+        (app.help_scroll, app.scroll),
+        (1, 0),
+        "the wheel scrolls the help, not the diff"
+    );
+    app.help_scroll = 0;
     assert!(
         !screen.contains("quit, always"),
         "the last line starts below the screen"
@@ -986,8 +998,10 @@ fn asking_about_the_line_under_the_cursor() {
         lines[line + 1..].to_vec()
     };
     let below = card(&mut app);
-    assert!(below[0].contains("┃ claude · 왜 a를 지웠나요"), "{below:?}");
-    assert!(below[1].contains("┃ Waiting for claude…"), "{below:?}");
+    assert!(below[0].contains("┃ Git user"), "{below:?}");
+    assert!(below[1].contains("┃ 왜 a를 지웠나요"), "{below:?}");
+    assert!(below[2].contains("┃ ◆ claude"), "{below:?}");
+    assert!(below[3].contains("┃ Waiting for claude…"), "{below:?}");
     assert!(render(&mut app, 110, 30).contains("Asking claude: "));
 
     let id = app.answers[0].id;
@@ -997,11 +1011,11 @@ fn asking_about_the_line_under_the_cursor() {
     );
     let below = card(&mut app);
     assert!(
-        below[1].contains("┃ This change replaces module a with b."),
+        below[3].contains("┃ This change replaces module a with b."),
         "{below:?}"
     );
     assert!(
-        below[3].contains("┃ - One") && below[4].contains("┃   - Two"),
+        below[5].contains("┃ - One") && below[6].contains("┃   - Two"),
         "{below:?}"
     );
     assert!(!render(&mut app, 110, 30).contains("Asking claude"));
@@ -1014,7 +1028,7 @@ fn asking_about_the_line_under_the_cursor() {
     ));
     press(&mut app, KeyCode::Char('d'));
     assert!(app.answers.is_empty());
-    assert!(!render(&mut app, 110, 30).contains("claude · "));
+    assert!(!render(&mut app, 110, 30).contains("◆ claude"));
     press(&mut app, KeyCode::Char('A'));
     assert_eq!(app.notice.as_deref(), Some("No question asked yet."));
 }
@@ -1074,7 +1088,11 @@ fn each_line_keeps_its_last_question_until_its_code_changes() {
         .map(|asked| asked.question.as_str())
         .collect();
     assert_eq!(questions, ["second"]);
-    assert!(render(&mut app, 110, 30).contains("claude · second"));
+    let screen = render(&mut app, 110, 30);
+    assert!(
+        screen.contains("◆ claude") && screen.contains("┃ second"),
+        "{screen}"
+    );
 }
 
 #[test]
@@ -1444,29 +1462,25 @@ fn review_threads_show_under_their_line() {
         .iter()
         .position(|line| line.contains("println!(\"hello\")"))
         .unwrap();
-    assert!(
-        lines[hello + 1].contains("┃ alice: Why louder?"),
+    let card: Vec<&str> = lines[hello + 1..hello + 7]
+        .iter()
+        .map(|line| {
+            line.trim_end_matches(['"', ' '])
+                .trim_start_matches(['"', ' ', '│'])
+        })
+        .collect();
+    assert_eq!(
+        card,
+        [
+            "┃ alice",
+            "┃ Why louder?",
+            "┃ It was fine.",
+            "",
+            "┃ bob",
+            "┃ Users asked."
+        ],
         "{screen}"
     );
-    assert!(lines[hello + 2].contains("┃   It was fine."));
-    assert!(lines[hello + 3].contains("┃   ↳ bob: Users asked."));
-
-    // Enter on the card shows the whole thread.
-    app.cursor = app
-        .rows
-        .rows
-        .iter()
-        .position(|row| matches!(row, super::rows::Row::Comment { .. }))
-        .unwrap();
-    press(&mut app, KeyCode::Enter);
-    let screen = render(&mut app, 110, 40);
-    assert!(
-        screen.contains("src/main.rs:2")
-            && screen.contains("bob:")
-            && screen.contains("Users asked.")
-    );
-    press(&mut app, KeyCode::Esc);
-    assert!(app.popup.is_none());
 }
 
 #[test]
@@ -1492,7 +1506,10 @@ fn drafts_are_written_edited_asked_about_and_deleted() {
     }
     press(&mut app, KeyCode::Enter);
     let screen = render(&mut app, 110, 40);
-    assert!(screen.contains("┃ ✎ draft: Why louder?"), "{screen}");
+    assert!(
+        screen.contains("┃ Git user · draft") && screen.contains("┃ Why louder?"),
+        "{screen}"
+    );
     assert_eq!(app.drafts.drafts[0].line, 2);
 
     // On the draft, e edits it with its text.
@@ -1517,14 +1534,15 @@ fn drafts_are_written_edited_asked_about_and_deleted() {
     let lines: Vec<&str> = screen.lines().collect();
     let draft = lines
         .iter()
-        .position(|line| line.contains("✎ draft: Why louder?"))
+        .position(|line| line.contains("· draft"))
         .unwrap();
     assert!(
-        lines[draft + 1].contains("┃ claude · Why louder? Users?"),
+        lines[draft + 1].contains("┃ Why louder? Users?"),
         "{screen}"
     );
+    assert!(lines[draft + 2].contains("┃ ◆ claude"), "{screen}");
     assert!(
-        lines[draft + 2].contains("┃ Users asked for it."),
+        lines[draft + 3].contains("┃ Users asked for it."),
         "{screen}"
     );
 
@@ -1532,7 +1550,7 @@ fn drafts_are_written_edited_asked_about_and_deleted() {
     press(&mut app, KeyCode::Char('d'));
     assert!(app.drafts.drafts.is_empty() && app.answers.is_empty());
     let screen = render(&mut app, 110, 40);
-    assert!(!screen.contains("draft:") && !screen.contains("Users asked"));
+    assert!(!screen.contains("· draft") && !screen.contains("Users asked"));
 }
 
 fn draft(path: &str, line: u32, text: Option<&str>, body: &str) -> super::comments::Draft {
@@ -1575,17 +1593,20 @@ fn drafts_off_their_line_or_file_stay_within_reach() {
         .iter()
         .position(|line| line.contains("+    println!(\"hello\")"))
         .unwrap();
-    assert!(lines[hello + 1].contains("✎ draft: Fits"), "{screen}");
+    assert!(
+        lines[hello + 1].contains("· draft") && lines[hello + 2].contains("┃ Fits"),
+        "{screen}"
+    );
     let header = lines
         .iter()
         .position(|line| line.contains("▾ src/main.rs"))
         .unwrap();
     assert!(
-        lines[header + 1].contains("✎ draft: Moved  (outdated)"),
+        lines[header + 1].contains("· draft  (outdated)") && lines[header + 2].contains("┃ Moved"),
         "{screen}"
     );
     assert!(
-        lines[1].contains("✎ draft: File left  (outdated, gone.rs:3)"),
+        lines[1].contains("· draft  (outdated, gone.rs:3)") && lines[2].contains("┃ File left"),
         "{screen}"
     );
 
@@ -1596,45 +1617,6 @@ fn drafts_off_their_line_or_file_stay_within_reach() {
     assert!(app.to_ask.is_empty(), "nothing to ask about");
     press(&mut app, KeyCode::Char('d'));
     assert_eq!(app.drafts.drafts.len(), 2);
-}
-
-#[test]
-fn a_comment_popup_takes_the_mouse() {
-    let mut app = pull_request_app(vec![review_comment(1, None, "alice", &"line\n".repeat(80))]);
-    let screen = render(&mut app, 110, 30);
-    let card = app
-        .rows
-        .rows
-        .iter()
-        .position(|row| matches!(row, super::rows::Row::Comment { .. }))
-        .unwrap();
-    move_to(&mut app, card);
-    press(&mut app, KeyCode::Enter);
-    render(&mut app, 110, 30);
-    let row = screen
-        .lines()
-        .position(|line| line.contains("println!(\"hello\")"))
-        .unwrap() as u16;
-    let (cursor, scroll) = (app.cursor, app.scroll);
-    app.handle_mouse(MouseEvent {
-        kind: MouseEventKind::Down(MouseButton::Left),
-        column: 60,
-        row,
-        modifiers: KeyModifiers::NONE,
-    });
-    app.handle_mouse(MouseEvent {
-        kind: MouseEventKind::ScrollDown,
-        column: 60,
-        row,
-        modifiers: KeyModifiers::NONE,
-    });
-    assert!(app.composer.is_none(), "the click stays in the popup");
-    assert_eq!(
-        (app.cursor, app.scroll),
-        (cursor, scroll),
-        "the diff stays put"
-    );
-    assert_eq!(app.popup_scroll, 1, "the wheel scrolls the thread");
 }
 
 #[test]
@@ -1665,7 +1647,7 @@ fn a_viewed_file_hides_its_drafts_without_calling_them_outdated() {
         "a draft that fits hides with its file:\n{screen}"
     );
     assert!(
-        screen.contains("✎ draft: Gone  (outdated)"),
+        screen.contains("· draft  (outdated)") && screen.contains("┃ Gone"),
         "one whose line is gone still shows"
     );
 }
@@ -2240,13 +2222,10 @@ fn a_line_in_both_staged_and_unstaged_changes_keeps_a_question_for_each() {
     let lines: Vec<&str> = screen.lines().collect();
     let under = |code: &str| {
         let at = lines.iter().position(|line| line.contains(code)).unwrap();
-        lines[at + 1]
+        lines[at + 2]
     };
-    assert!(under("+pub mod b;").contains("claude · staged"), "{screen}");
-    assert!(
-        under("  pub mod b;").contains("claude · unstaged"),
-        "{screen}"
-    );
+    assert!(under("+pub mod b;").contains("┃ staged"), "{screen}");
+    assert!(under("  pub mod b;").contains("┃ unstaged"), "{screen}");
 }
 
 #[test]
@@ -2347,7 +2326,7 @@ fn an_answer_coming_in_behind_the_walkthrough_leaves_the_trees_cursor_on_its_lin
     app.answer(id, Ok("one\n\ntwo\n\nthree".into()));
     let screen = render(&mut app, 110, 40);
     assert!(
-        screen.contains("claude · why") && screen.contains("┃ three"),
+        screen.contains("┃ why") && screen.contains("┃ three"),
         "{screen}"
     );
     press(&mut app, KeyCode::Char('w'));
@@ -2448,7 +2427,7 @@ fn a_local_review_takes_comments_and_copies_them_for_an_agent() {
         "Why louder?",
     );
     comment(&mut app, SectionKind::Staged, "pub mod b;", "Keep a?");
-    assert!(render(&mut app, 110, 40).contains("✎ draft: Why louder?"));
+    assert!(render(&mut app, 110, 40).contains("┃ Why louder?"));
 
     let card = app
         .rows
@@ -2540,12 +2519,9 @@ fn a_comment_keeps_to_its_section_when_both_have_its_line() {
     let lines: Vec<&str> = screen.lines().collect();
     let under = |code: &str| {
         let at = lines.iter().position(|line| line.contains(code)).unwrap();
-        lines[at + 1]
+        lines[at + 2]
     };
-    assert!(
-        under("  pub mod b;").contains("✎ draft: unstaged"),
-        "{screen}"
-    );
+    assert!(under("  pub mod b;").contains("┃ unstaged"), "{screen}");
     assert!(!under("+pub mod b;").contains("draft"), "{screen}");
     press(&mut app, KeyCode::Char('Y'));
     let copied = app.to_copy.clone().unwrap();
@@ -2684,7 +2660,7 @@ fn a_card_in_split_style_shows_in_its_lines_half() {
         at("old side") < Some(divider) && at("new side") > Some(divider),
         "{screen}"
     );
-    let rest = row("diff it is in");
+    let rest = row("┃ is in");
     assert!(
         column(rest, '┃') < divider && last(rest, '│') == divider,
         "{screen}"
@@ -2702,7 +2678,7 @@ fn a_card_in_split_style_shows_in_its_lines_half() {
     let screen = render(&mut app, width, 40);
     let both = screen
         .lines()
-        .find(|line| line.contains("new side"))
+        .find(|line| line.contains("· draft"))
         .unwrap();
     assert_eq!(column(both, '▌'), divider + 1, "{screen}");
     press(&mut app, KeyCode::Char('o'));
@@ -2793,14 +2769,14 @@ fn text_is_written_under_its_line_in_its_half() {
     press(&mut app, KeyCode::Char('e'));
     let screen = render(&mut app, 110, 40);
     assert!(
-        !screen.contains("draft:") && screen.contains("┃ Jong"),
+        !screen.contains("· draft") && screen.contains("┃ Jong"),
         "{screen}"
     );
     assert_eq!(app.cursor, card);
     press(&mut app, KeyCode::Esc);
     let screen = render(&mut app, 110, 40);
     assert!(
-        screen.contains("✎ draft: one") && !screen.contains("┃ Jong"),
+        screen.contains("┃ Jong · draft") && screen.contains("┃ one "),
         "{screen}"
     );
     assert_eq!(app.cursor, card);
@@ -2837,4 +2813,82 @@ fn text_being_written_wraps_again_when_the_width_changes() {
     app.paste(&"word ".repeat(14));
     let screen = render(&mut app, 60, 30);
     assert!(screen.contains("┃ ord word"), "{screen}");
+}
+
+#[test]
+fn writing_a_comment_or_a_question_leaves_the_view_where_it_was() {
+    let mut app = app(DiffStyle::Unified);
+    app.agent = "claude".into();
+    render(&mut app, 110, 14);
+    let code = app
+        .rows
+        .rows
+        .iter()
+        .position(|row| matches!(row, Row::Line(code) if code.line.text == "fn main() {"))
+        .unwrap();
+    move_to(&mut app, code);
+    let main_rs = app.rows.item_starts[2];
+    app.scroll = main_rs - 3;
+    let scroll = app.scroll;
+    for key in ['a', 'c'] {
+        press(&mut app, KeyCode::Char(key));
+        press(&mut app, KeyCode::Char('x'));
+        press(&mut app, KeyCode::Enter);
+        assert_eq!((app.scroll, app.cursor), (scroll, code), "after {key}");
+    }
+}
+
+#[test]
+fn the_blank_half_beside_a_card_acts_on_nothing() {
+    let mut app = app(DiffStyle::Split);
+    render(&mut app, 110, 40);
+    // Two drafts on the new side of a line, and one on the old side.
+    for body in ["first", "second"] {
+        move_on(&mut app, SectionKind::Staged, "pub mod b;");
+        app.cursor_old = false;
+        press(&mut app, KeyCode::Char('c'));
+        press(&mut app, KeyCode::Char(body.chars().next().unwrap()));
+        press(&mut app, KeyCode::Enter);
+    }
+    move_on(&mut app, SectionKind::Staged, "pub mod b;");
+    app.cursor_old = true;
+    press(&mut app, KeyCode::Char('c'));
+    app.paste("one\ntwo\nthree");
+    press(&mut app, KeyCode::Enter);
+    // The space between the new side's drafts sits beside the old side's text.
+    let gap = app
+        .rows
+        .rows
+        .iter()
+        .position(|row| matches!(row, Row::Beside(pair) if pair.1.is_gap()))
+        .unwrap();
+    move_to(&mut app, gap);
+    app.cursor_old = false;
+    press(&mut app, KeyCode::Char('d'));
+    assert_eq!(app.drafts.drafts.len(), 3, "{}", render(&mut app, 110, 40));
+}
+
+#[test]
+fn a_link_in_a_comment_is_found_where_its_text_shows() {
+    let mut app = pull_request_app(vec![review_comment(
+        1,
+        None,
+        "alice",
+        "See [the repro](https://e.com/r) first.",
+    )]);
+    let screen = render(&mut app, 110, 40);
+    let [link] = &app.links[..] else {
+        panic!("{:?}", app.links);
+    };
+    assert_eq!(&*link.to, "https://e.com/r");
+    // Each line of the backend's text starts with a quote.
+    let line: Vec<char> = screen
+        .lines()
+        .nth(usize::from(link.y))
+        .unwrap()
+        .chars()
+        .collect();
+    let x = usize::from(link.x) + 1;
+    let shown: String = line[x..x + usize::from(link.width)].iter().collect();
+    assert_eq!(shown, "the repro", "{screen}");
 }

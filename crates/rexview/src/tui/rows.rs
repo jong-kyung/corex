@@ -76,16 +76,34 @@ impl Row {
         };
         one.into_iter().chain(two)
     }
+
+    pub fn is_gap(&self) -> bool {
+        matches!(
+            self,
+            Row::Comment {
+                kind: CardLine::Gap,
+                ..
+            }
+        )
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CardLine {
-    Text,
-    Question,
-    Code,
-    Answer(Vec<Part>),
+    /// Who wrote a comment or asked a question, or who is writing, at the top of what
+    /// they wrote.
     Author,
+    Agent,
+    Question,
+    Text(Vec<Part>),
+    Code,
+    /// That the answer isn't in yet.
+    Waiting,
+    /// A line of why the answer failed.
+    Failed,
     Input,
+    /// The space between two cards, or two comments of a thread.
+    Gap,
 }
 
 /// A hunk line with its syntax colors and the words that changed against its pair.

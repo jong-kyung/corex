@@ -1,13 +1,17 @@
+use std::sync::Arc;
+
 use pulldown_cmark::{Event, Parser, Tag, TagEnd};
 use unicode_width::UnicodeWidthChar;
 
 use super::text::{sanitize, width, wrap};
 
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Look {
     pub code: bool,
     pub bold: bool,
     pub italic: bool,
+    /// Where the text links to.
+    pub link: Option<Arc<str>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -31,9 +35,21 @@ pub enum Shown {
     Code(String),
 }
 
-pub fn markdown(text: &str, cells: usize) -> Vec<Shown> {
+/// What a line break within a paragraph shows as.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum SoftBreak {
+    /// A new line, as GitHub shows a comment.
+    NewLine,
+    /// A space, as markdown has it.
+    #[default]
+    Space,
+}
+
+/// `text` as lines `cells` wide.
+pub fn markdown(text: &str, cells: usize, soft_break: SoftBreak) -> Vec<Shown> {
     let mut writer = Writer {
         cells,
+        soft_break,
         ..Writer::default()
     };
     for event in Parser::new(text) {
@@ -46,6 +62,9 @@ pub fn markdown(text: &str, cells: usize) -> Vec<Shown> {
 #[derive(Default)]
 struct Writer {
     cells: usize,
+    soft_break: SoftBreak,
+    /// Where each link being read goes.
+    links: Vec<Arc<str>>,
     lines: Vec<Shown>,
     line: Vec<Part>,
     pending_marker: Option<String>,
@@ -73,6 +92,7 @@ impl Writer {
             code: false,
             bold: self.bold > 0,
             italic: self.italic > 0,
+            link: self.links.last().cloned(),
         }
     }
 
@@ -168,6 +188,13 @@ impl Writer {
                 self.push_marker();
                 self.indents.pop();
             }
+            // A link shows only its text, which the terminal opens when clicked.
+            Event::Start(Tag::Link { dest_url, .. } | Tag::Image { dest_url, .. }) => {
+                self.links.push(Arc::from(dest_url.as_ref()))
+            }
+            Event::End(TagEnd::Link | TagEnd::Image) => {
+                self.links.pop();
+            }
             Event::Start(Tag::Strong) => self.bold += 1,
             Event::End(TagEnd::Strong) => self.bold -= 1,
             Event::Start(Tag::Emphasis) => self.italic += 1,
@@ -197,6 +224,7 @@ impl Writer {
                 };
                 self.text(&code, look);
             }
+            Event::SoftBreak if self.soft_break == SoftBreak::NewLine => self.flush(),
             Event::SoftBreak => self.text(" ", self.look()),
             Event::HardBreak => self.flush(),
             Event::Rule => {
@@ -245,7 +273,7 @@ fn wrap_parts(parts: &[Part], cells: usize) -> Vec<Vec<Part>> {
             (0..text.len())
                 .map(|at| {
                     let character = if kept(at) { KEPT_SPACE } else { text[at] };
-                    (character, part.look)
+                    (character, part.look.clone())
                 })
                 .collect::<Vec<_>>()
         })
@@ -257,7 +285,7 @@ fn wrap_parts(parts: &[Part], cells: usize) -> Vec<Vec<Part>> {
         let mut line: Vec<Part> = Vec::new();
         for character in piece.chars() {
             if character == ' '
-                && let Some(&(_, look)) = styled.get(at)
+                && let Some((_, look)) = styled.get(at).cloned()
             {
                 while styled
                     .get(at)
@@ -271,7 +299,7 @@ fn wrap_parts(parts: &[Part], cells: usize) -> Vec<Vec<Part>> {
             while styled.get(at).is_some_and(|(other, _)| *other != character) {
                 at += 1;
             }
-            if let Some(&(character, look)) = styled.get(at) {
+            if let Some((character, look)) = styled.get(at).cloned() {
                 let character = if character == KEPT_SPACE {
                     ' '
                 } else {
@@ -291,7 +319,7 @@ mod tests {
     use super::*;
 
     fn shown(text: &str, cells: usize) -> Vec<String> {
-        markdown(text, cells)
+        markdown(text, cells, SoftBreak::Space)
             .into_iter()
             .map(|line| match line {
                 Shown::Code(code) => format!("|{code}"),
@@ -308,11 +336,27 @@ mod tests {
                         if part.look.bold {
                             text = format!("*{text}*");
                         }
+                        if let Some(link) = &part.look.link {
+                            text = format!("<{text}|{link}>");
+                        }
                         text
                     })
                     .collect(),
             })
             .collect()
+    }
+
+    #[test]
+    fn a_link_shows_its_text_and_keeps_where_it_goes() {
+        assert_eq!(
+            shown(
+                "See [the repro](https://e.com/r), <https://e.com/a>, and ![shot](https://e.com/s.png).",
+                200
+            ),
+            [
+                "See <the repro|https://e.com/r>, <https://e.com/a|https://e.com/a>, and <shot|https://e.com/s.png>."
+            ]
+        );
     }
 
     #[test]

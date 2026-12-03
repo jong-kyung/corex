@@ -192,6 +192,7 @@ pub struct App {
     /// Where the last frame put the sidebar list and the diff, for scrolling and clicks.
     pub files_area: Rect,
     pub diff_area: Rect,
+    pub links: Vec<view::ShownLink>,
     /// The first sidebar line on screen.
     pub tree_scroll: usize,
     /// Set when the selection changes, so the next frame scrolls the tree to it. Wheel
@@ -223,9 +224,6 @@ pub struct App {
     pub drafts: Drafts,
     /// A draft to edit in `$EDITOR`, which the event loop opens.
     pub external_edit: Option<u64>,
-    /// A full comment or thread, with the first line shown, and a passing message.
-    pub popup: Option<(String, String)>,
-    pub popup_scroll: usize,
     pub notice: Option<String>,
     /// That a newer rexview is out, and how to get it.
     pub upgrade: Option<String>,
@@ -249,24 +247,21 @@ pub struct App {
 }
 
 /// How many of a row's lines keep to themselves when the width changes or an answer
-/// comes: none for a walkthrough's prose and notes, answers, and the text being written,
-/// which wrap, and
-/// otherwise one, or two for cards side by side. A card beside an answer keeps its
-/// line, though the answer moves the row it shares. The file tree's notes don't wrap,
-/// but they never sit by an answer.
+/// comes. Each comment's and draft's first line, which names who wrote it, keeps to
+/// itself, as does a draft's being edited, but nothing else of a card does, since its
+/// text wraps and an answer grows. Nor does a walkthrough's prose or notes. Cards side
+/// by side keep what each does. The file tree's notes don't wrap, but they never sit by
+/// an answer.
 fn kept(row: &Row) -> usize {
     match row {
         Row::Prose(_) | Row::Note(_) => 0,
-        // A draft being edited keeps its place in its text's first line.
         Row::Comment {
-            reference: CommentRef::Input { editing: Some(_) },
+            reference:
+                CommentRef::Thread(_) | CommentRef::Draft(_) | CommentRef::Input { editing: Some(_) },
             kind: CardLine::Author,
             ..
         } => 1,
-        Row::Comment {
-            reference: CommentRef::Answer(_) | CommentRef::Input { .. },
-            ..
-        } => 0,
+        Row::Comment { .. } => 0,
         Row::Beside(pair) => kept(&pair.0) + kept(&pair.1),
         _ => 1,
     }
@@ -400,6 +395,7 @@ impl App {
             quit: false,
             files_area: Rect::default(),
             diff_area: Rect::default(),
+            links: Vec::new(),
             tree_scroll: 0,
             reveal_selection: false,
             status: None,
@@ -417,8 +413,6 @@ impl App {
             threads,
             drafts: Drafts::in_memory(),
             external_edit: None,
-            popup: None,
-            popup_scroll: 0,
             notice: None,
             upgrade: None,
             selection: None,
@@ -804,18 +798,14 @@ impl App {
 
     /// The row nearest `row` that the cursor can rest on, looking forward first or
     /// backward first. Only headers, code, and comments take the cursor, since nothing
-    /// can be done on the rest, such as a walkthrough's prose.
+    /// can be done on the rest, such as a walkthrough's prose or the space between cards.
     fn snap(&self, row: usize, forward: bool) -> usize {
-        let takes = |at: &usize| {
-            matches!(
-                self.rows.rows[*at],
-                Row::File(_)
-                    | Row::Card { .. }
-                    | Row::Line(_)
-                    | Row::Pair(..)
-                    | Row::Comment { .. }
-                    | Row::Beside(_)
-            )
+        let takes = |at: &usize| match &self.rows.rows[*at] {
+            Row::File(_) | Row::Card { .. } | Row::Line(_) | Row::Pair(..) => true,
+            row @ (Row::Comment { .. } | Row::Beside(_)) => {
+                row.card_lines().any(|card| !card.is_gap())
+            }
+            _ => false,
         };
         let row = row.min(self.last_row());
         if self.rows.rows.is_empty() {
@@ -1082,12 +1072,14 @@ impl App {
     /// The line of a card the cursor is on, which beside another card is the one on the
     /// cursor's side.
     fn card_at_cursor(&self) -> Option<&Row> {
-        match self.rows.rows.get(self.cursor)? {
-            row @ Row::Comment { .. } => Some(row),
-            Row::Beside(pair) if self.cursor_old => Some(&pair.0),
-            Row::Beside(pair) => Some(&pair.1),
-            _ => None,
-        }
+        let card = match self.rows.rows.get(self.cursor)? {
+            row @ Row::Comment { .. } => row,
+            Row::Beside(pair) if self.cursor_old => &pair.0,
+            Row::Beside(pair) => &pair.1,
+            _ => return None,
+        };
+        // The space between cards belongs to none of them.
+        Some(card).filter(|card| !card.is_gap())
     }
 
     /// The comment card the cursor is on, if any.
@@ -1227,12 +1219,12 @@ impl App {
                     body: text,
                     section,
                 });
-                self.rebuild();
+                self.rebuild_keeping_lines();
             }
             Purpose::ReviewBody(_) => {}
             Purpose::EditDraft(id) => {
                 self.drafts.edit(id, text);
-                self.rebuild();
+                self.rebuild_keeping_lines();
             }
         }
     }
@@ -1301,29 +1293,7 @@ impl App {
             started: Instant::now(),
         });
         self.to_ask.push(self.questions);
-        self.rebuild();
-    }
-
-    /// The whole of the comment card under the cursor, for the popup.
-    fn comment_text(&self, reference: CommentRef) -> Option<(String, String)> {
-        match reference {
-            CommentRef::Draft(id) => {
-                let draft = self.drafts.get(id)?;
-                Some((format!("Draft on {}", draft.label()), draft.body.clone()))
-            }
-            CommentRef::Thread(index) => {
-                let comments = &self.state.pull_request.as_ref()?.comments;
-                let thread = self.threads.get(index)?;
-                let first = &comments[thread.first];
-                let body = std::iter::once(thread.first)
-                    .chain(thread.replies.iter().copied())
-                    .map(|index| format!("{}:\n{}", comments[index].author, comments[index].body))
-                    .collect::<Vec<_>>()
-                    .join("\n\n");
-                Some((format!("{}:{}", first.path, first.line), body))
-            }
-            CommentRef::Answer(_) | CommentRef::Input { .. } => None,
-        }
+        self.rebuild_keeping_lines();
     }
 
     /// Puts the cursor on the card of the last question asked, in the other view if this
@@ -1363,18 +1333,16 @@ impl App {
         }
     }
 
-    /// Rewraps the walkthrough, or the answers in the file tree, for a new width.
     pub fn rewrap(&mut self, width: u16) {
         if self.rows.wrap_width == width {
             return;
         }
         self.rows.wrap_width = width;
-        // The file tree wraps only its answers and the text being written.
-        let writing = self
-            .composer
-            .as_ref()
-            .is_some_and(|composer| composer.purpose.inline());
-        if self.view == View::Walkthrough || !self.answers.is_empty() || writing {
+        let cards = !self.threads.is_empty()
+            || !self.drafts.drafts.is_empty()
+            || !self.answers.is_empty()
+            || self.composer.is_some();
+        if self.view == View::Walkthrough || cards {
             self.rebuild_keeping_lines();
         }
     }
@@ -1654,14 +1622,6 @@ impl App {
         if key.code == KeyCode::Esc && self.selection.take().is_some() {
             return;
         }
-        if self.popup.is_some() {
-            match self.keymap.action(key) {
-                Some(Action::MoveDown) => self.popup_scroll += 1,
-                Some(Action::MoveUp) => self.popup_scroll = self.popup_scroll.saturating_sub(1),
-                _ => self.popup = None,
-            }
-            return;
-        }
         if self.show_help {
             // The scrolling keys move through a help too tall for the screen; others close it.
             match self.keymap.action(key) {
@@ -1845,15 +1805,7 @@ impl App {
             Action::PreviousHunk => self.step_hunk(false),
             Action::NextChapter => self.step_chapter(true),
             Action::PreviousChapter => self.step_chapter(false),
-            Action::Select => {
-                if let Some(text) = self
-                    .comment_at_cursor()
-                    .and_then(|reference| self.comment_text(reference))
-                {
-                    self.popup = Some(text);
-                    self.popup_scroll = 0;
-                }
-            }
+            Action::Select => {}
         }
     }
 
@@ -1873,17 +1825,12 @@ impl App {
     }
 
     pub fn handle_mouse(&mut self, mouse: MouseEvent) {
-        // An open popup or question takes the mouse, so nothing reaches the diff beneath.
-        // The wheel scrolls a popup, as its keys do.
-        let popup = match (self.popup.is_some(), self.show_help) {
-            (true, _) => Some(&mut self.popup_scroll),
-            (false, true) => Some(&mut self.help_scroll),
-            _ => None,
-        };
-        if let Some(scroll) = popup {
+        // The help or text being written takes the mouse, so nothing reaches the diff
+        // beneath. The wheel scrolls the help, as its keys do.
+        if self.show_help {
             match mouse.kind {
-                MouseEventKind::ScrollDown => *scroll += 1,
-                MouseEventKind::ScrollUp => *scroll = scroll.saturating_sub(1),
+                MouseEventKind::ScrollDown => self.help_scroll += 1,
+                MouseEventKind::ScrollUp => self.help_scroll = self.help_scroll.saturating_sub(1),
                 _ => {}
             }
             return;

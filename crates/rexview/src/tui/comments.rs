@@ -10,13 +10,11 @@ use rexview_core::repo::{ChangedFile, SectionKind};
 use serde::{Deserialize, Serialize};
 
 use super::app::{Asked, Purpose};
-use super::markdown::{Shown, markdown};
+use super::markdown::{Shown, SoftBreak, markdown};
 use super::rows::{CardLine, Code, CodeLine, Hunk, Row, Rows, side_cells};
 use super::store;
 use super::text::{break_lines, wrap};
 
-/// Lines of a comment's body a card shows before the rest waits for the popup.
-const CARD_LINES: usize = 3;
 /// What a card's lines start with, under the line they are about.
 pub const CARD_BAR: &str = "  ┃ ";
 
@@ -284,62 +282,50 @@ pub fn threads(comments: &[ReviewComment]) -> Vec<Thread> {
     threads
 }
 
+/// The lines of a card `width` cells wide, as Codiff shows them: each comment with who
+/// wrote it above all of its text, the comments of a thread apart, and an answer with
+/// the agent above it.
 pub fn card(cards: &Cards, reference: CommentRef, width: usize) -> Vec<(String, CardLine)> {
-    let body_lines = |prefix: &str, body: &str| {
-        let lines: Vec<&str> = body
-            .lines()
-            .filter(|line| !line.trim().is_empty())
-            .collect();
-        let mut card: Vec<String> = lines
-            .iter()
-            .take(CARD_LINES)
-            .enumerate()
-            .map(|(index, line)| match index {
-                0 => format!("{prefix}{line}"),
-                _ => format!("  {line}"),
-            })
-            .collect();
-        if lines.len() > CARD_LINES
-            && let Some(last) = card.last_mut()
-        {
-            last.push_str(" …");
-        }
-        card
-    };
-    let plain = |lines: Vec<String>| {
-        lines
+    let text = |body: &str, soft_break: SoftBreak| -> Vec<(String, CardLine)> {
+        markdown(body, width, soft_break)
             .into_iter()
-            .map(|line| (line, CardLine::Text))
+            .map(|line| match line {
+                Shown::Code(code) => (code, CardLine::Code),
+                Shown::Text(parts) => {
+                    let text = parts.iter().map(|part| part.text.as_str()).collect();
+                    (text, CardLine::Text(parts))
+                }
+            })
             .collect()
+    };
+    let said = |author: &str, body: &str| {
+        std::iter::once((author.to_owned(), CardLine::Author)).chain(text(body, SoftBreak::NewLine))
     };
     match reference {
         CommentRef::Thread(index) => {
             let thread = &cards.threads[index];
-            let first = &cards.comments[thread.first];
-            let mut card = body_lines(&format!("{}: ", first.author), &first.body);
-            for &reply in &thread.replies {
-                let reply = &cards.comments[reply];
-                let line = reply
-                    .body
-                    .lines()
-                    .find(|line| !line.trim().is_empty())
-                    .unwrap_or("");
-                card.push(format!("  ↳ {}: {line}", reply.author));
+            let mut card = Vec::new();
+            for index in std::iter::once(thread.first).chain(thread.replies.iter().copied()) {
+                if !card.is_empty() {
+                    card.push((String::new(), CardLine::Gap));
+                }
+                let comment = &cards.comments[index];
+                card.extend(said(&comment.author, &comment.body));
             }
-            plain(card)
+            card
         }
         CommentRef::Draft(id) => cards
             .drafts
             .get(id)
-            .map(|draft| plain(body_lines("✎ draft: ", &draft.body)))
+            .map(|draft| said(&format!("{} · draft", cards.author), &draft.body).collect())
             .unwrap_or_default(),
         CommentRef::Input { .. } => {
-            let Some((_, text)) = cards.composing else {
+            let Some((_, typed)) = cards.composing else {
                 return Vec::new();
             };
             std::iter::once((cards.author.to_owned(), CardLine::Author))
                 .chain(
-                    break_lines(text, width)
+                    break_lines(typed, width)
                         .into_iter()
                         .map(|line| (line, CardLine::Input)),
                 )
@@ -349,23 +335,25 @@ pub fn card(cards: &Cards, reference: CommentRef, width: usize) -> Vec<(String, 
             let Some(asked) = cards.answers.iter().find(|asked| asked.id == id) else {
                 return Vec::new();
             };
-            let question = format!("{} · {}", cards.agent, asked.question);
-            let mut card: Vec<(String, CardLine)> = wrap(&question, width)
-                .into_iter()
-                .map(|line| (line, CardLine::Question))
-                .collect();
+            // A question about a line shows as asked, and one about a draft is the draft.
+            let mut card: Vec<(String, CardLine)> = Vec::new();
+            if asked.draft.is_none() {
+                card.push((cards.author.to_owned(), CardLine::Author));
+                card.extend(
+                    wrap(&asked.question, width)
+                        .into_iter()
+                        .map(|line| (line, CardLine::Question)),
+                );
+            }
+            card.push((format!("◆ {}", cards.agent), CardLine::Agent));
             match &asked.answer {
-                None => card.push((format!("Waiting for {}…", cards.agent), CardLine::Text)),
-                Some(Ok(reply)) => {
-                    card.extend(markdown(reply, width).into_iter().map(|line| match line {
-                        Shown::Code(code) => (code, CardLine::Code),
-                        Shown::Text(parts) => {
-                            let text = parts.iter().map(|part| part.text.as_str()).collect();
-                            (text, CardLine::Answer(parts))
-                        }
-                    }))
-                }
-                Some(Err(error)) => card.extend(plain(wrap(error, width))),
+                None => card.push((format!("Waiting for {}…", cards.agent), CardLine::Waiting)),
+                Some(Ok(reply)) => card.extend(text(reply, SoftBreak::Space)),
+                Some(Err(error)) => card.extend(
+                    wrap(error, width)
+                        .into_iter()
+                        .map(|line| (line, CardLine::Failed)),
+                ),
             }
             card
         }
@@ -801,6 +789,16 @@ pub fn attach(rows: &mut Rows, files: &[ChangedFile], code: &Code, cards: &Cards
                      reference: CommentRef,
                      outdated: Option<String>,
                      old_side: Option<bool>| {
+        // Cards under one line keep apart, as Codiff's do.
+        if matches!(rows.last(), Some(Row::Comment { .. })) {
+            rows.push(Row::Comment {
+                reference,
+                text: String::new(),
+                kind: CardLine::Gap,
+                outdated: false,
+                old_side,
+            });
+        }
         match reference {
             CommentRef::Draft(id) if editing == Some(id) => push_lines(
                 rows,
@@ -896,7 +894,7 @@ mod tests {
     }
 
     #[test]
-    fn groups_threads_and_cuts_long_bodies() {
+    fn groups_threads_and_shows_each_comment_whole_with_its_line_breaks() {
         let comments = [
             comment(1, None, "one\n\ntwo\nthree\nfour"),
             comment(2, Some(1), "agreed\nmore"),
@@ -919,7 +917,9 @@ mod tests {
             .collect();
         assert_eq!(
             card,
-            ["user1: one", "  two", "  three …", "  ↳ user2: agreed"]
+            [
+                "user1", "one", "", "two", "three", "four", "", "user2", "agreed", "more"
+            ]
         );
     }
 

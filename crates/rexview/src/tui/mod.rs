@@ -23,6 +23,7 @@ use anyhow::{Context, Result};
 use crossterm::event::EventStream;
 use futures_util::StreamExt;
 use ratatui::DefaultTerminal;
+use ratatui::buffer::Cell;
 use ratatui::crossterm::event::{
     DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture, Event,
     KeyEventKind, KeyboardEnhancementFlags, PopKeyboardEnhancementFlags,
@@ -130,6 +131,7 @@ pub async fn run(
                 sending: None,
                 refreshing: None,
                 marks_sent: 0,
+                linked: Vec::new(),
                 upgrade: crate::upgrade::check_in_background(),
             };
             session.narrate(&mut app, None).await;
@@ -148,6 +150,8 @@ pub async fn run(
 /// What the event loop keeps besides the app: how to read the review again, and the
 /// work going on in the background.
 struct Session {
+    /// The links the last frame made the terminal open.
+    linked: Vec<view::ShownLink>,
     source: Option<Source>,
     options: Options,
     narrative: Narrative,
@@ -506,7 +510,24 @@ async fn review(
         }
         // Synchronized output shows each frame at once instead of line by line.
         execute!(stdout(), BeginSynchronizedUpdate)?;
-        let drawn = terminal.draw(|frame| view::draw(frame, app));
+        let drawn = terminal.draw(|frame| view::draw(frame, app)).map(|frame| {
+            let cells = |link: &view::ShownLink| -> Cells {
+                (link.x..link.x.saturating_add(link.width))
+                    .filter_map(|x| Some((x, link.y, frame.buffer.cell((x, link.y))?.clone())))
+                    .collect()
+            };
+            let unlinked: Vec<_> = session.linked.iter().flat_map(cells).collect();
+            let linked: Vec<_> = app
+                .links
+                .iter()
+                .map(|link| (cells(link), link.to.clone()))
+                .collect();
+            (unlinked, linked)
+        });
+        if let Ok((unlinked, linked)) = &drawn {
+            hyperlink(terminal.backend_mut(), unlinked, linked)?;
+        }
+        session.linked = std::mem::take(&mut app.links);
         execute!(stdout(), EndSynchronizedUpdate)?;
         drawn?;
         let startable = !app.to_ask.is_empty()
@@ -548,6 +569,42 @@ async fn review(
         }
     }
     Ok(())
+}
+
+/// Cells of a frame, by where they are.
+type Cells = Vec<(u16, u16, Cell)>;
+
+/// Makes the links on screen open when clicked, with OSC 8, by writing their cells again
+/// within a link. ratatui only writes cells that change, so the last frame's links are
+/// written again without one first, or a cell that kept its letter would keep its link.
+/// The cursor goes back where the frame put it.
+fn hyperlink(
+    out: &mut ratatui::backend::CrosstermBackend<std::io::Stdout>,
+    unlinked: &[(u16, u16, Cell)],
+    linked: &[(Cells, std::sync::Arc<str>)],
+) -> std::io::Result<()> {
+    use ratatui::backend::Backend;
+    if unlinked.is_empty() && linked.is_empty() {
+        return Ok(());
+    }
+    let draw = |out: &mut ratatui::backend::CrosstermBackend<std::io::Stdout>,
+                cells: &[(u16, u16, Cell)]| {
+        out.draw(cells.iter().map(|(x, y, cell)| (*x, *y, cell)))
+    };
+    write!(out, "\x1b7")?;
+    draw(out, unlinked)?;
+    // A link from a comment goes to the terminal only if nothing in it can end the
+    // sequence early.
+    for (cells, to) in linked
+        .iter()
+        .filter(|(_, to)| !to.chars().any(char::is_control))
+    {
+        write!(out, "\x1b]8;;{to}\x1b\\")?;
+        draw(out, cells)?;
+        write!(out, "\x1b]8;;\x1b\\")?;
+    }
+    write!(out, "\x1b8")?;
+    Backend::flush(out)
 }
 
 /// Codiff's name for who writes comments: git's user name, or else its email.
