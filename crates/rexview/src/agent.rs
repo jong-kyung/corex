@@ -12,19 +12,15 @@ use serde_json::Value;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command;
 
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Deserialize, clap::ValueEnum)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, clap::ValueEnum)]
 #[serde(rename_all = "lowercase")]
 pub enum Agent {
-    // The agent when none is installed, whose missing program the error then names.
-    #[default]
     Codex,
     Claude,
     Pi,
 }
 
 impl Agent {
-    /// The agents in the order rexview takes the first installed of, when the settings
-    /// name none.
     pub const PREFERRED: [Agent; 3] = [Agent::Codex, Agent::Claude, Agent::Pi];
 
     /// How prompts and messages name the agent.
@@ -230,19 +226,14 @@ pub async fn run(
     }
 }
 
-/// Whether the agent's program is there to run.
-pub fn installed(agent: Agent) -> bool {
+pub fn available(agent: Agent) -> bool {
     locate(agent).is_some()
 }
 
-/// The agent's program, or its name for the error that it is missing to say.
 fn program(agent: Agent) -> PathBuf {
     locate(agent).unwrap_or_else(|| PathBuf::from(agent.name()))
 }
 
-/// Where the agent's program is: what `REXVIEW_CODEX_PATH`, `REXVIEW_CLAUDE_PATH`, or
-/// `REXVIEW_PI_PATH` names, its name when it is on `PATH`, or for Codex, the copy inside
-/// Codex.app or ChatGPT.app.
 fn locate(agent: Agent) -> Option<PathBuf> {
     if let Some(path) = std::env::var_os(path_variable(agent)).filter(|path| !path.is_empty()) {
         return Some(PathBuf::from(path));

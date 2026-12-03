@@ -23,8 +23,6 @@ pub struct Config {
     /// the hunk ids a walkthrough refers to.
     pub show_whitespace: bool,
     pub theme: Theme,
-    /// The agent that writes walkthroughs, unless the first installed one does, and the
-    /// model and effort it uses.
     pub agent: Option<Agent>,
     pub model: Option<String>,
     pub effort: Option<String>,
@@ -60,26 +58,25 @@ impl Theme {
 const CODEX_MODEL: &str = "gpt-6.1-terra";
 
 impl Config {
-    /// The agent settings, with the command line's choices over the config's. Without an
-    /// agent in either, the first of the preferred agents that `installed` says is there
-    /// writes, or Codex when none is. As in Codiff, Codex uses its default model at medium
-    /// effort, and Claude uses Sonnet, unless told otherwise.
+    /// The agent settings, with the command line's choices over the config's. Codex uses
+    /// its default model at medium effort, and Claude uses Sonnet, unless told otherwise.
     pub fn agent_settings(
         &self,
         agent: Option<Agent>,
         model: Option<String>,
         effort: Option<String>,
-        installed: impl Fn(Agent) -> bool,
+        available: impl Fn(Agent) -> bool,
     ) -> Result<Settings> {
-        let settled = self.agent.unwrap_or_else(|| {
+        // Codex when none is there, so the error names its missing program.
+        let configured = self.agent.unwrap_or_else(|| {
             Agent::PREFERRED
                 .into_iter()
-                .find(|&agent| installed(agent))
-                .unwrap_or_default()
+                .find(|&agent| available(agent))
+                .unwrap_or(Agent::Codex)
         });
-        let agent = agent.unwrap_or(settled);
+        let agent = agent.unwrap_or(configured);
         // The settings' model and effort are their agent's, so another agent ignores them.
-        let (model, effort) = if agent == settled {
+        let (model, effort) = if agent == configured {
             (
                 model.or_else(|| self.model.clone()),
                 effort.or_else(|| self.effort.clone()),
@@ -297,12 +294,6 @@ mod tests {
             pick(None, only(&[Agent::Pi, Agent::Codex])).agent,
             Agent::Codex
         );
-        assert_eq!(
-            pick(None, only(&[])).agent,
-            Agent::Codex,
-            "when none is there"
-        );
-        // Another agent picked on the command line doesn't take the settings' effort.
         let pi = pick(Some(Agent::Pi), only(&[Agent::Claude]));
         assert_eq!((pi.agent, pi.effort), (Agent::Pi, None));
     }

@@ -101,7 +101,7 @@ async fn run(cli: Cli) -> Result<()> {
     };
     // The agent writes walkthroughs with -w and answers questions either way.
     let settings = config
-        .agent_settings(cli.agent, cli.model, cli.effort, agent::installed)
+        .agent_settings(cli.agent, cli.model, cli.effort, agent::available)
         .with_context(|| match &location {
             Some(path) => format!(
                 "invalid agent settings in {} or the command line",
