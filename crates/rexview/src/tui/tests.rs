@@ -2613,3 +2613,43 @@ fn a_copy_outlives_a_refresh_that_lands_with_it() {
     app.reload(review());
     assert!(app.to_copy.is_some());
 }
+
+#[test]
+fn asking_about_a_local_comment_sends_its_own_section() {
+    let mut app = app(DiffStyle::Unified);
+    app.agent = "claude".into();
+    render(&mut app, 110, 40);
+    move_on(&mut app, SectionKind::Unstaged, "pub mod b;");
+    press(&mut app, KeyCode::Char('c'));
+    press(&mut app, KeyCode::Char('x'));
+    press(&mut app, KeyCode::Enter);
+    let card = app
+        .rows
+        .rows
+        .iter()
+        .position(|row| matches!(row, Row::Comment { .. }))
+        .unwrap();
+    move_to(&mut app, card);
+    press(&mut app, KeyCode::Char('a'));
+    let target = &app.answers.last().unwrap().target;
+    assert_eq!(
+        app.state.files[1].sections[target.section].kind,
+        SectionKind::Unstaged
+    );
+}
+
+#[test]
+fn a_copied_comment_whose_line_changed_leaves_out_the_new_code() {
+    let mut app = app(DiffStyle::Unified);
+    render(&mut app, 110, 40);
+    move_on(&mut app, SectionKind::Unstaged, "pub mod c;");
+    press(&mut app, KeyCode::Char('c'));
+    press(&mut app, KeyCode::Char('x'));
+    press(&mut app, KeyCode::Enter);
+    let mut changed = review();
+    changed.files[1].sections[1].patch = "@@ -1 +1,2 @@\n pub mod b;\n+pub mod z;\n".into();
+    app.reload(changed);
+    press(&mut app, KeyCode::Char('Y'));
+    let copied = app.to_copy.clone().unwrap();
+    assert!(!copied.contains("+   2 | pub mod z;"), "{copied}");
+}

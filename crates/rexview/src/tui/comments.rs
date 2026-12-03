@@ -513,10 +513,14 @@ fn excerpt(files: &[ChangedFile], code: &Code, draft: &Draft) -> String {
         .flat_map(|at| draft_hunks(files, code, at, draft))
     {
         let lines = &hunk.lines;
-        let Some(end) = lines
-            .iter()
-            .position(|code_line| on_line(code_line, draft.old_side, draft.line))
-        else {
+        // A line whose code changed since the comment isn't what it was written on.
+        let Some(end) = lines.iter().position(|code_line| {
+            on_line(code_line, draft.old_side, draft.line)
+                && draft
+                    .text
+                    .as_ref()
+                    .is_none_or(|text| *text == code_line.line.text)
+        }) else {
             continue;
         };
         let start = draft

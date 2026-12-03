@@ -1672,9 +1672,20 @@ impl App {
                 }
                 let asking = match self.draft_at_cursor().and_then(|id| self.drafts.get(id)) {
                     Some(draft) => {
+                        let sections = self
+                            .state
+                            .files
+                            .iter()
+                            .find(|file| file.path == draft.path)
+                            .map(|file| &file.sections[..])
+                            .unwrap_or_default();
+                        let section = sections
+                            .iter()
+                            .position(|section| Some(section.kind) == draft.section)
+                            .unwrap_or_default();
                         let target = Target {
                             path: draft.path.clone(),
-                            section: 0,
+                            section,
                             line: draft.line,
                             old_side: draft.old_side,
                             text: draft.text.clone().unwrap_or_default(),
