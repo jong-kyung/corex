@@ -85,6 +85,13 @@ enum DraftChange {
 }
 
 impl Drafts {
+    /// The drafts with something in them, which are the ones to send.
+    pub fn written(&self) -> impl Iterator<Item = &Draft> {
+        self.drafts
+            .iter()
+            .filter(|draft| !draft.body.trim().is_empty())
+    }
+
     /// Drafts kept in memory only.
     pub fn in_memory() -> Self {
         Self {
@@ -443,11 +450,7 @@ pub fn review_comments(
     drafts: &Drafts,
     prefix: Option<&str>,
 ) -> Option<(usize, String)> {
-    let mut written: Vec<&Draft> = drafts
-        .drafts
-        .iter()
-        .filter(|draft| !draft.body.trim().is_empty())
-        .collect();
+    let mut written: Vec<&Draft> = drafts.written().collect();
     if written.is_empty() {
         return None;
     }

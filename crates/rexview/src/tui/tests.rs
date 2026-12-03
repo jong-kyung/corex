@@ -2495,7 +2495,7 @@ fn a_local_review_takes_comments_and_copies_them_for_an_agent() {
 }
 
 #[test]
-fn copying_without_comments_says_so() {
+fn sending_without_comments_says_so() {
     let mut app = app(DiffStyle::Unified);
     render(&mut app, 110, 30);
     press(&mut app, KeyCode::Char('m'));

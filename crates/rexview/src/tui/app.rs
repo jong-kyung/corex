@@ -104,11 +104,9 @@ pub struct Choice {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Chosen {
     Review(ReviewEvent),
-    Agent(AgentTerminal),
+    Agent(Outgoing),
 }
 
-/// Comments on their way to an agent's terminal, which the event loop looks for when
-/// `to` is none.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Outgoing {
     pub count: usize,
@@ -116,7 +114,15 @@ pub struct Outgoing {
     pub to: Option<AgentTerminal>,
 }
 
-/// Where rexview runs in Rex: its own block, and the block it was opened from.
+impl Outgoing {
+    fn amount(&self) -> String {
+        match self.count {
+            1 => "1 comment".to_owned(),
+            count => format!("{count} comments"),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InRex {
     pub own: String,
@@ -269,7 +275,7 @@ pub struct App {
     pub answers: Vec<Asked>,
     pub to_copy: Option<String>,
     pub to_send: Option<Outgoing>,
-    choosing_agent: Option<Outgoing>,
+    pub delivering: bool,
     pub in_rex: Option<InRex>,
     pub comments_prefix: Option<String>,
     /// The questions no agent has taken yet, by id.
@@ -484,7 +490,7 @@ impl App {
             answers: Vec::new(),
             to_copy: None,
             to_send: None,
-            choosing_agent: None,
+            delivering: false,
             in_rex: None,
             comments_prefix: None,
             to_ask: Vec::new(),
@@ -527,7 +533,7 @@ impl App {
         next.comments_prefix = self.comments_prefix.take();
         next.to_copy = self.to_copy.take();
         next.to_send = self.to_send.take();
-        next.choosing_agent = self.choosing_agent.take();
+        next.delivering = self.delivering;
         next.in_rex = self.in_rex.take();
         next.upgrade = self.upgrade.take();
         next.sending = self.sending;
@@ -1456,64 +1462,43 @@ impl App {
                 let summary = self.review_summary.clone();
                 self.open_composer(Purpose::ReviewBody(event), title, summary);
             }
-            Chosen::Agent(to) => {
-                if let Some(outgoing) = self.choosing_agent.take() {
-                    self.to_send = Some(Outgoing {
-                        to: Some(to),
-                        ..outgoing
-                    });
-                }
-            }
+            Chosen::Agent(outgoing) => self.to_send = Some(outgoing),
         }
     }
 
     /// Asks which agent's terminal takes the comments, when there are several.
     pub fn choose_agent(&mut self, outgoing: Outgoing, agents: Vec<AgentTerminal>) {
-        let unit = if outgoing.count == 1 {
-            "comment"
-        } else {
-            "comments"
-        };
+        let title = format!("Send {} to", outgoing.amount());
         let options = ('1'..='9')
             .zip(agents)
             .map(|(key, agent)| {
-                // Agents of one kind tell apart by the end of their block's id.
-                let end = &agent.block[agent.block.len().saturating_sub(4)..];
-                let label = format!("{} …{end}", agent.agent);
-                (key, Chosen::Agent(agent), label)
+                let block = agent.block.as_str();
+                let id_tail = block.get(block.len().saturating_sub(4)..).unwrap_or(block);
+                let label = format!("{} …{id_tail}", agent.agent);
+                let outgoing = Outgoing {
+                    to: Some(agent),
+                    ..outgoing.clone()
+                };
+                (key, Chosen::Agent(outgoing), label)
             })
             .collect();
-        self.chooser = Some(Choice {
-            title: format!("Send {} {unit} to", outgoing.count),
-            options,
-        });
-        self.choosing_agent = Some(outgoing);
+        self.chooser = Some(Choice { title, options });
     }
 
     /// Copies the comments for the reviewer to paste, saying why when they were meant to
     /// go to an agent's terminal.
     pub fn copy_comments(&mut self, outgoing: Outgoing, why: Option<String>) {
-        let unit = if outgoing.count == 1 {
-            "comment"
-        } else {
-            "comments"
-        };
         self.notice = Some(match why {
-            Some(why) => format!("Copied {} {unit}, since {why}.", outgoing.count),
-            None => format!("Copied {} {unit}.", outgoing.count),
+            Some(why) => format!("Copied {}, since {why}.", outgoing.amount()),
+            None => format!("Copied {}.", outgoing.amount()),
         });
         self.to_copy = Some(outgoing.text);
     }
 
     pub fn sent_comments(&mut self, outgoing: &Outgoing, agent: &str) {
-        let unit = if outgoing.count == 1 {
-            "comment"
-        } else {
-            "comments"
-        };
         self.notice = Some(format!(
-            "Pasted {} {unit} into {agent}, to send from there.",
-            outgoing.count
+            "Pasted {} into {agent}, to send from there.",
+            outgoing.amount()
         ));
     }
 
@@ -1980,11 +1965,8 @@ impl App {
             if chosen.is_some() || key.code == KeyCode::Esc {
                 self.chooser = None;
             }
-            match chosen {
-                Some(chosen) => self.finish_pick(chosen),
-                // Comments with nowhere chosen to go stay where they are.
-                None if key.code == KeyCode::Esc => self.choosing_agent = None,
-                None => {}
+            if let Some(chosen) = chosen {
+                self.finish_pick(chosen);
             }
             return;
         }
@@ -2130,6 +2112,10 @@ impl App {
                 Some(_) => self.choose_review(),
             },
             Action::SendComments => {
+                if self.in_rex.is_some() && (self.to_send.is_some() || self.delivering) {
+                    self.notice = Some("Still sending the comments.".to_owned());
+                    return;
+                }
                 let prefix = self.comments_prefix.as_deref();
                 let written =
                     comments::review_comments(&self.state.files, &self.code, &self.drafts, prefix);
@@ -2143,9 +2129,6 @@ impl App {
                     to: None,
                 };
                 match &self.in_rex {
-                    Some(_) if self.to_send.is_some() => {
-                        self.notice = Some("Still sending the comments.".to_owned())
-                    }
                     Some(_) => self.to_send = Some(outgoing),
                     None => self.copy_comments(outgoing, None),
                 }

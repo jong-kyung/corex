@@ -177,7 +177,6 @@ struct Session {
     /// What is on its way to GitHub.
     /// The look for a newer rexview, until it answers.
     upgrade: Option<Receiver<String>>,
-    /// The comments on their way to an agent's terminal, until Rex has them.
     delivering: Option<Receiver<(app::Outgoing, Delivered)>>,
     /// What is on its way to GitHub, with the drafts as they went.
     sending: Option<(app::Send, Vec<Draft>, oneshot::Receiver<Sent>)>,
@@ -197,7 +196,6 @@ type Reread = (Option<Watcher>, Refreshed);
 /// GitHub's answer to what was sent.
 type Sent = Result<(), String>;
 
-/// Where comments went in Rex.
 enum Delivered {
     Pasted(String),
     Choose(Vec<crate::rex::AgentTerminal>),
@@ -206,13 +204,13 @@ enum Delivered {
 }
 
 impl Session {
-    /// Starts the comments the app sends on their way to an agent's terminal, which Rex
-    /// takes a moment over, and takes back where they went.
+    /// Pastes the comments in the background, as Rex takes a moment.
     fn deliver(&mut self, app: &mut App) {
         if let Some(delivering) = &self.delivering
             && let Ok((outgoing, delivered)) = delivering.try_recv()
         {
             self.delivering = None;
+            app.delivering = false;
             match delivered {
                 Delivered::Pasted(agent) => app.sent_comments(&outgoing, &agent),
                 Delivered::Choose(agents) => app.choose_agent(outgoing, agents),
@@ -223,17 +221,18 @@ impl Session {
                 Delivered::Failed(why) => app.copy_comments(outgoing, Some(why)),
             }
         }
-        let (None, Some(in_rex)) = (&self.delivering, app.in_rex.clone()) else {
+        if self.delivering.is_some() {
+            return;
+        }
+        let (Some(in_rex), Some(outgoing)) = (&app.in_rex, app.to_send.take()) else {
             return;
         };
-        let Some(outgoing) = app.to_send.take() else {
-            return;
-        };
-        let root = app.state.root.clone();
+        let (in_rex, root) = (in_rex.clone(), app.state.root.clone());
         let (sender, receiver) = mpsc::channel();
         self.delivering = Some(receiver);
+        app.delivering = true;
         std::thread::spawn(move || {
-            let delivered = deliver(&outgoing, &in_rex, &root);
+            let delivered = paste_in_rex(&outgoing, &in_rex, &root);
             let _ = sender.send((outgoing, delivered));
             WAKE.notify_one();
         });
@@ -631,7 +630,7 @@ async fn review(
 
 /// Pastes the comments into the agent's terminal they go to, or the one Rex finds: the
 /// one rexview was opened from, or the only one running in the repository.
-fn deliver(outgoing: &app::Outgoing, in_rex: &app::InRex, root: &Path) -> Delivered {
+fn paste_in_rex(outgoing: &app::Outgoing, in_rex: &app::InRex, root: &Path) -> Delivered {
     let to = match &outgoing.to {
         Some(to) => to.clone(),
         None => match crate::rex::agents(in_rex.from.as_deref(), root, &in_rex.own) {

@@ -2067,11 +2067,12 @@ fn install_adds_the_skill_when_asked_in_a_terminal() {
 }
 
 /// Writes a comment in a review opened from `block:from` in a stand-in for Rex, which
-/// finds the `agents` its script's `rexview_agents` gives, and sends them with `m`.
-fn send_comments_in_rex(agents: &str) -> (Session, TempDir) {
+/// finds the `agents` its script's `rexview_agents` gives after `seconds`, and sends
+/// them with `m`. Each paste adds a line to the stand-in's `pastes`.
+fn send_comments_in_rex(agents: &str, seconds: &str) -> (Session, TempDir) {
     let repo = review();
     let body = format!(
-        "case \"$*\" in *rexview_agents*) cp \"$(dirname \"$0\")/input\" \"$(dirname \"$0\")/asked\"; echo '{agents}';; *) echo '{{}}';; esac"
+        "dir=\"$(dirname \"$0\")\"; case \"$*\" in *rexview_agents*) cp \"$dir/input\" \"$dir/asked\"; sleep {seconds}; echo '{agents}';; *) echo >> \"$dir/pastes\"; echo '{{}}';; esac"
     );
     let (rex, program) = fake_program("rex", &body);
     let env = [
@@ -2093,13 +2094,12 @@ fn send_comments_in_rex(agents: &str) -> (Session, TempDir) {
 #[test]
 fn comments_paste_into_the_agent_rex_finds() {
     let (mut session, rex) =
-        send_comments_in_rex(r#"[{"block":"block:agent","agent":"Claude Code"}]"#);
+        send_comments_in_rex(r#"[{"block":"block:agent","agent":"Claude Code"}]"#, "0");
     session.wait_for("Pasted 1 comment into Claude Code, to send from there.");
-    let asked = std::fs::read_to_string(rex.path().join("asked")).unwrap();
-    assert!(asked.contains(r#""from":"block:from""#), "{asked}");
-    assert!(asked.contains(r#""own":"block:own""#), "{asked}");
-    let sent: serde_json::Value =
-        serde_json::from_str(&std::fs::read_to_string(rex.path().join("input")).unwrap()).unwrap();
+    let asked = read_json(&rex.path().join("asked"));
+    assert_eq!(asked["from"], "block:from");
+    assert_eq!(asked["own"], "block:own");
+    let sent = read_json(&rex.path().join("input"));
     assert_eq!(sent["block"], "block:agent");
     assert!(sent["text"].as_str().unwrap().contains("Why?"), "{sent}");
     session.send(b"q");
@@ -2107,22 +2107,39 @@ fn comments_paste_into_the_agent_rex_finds() {
 }
 
 #[test]
+fn comments_on_their_way_go_once() {
+    let (mut session, rex) =
+        send_comments_in_rex(r#"[{"block":"block:agent","agent":"Claude Code"}]"#, "1");
+    session.send(b"m");
+    session.wait_for("Still sending the comments.");
+    session.wait_for("Pasted 1 comment into Claude Code");
+    session.send(b"q");
+    assert!(session.wait_exit().success());
+    let pastes = std::fs::read_to_string(rex.path().join("pastes")).unwrap();
+    assert_eq!(pastes.lines().count(), 1);
+}
+
+fn read_json(path: &std::path::Path) -> serde_json::Value {
+    serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+}
+
+#[test]
 fn comments_go_to_the_agent_chosen_among_several() {
     let (mut session, rex) = send_comments_in_rex(
         r#"[{"block":"block:pi","agent":"Pi"},{"block":"block:codex","agent":"Codex"}]"#,
+        "0",
     );
     session.wait_for("Send 1 comment to");
     session.send(b"2");
     session.wait_for("Pasted 1 comment into Codex");
-    let sent = std::fs::read_to_string(rex.path().join("input")).unwrap();
-    assert!(sent.contains(r#""block":"block:codex""#), "{sent}");
+    assert_eq!(read_json(&rex.path().join("input"))["block"], "block:codex");
     session.send(b"q");
     assert!(session.wait_exit().success());
 }
 
 #[test]
 fn comments_with_no_agent_in_rex_are_copied() {
-    let (mut session, _rex) = send_comments_in_rex("{}");
+    let (mut session, _rex) = send_comments_in_rex("{}", "0");
     session.wait_for("Copied 1 comment, since no agent runs in this repository in Rex.");
     session.send(b"q");
     assert!(session.wait_exit().success());

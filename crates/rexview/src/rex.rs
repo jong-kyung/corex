@@ -1,6 +1,3 @@
-//! Rex's command line: where `rex` is, and the actions rexview runs with it to paste the
-//! comments into an agent's terminal.
-
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -22,7 +19,6 @@ pub fn program() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("rex"))
 }
 
-/// An agent's terminal in Rex: its block, and the agent's name.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct AgentTerminal {
     pub block: String,
@@ -41,7 +37,6 @@ pub fn agents(from: Option<&str>, root: &Path, own: &str) -> Result<Vec<AgentTer
     }
 }
 
-/// Pastes `text` into the agent's terminal, for the reviewer to send.
 pub fn send(to: &AgentTerminal, text: &str) -> Result<()> {
     run("rexview_send", &json!({ "block": to.block, "text": text }))?;
     Ok(())

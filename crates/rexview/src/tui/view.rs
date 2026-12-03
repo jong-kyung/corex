@@ -1314,14 +1314,8 @@ fn draw_hints(frame: &mut Frame, app: &App, area: Rect) {
         (true, false) => &regenerate[..1],
         (false, _) => &[],
     };
-    // Comments written are there to send.
     let send: &[(&[Action], &str)] = &[(&[Action::SendComments], "send comments")];
-    let written = app
-        .drafts
-        .drafts
-        .iter()
-        .any(|draft| !draft.body.trim().is_empty());
-    let send = match app.focus == Focus::Diff && written {
+    let send = match app.focus == Focus::Diff && app.drafts.written().next().is_some() {
         true => send,
         false => &[],
     };

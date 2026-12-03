@@ -1,4 +1,5 @@
--- rexview runs this with "rex do -e" to find an agent's terminal and paste into it.
+-- rexview runs these actions with "rex do SCRIPT --action", to find an agent's terminal
+-- and paste into it.
 
 local TERM = "com.superlogical.terminal"
 local AGENTS = { codex = "Codex", claude = "Claude Code", pi = "Pi" }
@@ -9,7 +10,6 @@ local function must(res, err)
   return res
 end
 
--- The agent running in front in the block, by its program's name, and where it runs.
 local function agent_in(id)
   local ok, p = pcall(function()
     return must(rex.block.call(TERM, "process", { block_id = id }))
@@ -20,12 +20,10 @@ local function agent_in(id)
   return AGENTS[name], front.cwd
 end
 
--- The agents to send to: the one in the block rexview was opened from, or else every
--- one in the session that runs in the repository.
 rex.action{
   name = "rexview_agents",
   title = "rexview: agents",
-  args = { from = "string?", root = "string", own = "string?" },
+  args = { from = "string?", root = "string", own = "string" },
   run = function(ctx, args)
     if args.from ~= nil then
       local agent = agent_in(args.from)
@@ -33,7 +31,8 @@ rex.action{
     end
     local found = {}
     for _, b in ipairs(must(rex.session.list_blocks{}).blocks or {}) do
-      if b.creator_name == TERM and b.block_id ~= args.own then
+      -- The block rexview was opened from has no agent by now.
+      if b.creator_name == TERM and b.block_id ~= args.own and b.block_id ~= args.from then
         local agent, cwd = agent_in(b.block_id)
         local inside = cwd ~= nil
           and (cwd == args.root or cwd:sub(1, #args.root + 1) == args.root .. "/")
