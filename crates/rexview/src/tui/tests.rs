@@ -3132,3 +3132,15 @@ fn a_match_in_a_path_is_set_apart_in_its_header() {
     let cell = &terminal.backend().buffer()[(x as u16, y as u16)];
     assert_eq!(cell.bg, ratatui::style::Color::Yellow, "{screen}");
 }
+
+#[test]
+fn a_refresh_during_a_search_keeps_the_cursor_on_the_current_match() {
+    let mut app = app(DiffStyle::Unified);
+    render(&mut app, 110, 30);
+    search(&mut app, "mod");
+    press(&mut app, KeyCode::Enter);
+    let text = |app: &App| app.target_at(app.cursor, false).map(|target| target.text);
+    assert_eq!(text(&app).as_deref(), Some("pub mod b;"));
+    app.reload(review());
+    assert_eq!(text(&app).as_deref(), Some("pub mod b;"));
+}

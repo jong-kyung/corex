@@ -1006,8 +1006,9 @@ fn code_spans(
         used = 1;
     }
 
-    // Both range lists are sorted, so each advances once across the line.
-    let (mut color_at, mut changed_at) = (0, 0);
+    // The range lists, the matches among them, are sorted, so each advances once across
+    // the line.
+    let (mut color_at, mut changed_at, mut found_at) = (0, 0, 0);
     let mut skipped = 0;
     let text = code.line.text.strip_suffix('\r').unwrap_or(&code.line.text);
     'line: for (at, character) in text.char_indices() {
@@ -1038,7 +1039,15 @@ fn code_spans(
         {
             style = style.bg(color);
         }
-        if let Some((_, current)) = found.iter().find(|(range, _)| range.contains(&at)) {
+        while found
+            .get(found_at)
+            .is_some_and(|(range, _)| range.end <= at)
+        {
+            found_at += 1;
+        }
+        if let Some((range, current)) = found.get(found_at)
+            && range.contains(&at)
+        {
             style = match current {
                 true => style.bg(Color::Yellow).fg(Color::Black),
                 false => style.add_modifier(Modifier::REVERSED),

@@ -534,6 +534,8 @@ impl App {
         {
             next.select_file(index);
         }
+        // A search open through the refresh goes back to its current match.
+        next.show_found();
         *self = next;
     }
 
