@@ -23,8 +23,9 @@ pub struct Config {
     /// the hunk ids a walkthrough refers to.
     pub show_whitespace: bool,
     pub theme: Theme,
-    /// The agent that writes walkthroughs, and the model and effort each one uses.
-    pub agent: Agent,
+    /// The agent that writes walkthroughs, unless the first installed one does, and the
+    /// model and effort it uses.
+    pub agent: Option<Agent>,
     pub model: Option<String>,
     pub effort: Option<String>,
     /// Extra instructions for walkthroughs, such as the language to write in.
@@ -59,18 +60,26 @@ impl Theme {
 const CODEX_MODEL: &str = "gpt-6.1-terra";
 
 impl Config {
-    /// The agent settings, with the command line's choices over the config's. As in
-    /// Codiff, Codex uses its default model at medium effort, and Claude uses Sonnet,
-    /// unless told otherwise.
+    /// The agent settings, with the command line's choices over the config's. Without an
+    /// agent in either, the first of the preferred agents that `installed` says is there
+    /// writes, or Codex when none is. As in Codiff, Codex uses its default model at medium
+    /// effort, and Claude uses Sonnet, unless told otherwise.
     pub fn agent_settings(
         &self,
         agent: Option<Agent>,
         model: Option<String>,
         effort: Option<String>,
+        installed: impl Fn(Agent) -> bool,
     ) -> Result<Settings> {
-        let agent = agent.unwrap_or(self.agent);
+        let settled = self.agent.unwrap_or_else(|| {
+            Agent::PREFERRED
+                .into_iter()
+                .find(|&agent| installed(agent))
+                .unwrap_or_default()
+        });
+        let agent = agent.unwrap_or(settled);
         // The settings' model and effort are their agent's, so another agent ignores them.
-        let (model, effort) = if agent == self.agent {
+        let (model, effort) = if agent == settled {
             (
                 model.or_else(|| self.model.clone()),
                 effort.or_else(|| self.effort.clone()),
@@ -229,7 +238,9 @@ mod tests {
     fn the_command_line_overrides_agent_settings() {
         let config = parse(r#"{"agent": "pi", "model": "gpt", "effort": "low"}"#).unwrap();
         let settings = |agent, model: Option<&str>, effort: Option<&str>| {
-            config.agent_settings(agent, model.map(Into::into), effort.map(Into::into))
+            config.agent_settings(agent, model.map(Into::into), effort.map(Into::into), |_| {
+                true
+            })
         };
         let pi = settings(None, None, None).unwrap();
         assert_eq!(
@@ -269,11 +280,39 @@ mod tests {
     }
 
     #[test]
+    fn without_an_agent_the_first_installed_one_writes_with_the_settings() {
+        let config = parse(r#"{"effort": "high"}"#).unwrap();
+        let only = |installed: &'static [Agent]| move |agent| installed.contains(&agent);
+        let pick = |agent, installed| config.agent_settings(agent, None, None, installed).unwrap();
+        let claude = pick(None, only(&[Agent::Claude, Agent::Pi]));
+        assert_eq!(
+            (
+                claude.agent,
+                claude.model.as_deref(),
+                claude.effort.as_deref()
+            ),
+            (Agent::Claude, Some("sonnet"), Some("high"))
+        );
+        assert_eq!(
+            pick(None, only(&[Agent::Pi, Agent::Codex])).agent,
+            Agent::Codex
+        );
+        assert_eq!(
+            pick(None, only(&[])).agent,
+            Agent::Codex,
+            "when none is there"
+        );
+        // Another agent picked on the command line doesn't take the settings' effort.
+        let pi = pick(Some(Agent::Pi), only(&[Agent::Claude]));
+        assert_eq!((pi.agent, pi.effort), (Agent::Pi, None));
+    }
+
+    #[test]
     fn codex_is_the_default_agent_with_codiffs_model() {
         let settings = |text: &str, model: Option<&str>| {
             parse(text)
                 .unwrap()
-                .agent_settings(None, model.map(Into::into), None)
+                .agent_settings(None, model.map(Into::into), None, |_| false)
                 .unwrap()
         };
         let codex = settings("", None);
