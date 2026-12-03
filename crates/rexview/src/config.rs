@@ -124,11 +124,9 @@ pub fn path(xdg_config_home: Option<OsString>, home: Option<OsString>) -> Option
     Some(base.join("rexview").join("config.jsonc"))
 }
 
-/// The config file for this process's environment.
-/// The settings file rexview writes when there is none, with every setting at its default
-/// and commented out.
 pub const TEMPLATE: &str = include_str!("../config.jsonc");
 
+/// The config file for this process's environment.
 pub fn location() -> Option<PathBuf> {
     path(
         std::env::var_os("XDG_CONFIG_HOME"),
@@ -339,7 +337,6 @@ mod tests {
         for name in schema["properties"].as_object().unwrap().keys() {
             assert!(TEMPLATE.contains(&format!("\"{name}\":")), "{name}");
         }
-        // With the slashes in front of the settings gone, it is still settings.
         let uncommented: String = TEMPLATE
             .lines()
             .map(
