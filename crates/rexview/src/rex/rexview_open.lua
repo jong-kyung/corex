@@ -101,6 +101,11 @@ local function open(ctx, opts, words)
     cwd = (p.foreground or {}).cwd or (p.child or {}).cwd
   end
   local command = { BIN }
+  -- The block rexview is opened from, such as an agent's, takes its comments.
+  if ctx.block_id ~= nil then
+    table.insert(command, "--from-block")
+    table.insert(command, ctx.block_id)
+  end
   for _, arg in ipairs(without_walkthrough_flag(opts.args, words)) do
     table.insert(command, arg)
   end

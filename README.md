@@ -135,7 +135,7 @@ A comment is written under its line, in split style in that line's half, and an 
 
 ### Comments for an agent
 
-Any review takes comments too, not only a pull request's. Write them with the keys above, and press `Y` to copy them all as markdown for the agent that made the change. Each comes with where it is and the diff around it:
+Any review takes comments too, not only a pull request's. Write them with the keys above, and press `m` to send them all as markdown to the agent that made the change. Each comes with where it is and the diff around it:
 
 ````markdown
 # Address these Review Comments
@@ -152,7 +152,9 @@ Any review takes comments too, not only a pull request's. Write them with the ke
    This unwrap panics on bad input. Handle it.
 ````
 
-rexview copies through the terminal, with OSC 52, so the text reaches the clipboard of the computer in front of you even when Rex runs on another. A review's own comments stay only until rexview quits, so copy them first. On a pull request, `Y` copies the drafts as well, and `P` and `S` still send them to GitHub. The `review_comments_prefix` setting changes the heading, and an empty one leaves it out.
+In Rex, `m` pastes the comments into the agent's terminal, where you can add to them and send them with Enter. The agent is the one rexview was opened from, such as by the agent's skill or with shift+cmd+r over its terminal. Otherwise it is a Codex, Claude Code, or Pi that runs in the repository in the same Rex session, and rexview asks which one when there are several.
+
+Outside Rex, or when no agent takes them, rexview copies the comments through the terminal, with OSC 52, so the text reaches the clipboard of the computer in front of you even when Rex runs on another. A review's own comments stay only until rexview quits, so send them first. On a pull request, `m` sends the drafts as well, and `P` and `S` still send them to GitHub. The `review_comments_prefix` setting changes the heading, and an empty one leaves it out.
 
 ## Opening rexview in Rex
 

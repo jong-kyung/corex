@@ -2446,7 +2446,7 @@ fn a_local_review_takes_comments_and_copies_them_for_an_agent() {
     press(&mut app, KeyCode::Char('P'));
     assert_eq!(
         app.notice.as_deref(),
-        Some("Comments go to GitHub only on a pull request. Y copies them.")
+        Some("Comments go to GitHub only on a pull request. m sends them to the agent.")
     );
     press(&mut app, KeyCode::Char('S'));
     assert_eq!(
@@ -2454,7 +2454,7 @@ fn a_local_review_takes_comments_and_copies_them_for_an_agent() {
         Some("Reviews are for pull requests.")
     );
 
-    press(&mut app, KeyCode::Char('Y'));
+    press(&mut app, KeyCode::Char('m'));
     assert_eq!(app.notice.as_deref(), Some("Copied 2 comments."));
     let expected = "# Address these Review Comments
 
@@ -2485,7 +2485,7 @@ fn a_local_review_takes_comments_and_copies_them_for_an_agent() {
 
     app.to_copy = None;
     app.comments_prefix = Some(String::new());
-    press(&mut app, KeyCode::Char('Y'));
+    press(&mut app, KeyCode::Char('m'));
     assert!(
         app.to_copy
             .as_deref()
@@ -2498,9 +2498,9 @@ fn a_local_review_takes_comments_and_copies_them_for_an_agent() {
 fn copying_without_comments_says_so() {
     let mut app = app(DiffStyle::Unified);
     render(&mut app, 110, 30);
-    press(&mut app, KeyCode::Char('Y'));
+    press(&mut app, KeyCode::Char('m'));
     assert!(app.to_copy.is_none());
-    assert_eq!(app.notice.as_deref(), Some("No comments to copy."));
+    assert_eq!(app.notice.as_deref(), Some("No comments to send."));
 }
 
 #[test]
@@ -2522,7 +2522,7 @@ fn a_comment_keeps_to_its_section_when_both_have_its_line() {
     };
     assert!(under("  pub mod b;").contains("┃ unstaged"), "{screen}");
     assert!(!under("+pub mod b;").contains("draft"), "{screen}");
-    press(&mut app, KeyCode::Char('Y'));
+    press(&mut app, KeyCode::Char('m'));
     let copied = app.to_copy.clone().unwrap();
     assert!(
         copied.contains("   @@ -1 +1,2 @@\n     1/1 | pub mod b;\n   +   2 | pub mod c;"),
@@ -2565,7 +2565,7 @@ fn a_copied_line_leaves_out_its_carriage_return() {
     press(&mut app, KeyCode::Char('c'));
     press(&mut app, KeyCode::Char('x'));
     press(&mut app, KeyCode::Enter);
-    press(&mut app, KeyCode::Char('Y'));
+    press(&mut app, KeyCode::Char('m'));
     let copied = app.to_copy.clone().unwrap();
     assert!(!copied.contains('\r'), "{copied:?}");
 }
@@ -2578,7 +2578,7 @@ fn a_copy_outlives_a_refresh_that_lands_with_it() {
     press(&mut app, KeyCode::Char('c'));
     press(&mut app, KeyCode::Char('x'));
     press(&mut app, KeyCode::Enter);
-    press(&mut app, KeyCode::Char('Y'));
+    press(&mut app, KeyCode::Char('m'));
     app.reload(review());
     assert!(app.to_copy.is_some());
 }
@@ -2618,7 +2618,7 @@ fn a_copied_comment_whose_line_changed_leaves_out_the_new_code() {
     let mut changed = review();
     changed.files[1].sections[1].patch = "@@ -1 +1,2 @@\n pub mod b;\n+pub mod z;\n".into();
     app.reload(changed);
-    press(&mut app, KeyCode::Char('Y'));
+    press(&mut app, KeyCode::Char('m'));
     let copied = app.to_copy.clone().unwrap();
     assert!(!copied.contains("+   2 | pub mod z;"), "{copied}");
 }

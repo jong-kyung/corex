@@ -67,6 +67,9 @@ pub struct Review {
     pub source: Option<Source>,
     /// Describes the source for the top bar, such as `Local changes`.
     pub label: String,
+    /// The Rex block the review was opened from, which takes its comments when an agent
+    /// runs there.
+    pub from_block: Option<String>,
 }
 
 /// Whether a source can change under the review: only local changes can.
@@ -93,6 +96,7 @@ pub async fn run(
         state,
         source,
         label,
+        from_block,
     } = review;
     let style = config.diff_style;
     // Ask before raw mode starts, so the terminal's answer isn't read as keys.
@@ -110,6 +114,13 @@ pub async fn run(
             app.can_regenerate = matches!(narrative, Narrative::Agent(_));
             app.comments_prefix = config.review_comments_prefix.clone();
             app.author = author(&app.state.root).await;
+            app.in_rex = std::env::var("REX_BLOCK")
+                .ok()
+                .filter(|own| !own.is_empty())
+                .map(|own| app::InRex {
+                    own,
+                    from: from_block,
+                });
             if let Some(pull_request) = &app.state.pull_request {
                 let url = pull_request.reference.url();
                 app.set_drafts(Drafts::load(Drafts::default_store(), &url));
@@ -134,6 +145,7 @@ pub async fn run(
                 marks_sent: 0,
                 linked: Vec::new(),
                 upgrade: crate::upgrade::check_in_background(),
+                delivering: None,
             };
             session.narrate(&mut app, None).await;
             event_loop(&mut terminal, app, session).await
@@ -165,6 +177,8 @@ struct Session {
     /// What is on its way to GitHub.
     /// The look for a newer rexview, until it answers.
     upgrade: Option<Receiver<String>>,
+    /// The comments on their way to an agent's terminal, until Rex has them.
+    delivering: Option<Receiver<(app::Outgoing, Delivered)>>,
     /// What is on its way to GitHub, with the drafts as they went.
     sending: Option<(app::Send, Vec<Draft>, oneshot::Receiver<Sent>)>,
     /// The review being read again, with how many viewed marks had gone to GitHub when it
@@ -183,7 +197,48 @@ type Reread = (Option<Watcher>, Refreshed);
 /// GitHub's answer to what was sent.
 type Sent = Result<(), String>;
 
+/// Where comments went in Rex.
+enum Delivered {
+    Pasted(String),
+    Choose(Vec<crate::rex::AgentTerminal>),
+    Nowhere,
+    Failed(String),
+}
+
 impl Session {
+    /// Starts the comments the app sends on their way to an agent's terminal, which Rex
+    /// takes a moment over, and takes back where they went.
+    fn deliver(&mut self, app: &mut App) {
+        if let Some(delivering) = &self.delivering
+            && let Ok((outgoing, delivered)) = delivering.try_recv()
+        {
+            self.delivering = None;
+            match delivered {
+                Delivered::Pasted(agent) => app.sent_comments(&outgoing, &agent),
+                Delivered::Choose(agents) => app.choose_agent(outgoing, agents),
+                Delivered::Nowhere => app.copy_comments(
+                    outgoing,
+                    Some("no agent runs in this repository in Rex".to_owned()),
+                ),
+                Delivered::Failed(why) => app.copy_comments(outgoing, Some(why)),
+            }
+        }
+        let (None, Some(in_rex)) = (&self.delivering, app.in_rex.clone()) else {
+            return;
+        };
+        let Some(outgoing) = app.to_send.take() else {
+            return;
+        };
+        let root = app.state.root.clone();
+        let (sender, receiver) = mpsc::channel();
+        self.delivering = Some(receiver);
+        std::thread::spawn(move || {
+            let delivered = deliver(&outgoing, &in_rex, &root);
+            let _ = sender.send((outgoing, delivered));
+            WAKE.notify_one();
+        });
+    }
+
     /// Gives the review on screen its walkthrough. An agent gets the one it replaces.
     /// A walkthrough file is checked even against an empty diff, so the reader learns
     /// where its changes went, which Codiff only says at startup.
@@ -506,6 +561,7 @@ async fn review(
             let previous = app.walkthrough.clone();
             session.generation = Some(generate(app, generator, previous.as_ref()));
         }
+        session.deliver(app);
         if let Some(text) = app.to_copy.take() {
             copy(&text);
         }
@@ -535,6 +591,7 @@ async fn review(
             || refreshable
             || app.regenerate
             || app.external_edit.is_some()
+            || (session.delivering.is_none() && app.to_send.is_some())
             || (session.sending.is_none()
                 && app.send.is_some()
                 && app.state.pull_request.is_some());
@@ -570,6 +627,24 @@ async fn review(
         }
     }
     Ok(())
+}
+
+/// Pastes the comments into the agent's terminal they go to, or the one Rex finds: the
+/// one rexview was opened from, or the only one running in the repository.
+fn deliver(outgoing: &app::Outgoing, in_rex: &app::InRex, root: &Path) -> Delivered {
+    let to = match &outgoing.to {
+        Some(to) => to.clone(),
+        None => match crate::rex::agents(in_rex.from.as_deref(), root, &in_rex.own) {
+            Err(error) => return Delivered::Failed(format!("Rex couldn't look ({error})")),
+            Ok(mut agents) if agents.len() == 1 => agents.remove(0),
+            Ok(agents) if agents.is_empty() => return Delivered::Nowhere,
+            Ok(agents) => return Delivered::Choose(agents),
+        },
+    };
+    match crate::rex::send(&to, &outgoing.text) {
+        Ok(()) => Delivered::Pasted(to.agent),
+        Err(error) => Delivered::Failed(format!("{} couldn't take them ({error})", to.agent)),
+    }
 }
 
 /// Cells of a frame, by where they are.

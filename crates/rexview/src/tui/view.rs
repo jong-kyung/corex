@@ -1314,8 +1314,19 @@ fn draw_hints(frame: &mut Frame, app: &App, area: Rect) {
         (true, false) => &regenerate[..1],
         (false, _) => &[],
     };
+    // Comments written are there to send.
+    let send: &[(&[Action], &str)] = &[(&[Action::SendComments], "send comments")];
+    let written = app
+        .drafts
+        .drafts
+        .iter()
+        .any(|draft| !draft.body.trim().is_empty());
+    let send = match app.focus == Focus::Diff && written {
+        true => send,
+        false => &[],
+    };
     let (before, after) = hints.split_at(hints.len().saturating_sub(2));
-    for (actions, name) in before.iter().chain(regenerate).chain(after) {
+    for (actions, name) in before.iter().chain(send).chain(regenerate).chain(after) {
         let keys: Option<Vec<&str>> = actions
             .iter()
             .map(|action| app.keymap.labels(*action).first().map(String::as_str))
