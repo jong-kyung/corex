@@ -12,17 +12,17 @@ use serde_json::Value;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command;
 
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Deserialize, clap::ValueEnum)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, clap::ValueEnum)]
 #[serde(rename_all = "lowercase")]
 pub enum Agent {
-    // The default, as in Codiff.
-    #[default]
     Codex,
     Claude,
     Pi,
 }
 
 impl Agent {
+    pub const PREFERRED: [Agent; 3] = [Agent::Codex, Agent::Claude, Agent::Pi];
+
     /// How prompts and messages name the agent.
     pub fn label(self) -> &'static str {
         match self {
@@ -226,34 +226,39 @@ pub async fn run(
     }
 }
 
-/// The agent's program, which `REXVIEW_CODEX_PATH`, `REXVIEW_CLAUDE_PATH`, or
-/// `REXVIEW_PI_PATH` can replace. Codex not on `PATH` is also looked for where Codex.app
-/// and ChatGPT.app keep it, as Codiff does.
+pub fn available(agent: Agent) -> bool {
+    locate(agent).is_some()
+}
+
 fn program(agent: Agent) -> PathBuf {
+    locate(agent).unwrap_or_else(|| PathBuf::from(agent.name()))
+}
+
+fn locate(agent: Agent) -> Option<PathBuf> {
     if let Some(path) = std::env::var_os(path_variable(agent)).filter(|path| !path.is_empty()) {
-        return PathBuf::from(path);
+        return Some(PathBuf::from(path));
     }
     let on_path = std::env::var_os("PATH").is_some_and(|paths| {
         std::env::split_paths(&paths).any(|directory| directory.join(agent.name()).is_file())
     });
-    if agent == Agent::Codex && !on_path {
-        let home = std::env::home_dir().unwrap_or_default();
-        let bundled = [
-            "Codex.app/Contents/Resources/codex",
-            "ChatGPT.app/Contents/Resources/codex",
-            "ChatGPT.app/Contents/Resources/codex-cli/bin/codex",
-        ];
-        let found = bundled.iter().find_map(|inside| {
-            [Path::new("/Applications"), &home.join("Applications")]
-                .iter()
-                .map(|applications| applications.join(inside))
-                .find(|path| path.is_file())
-        });
-        if let Some(path) = found {
-            return path;
-        }
+    if on_path {
+        return Some(PathBuf::from(agent.name()));
     }
-    PathBuf::from(agent.name())
+    if agent != Agent::Codex {
+        return None;
+    }
+    let home = std::env::home_dir().unwrap_or_default();
+    let bundled = [
+        "Codex.app/Contents/Resources/codex",
+        "ChatGPT.app/Contents/Resources/codex",
+        "ChatGPT.app/Contents/Resources/codex-cli/bin/codex",
+    ];
+    bundled.iter().find_map(|inside| {
+        [Path::new("/Applications"), &home.join("Applications")]
+            .iter()
+            .map(|applications| applications.join(inside))
+            .find(|path| path.is_file())
+    })
 }
 
 fn path_variable(agent: Agent) -> &'static str {

@@ -38,8 +38,7 @@
         "claude",
         "pi"
       ],
-      "default": "codex",
-      "description": "The agent that writes walkthroughs."
+      "description": "The agent that writes walkthroughs and answers questions. Unless set, the first installed of codex, claude, and pi, or codex when none is."
     },
     "model": {
       "type": "string",
@@ -299,7 +298,10 @@
           "agent": {
             "const": "codex"
           }
-        }
+        },
+        "required": [
+          "agent"
+        ]
       },
       "then": {
         "properties": {

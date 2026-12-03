@@ -80,7 +80,7 @@ The mouse wheel scrolls the view and keeps the cursor on screen, and a click mov
 
 `rexview -w` asks an agent to write a walkthrough of what you review. Without a target it covers the local changes, or the last commit when there are none, and it works the same with any other target. The diff shows while the agent works, and the walkthrough replaces it when it is ready. `w` switches back to the file tree.
 
-The agent is Codex by default, or Claude Code or `pi` when the settings choose one, and the one in use must be installed and logged in. rexview looks for `codex` on `PATH`, and then for the copy inside Codex.app or ChatGPT.app. It sends the agent the diff with its tools turned off, or with Codex in a read-only sandbox, so the agent answers from the diff. These options change the agent for one run:
+The agent is the one the settings choose, Codex, Claude Code, or `pi`. When they choose none, it is the first of those that is installed, in that order, or Codex when none is, and the one in use must be logged in. rexview looks for each on `PATH`, and for `codex` also inside Codex.app or ChatGPT.app. It sends the agent the diff with its tools turned off, or with Codex in a read-only sandbox, so the agent answers from the diff. These options change the agent for one run:
 
 | Option | What it does |
 | --- | --- |
@@ -210,7 +210,7 @@ rexview reads settings from `config.jsonc` in `$XDG_CONFIG_HOME/rexview`, or in 
 }
 ```
 
-`model` and `effort` belong to `agent`. Unless they are set, Codex uses gpt-6.1-terra at medium effort, Claude Code uses Sonnet at the effort it picks, and Pi uses the model and thinking level it picks. Codex takes the efforts none, minimal, low, medium, high, xhigh, max, and ultra, Claude Code takes low, medium, high, xhigh, and max, and Pi takes off, minimal, low, medium, high, xhigh, and max. An agent picked with `--agent` other than the one in the settings uses its own defaults, so `--model` and `--effort` set its model and effort.
+`model` and `effort` belong to `agent`, or to the agent rexview finds installed when `agent` isn't set. Unless they are set, Codex uses gpt-6.1-terra at medium effort, Claude Code uses Sonnet at the effort it picks, and Pi uses the model and thinking level it picks. Codex takes the efforts none, minimal, low, medium, high, xhigh, max, and ultra, Claude Code takes low, medium, high, xhigh, and max, and Pi takes off, minimal, low, medium, high, xhigh, and max. An agent picked with `--agent` other than the one in the settings uses its own defaults, so `--model` and `--effort` set its model and effort.
 
 ### Keys
 
