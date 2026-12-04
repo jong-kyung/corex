@@ -1,0 +1,20 @@
+---
+source: crates/rexview/src/settings.rs
+expression: terminal.backend()
+---
+" Keys /home/me/.config/rexview/config.jsonc                                               "
+"                                                                                          "
+"   move_down        j, down             move down, or select the next file                "
+"   move_up          k, up               move up, or select the previous file              "
+"   scroll_left      h, left             scroll the code left                              "
+"   scroll_right     l, right            scroll the code right                             "
+"   half_page_down   ctrl+d              scroll half a page down                           "
+"   half_page_up     ctrl+u              scroll half a page up                             "
+"   page_down        pagedown            scroll a page down                                "
+"   page_up          pageup              scroll a page up                                  "
+"   top              g, home             jump to the top                                   "
+"   bottom           G, end              jump to the bottom                                "
+" › next_file        x                   next file, or stop in a walkthrough               "
+"                                                                                          "
+" Press the key for next_file.                                                             "
+" esc stop                                                                                 "

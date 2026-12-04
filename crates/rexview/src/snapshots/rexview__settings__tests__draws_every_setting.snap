@@ -13,7 +13,7 @@ expression: terminal.backend()
 "   Effort                default                                      "
 "   Walkthrough prompt    none                                         "
 "   Comments heading      default, # Address these Review Comments     "
-"   Keys                  edit config.jsonc                            "
+"   Keys                  change the keys                              "
 "                                                                      "
 "   [ Save ]  [ Cancel ]                                               "
 "                                                                      "

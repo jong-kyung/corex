@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use jsonc_parser::ParseOptions;
-use jsonc_parser::cst::{CstInputValue, CstRootNode};
+use jsonc_parser::cst::{CstInputValue, CstObject, CstRootNode};
 use serde::Deserialize;
 
 use crate::agent::{Agent, Settings};
@@ -195,16 +195,40 @@ pub fn parse(text: &str) -> Result<Config> {
 pub fn edit(text: &str, name: &str, value: Option<CstInputValue>) -> Result<String> {
     let root = CstRootNode::parse(text, &ParseOptions::default())
         .map_err(|error| anyhow::anyhow!("{error}"))?;
+    set(&root.object_value_or_set(), name, value);
+    Ok(root.to_string())
+}
+
+/// Sets the keys of `action` in `keys`, where no value leaves it its default keys, and
+/// `keys` goes when nothing is left in it.
+pub fn edit_keys(text: &str, action: &str, value: Option<CstInputValue>) -> Result<String> {
+    let root = CstRootNode::parse(text, &ParseOptions::default())
+        .map_err(|error| anyhow::anyhow!("{error}"))?;
     let settings = root.object_value_or_set();
-    match (settings.get(name), value) {
+    let keys = match &value {
+        Some(_) => Some(settings.object_value_or_set("keys")),
+        None => settings.object_value("keys"),
+    };
+    if let Some(keys) = keys {
+        set(&keys, action, value);
+        if keys.properties().is_empty()
+            && let Some(setting) = settings.get("keys")
+        {
+            setting.remove();
+        }
+    }
+    Ok(root.to_string())
+}
+
+fn set(object: &CstObject, name: &str, value: Option<CstInputValue>) {
+    match (object.get(name), value) {
         (Some(setting), Some(value)) => setting.set_value(value),
         (Some(setting), None) => setting.remove(),
         (None, Some(value)) => {
-            settings.append(name, value);
+            object.append(name, value);
         }
         (None, None) => {}
     }
-    Ok(root.to_string())
 }
 
 #[cfg(test)]
@@ -219,6 +243,22 @@ mod tests {
         assert!(!write_template(&link).unwrap());
         assert!(link.is_symlink());
         assert!(!home.path().join("gone.jsonc").exists());
+    }
+
+    #[test]
+    fn keys_go_into_their_own_object_which_goes_when_empty() {
+        let text = "{\n  // Mine.\n  \"theme\": \"dark\",\n}\n";
+        let text = edit_keys(text, "next_file", Some("x".into())).unwrap();
+        let text = edit_keys(&text, "move_down", Some(vec!["j", "down"].into())).unwrap();
+        let keys = parse(&text).unwrap().keys;
+        assert_eq!(keys["next_file"], Binding::One("x".to_owned()));
+        assert_eq!(
+            keys["move_down"],
+            Binding::Many(vec!["j".to_owned(), "down".to_owned()])
+        );
+        let text = edit_keys(&text, "next_file", None).unwrap();
+        let text = edit_keys(&text, "move_down", None).unwrap();
+        assert_eq!(text, "{\n  // Mine.\n  \"theme\": \"dark\",\n}\n");
     }
 
     #[test]

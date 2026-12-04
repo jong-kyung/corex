@@ -140,6 +140,25 @@ impl Action {
     pub fn description(self) -> &'static str {
         self.spec().2
     }
+
+    pub fn defaults(self) -> Vec<String> {
+        self.spec().1.iter().map(|key| (*key).to_owned()).collect()
+    }
+
+    /// Its keys as `overrides` lists them, or its defaults. Listing an action replaces all
+    /// of its default keys, as in herdr.
+    pub fn keys(self, overrides: &HashMap<String, Binding>) -> Vec<String> {
+        let keys = match overrides.get(self.name()) {
+            None => return self.defaults(),
+            Some(Binding::One(key)) => std::slice::from_ref(key),
+            Some(Binding::Many(keys)) => keys.as_slice(),
+        };
+        keys.iter()
+            .map(|key| key.trim())
+            .filter(|key| !key.is_empty())
+            .map(str::to_owned)
+            .collect()
+    }
 }
 
 /// One key or a list of keys. An empty string or list unbinds the action.
@@ -166,44 +185,21 @@ impl Default for Keymap {
 }
 
 impl Keymap {
-    /// Builds the keymap from `keys` overrides. Listing an action replaces all of
-    /// its default keys, as in herdr.
     pub fn new(overrides: &HashMap<String, Binding>) -> Result<Self> {
-        let mut labels: HashMap<Action, Vec<String>> = Action::ALL
-            .iter()
-            .map(|action| {
-                (
-                    *action,
-                    action
-                        .spec()
-                        .1
-                        .iter()
-                        .map(|key| (*key).to_owned())
-                        .collect(),
-                )
-            })
-            .collect();
-        for (name, binding) in overrides {
-            let action = Action::ALL
-                .into_iter()
-                .find(|action| action.name() == name)
-                .ok_or_else(|| {
-                    let known: Vec<&str> = Action::ALL.iter().map(|action| action.name()).collect();
-                    anyhow!(
-                        "keys.{name}: unknown action; the actions are {}",
-                        known.join(", ")
-                    )
-                })?;
-            let keys = match binding {
-                Binding::One(key) => vec![key.clone()],
-                Binding::Many(keys) => keys.clone(),
-            };
-            let keys = keys
-                .iter()
-                .map(|key| key.trim())
-                .filter(|key| !key.is_empty());
-            labels.insert(action, keys.map(str::to_owned).collect());
+        if let Some(name) = overrides
+            .keys()
+            .find(|name| Action::ALL.iter().all(|action| action.name() != *name))
+        {
+            let known: Vec<&str> = Action::ALL.iter().map(|action| action.name()).collect();
+            bail!(
+                "keys.{name}: unknown action; the actions are {}",
+                known.join(", ")
+            );
         }
+        let labels: HashMap<Action, Vec<String>> = Action::ALL
+            .into_iter()
+            .map(|action| (action, action.keys(overrides)))
+            .collect();
 
         let mut actions: HashMap<Key, Action> = HashMap::new();
         for action in Action::ALL {
@@ -234,6 +230,63 @@ impl Keymap {
     pub fn labels(&self, action: Action) -> &[String] {
         &self.labels[&action]
     }
+}
+
+/// How `keys` writes a pressed key, which reads back as the same key, or none for a key
+/// rexview can't bind.
+pub fn label(event: KeyEvent) -> Option<String> {
+    let (code, modifiers) = normalize((event.code, event.modifiers));
+    let name = match code {
+        KeyCode::Char(' ') => "space".to_owned(),
+        KeyCode::Char('+') => "plus".to_owned(),
+        KeyCode::Char(character) if modifiers.contains(KeyModifiers::SHIFT) => {
+            character.to_ascii_uppercase().to_string()
+        }
+        KeyCode::Char(character) => character.to_string(),
+        KeyCode::BackTab => "shift+tab".to_owned(),
+        KeyCode::F(number) => format!("f{number}"),
+        code => match code {
+            KeyCode::Enter => "enter",
+            KeyCode::Esc => "esc",
+            KeyCode::Tab => "tab",
+            KeyCode::Backspace => "backspace",
+            KeyCode::Delete => "delete",
+            KeyCode::Left => "left",
+            KeyCode::Right => "right",
+            KeyCode::Up => "up",
+            KeyCode::Down => "down",
+            KeyCode::PageUp => "pageup",
+            KeyCode::PageDown => "pagedown",
+            KeyCode::Home => "home",
+            KeyCode::End => "end",
+            _ => return None,
+        }
+        .to_owned(),
+    };
+    let mut label = String::new();
+    for (modifier, written) in [
+        (KeyModifiers::CONTROL, "ctrl+"),
+        (KeyModifiers::ALT, "alt+"),
+        (KeyModifiers::SUPER, "cmd+"),
+        (KeyModifiers::HYPER, "hyper+"),
+    ] {
+        if modifiers.contains(modifier) {
+            label.push_str(written);
+        }
+    }
+    // A letter says its Shift with its case, and shift+tab says it in its name.
+    if modifiers.contains(KeyModifiers::SHIFT)
+        && !matches!(code, KeyCode::Char(_) | KeyCode::BackTab)
+    {
+        label.push_str("shift+");
+    }
+    label.push_str(&name);
+    Some(label)
+}
+
+/// Whether two keys as `keys` writes them are the same key, such as `G` and `shift+g`.
+pub fn same_key(one: &str, other: &str) -> bool {
+    matches!((parse_key(one), parse_key(other)), (Ok(one), Ok(other)) if one == other)
 }
 
 /// Makes a typed key and a configured key compare equal. Terminals report a capital
@@ -349,6 +402,32 @@ mod tests {
         for action in Action::ALL {
             assert!(action.description().len() <= 40, "{action:?}");
         }
+    }
+
+    #[test]
+    fn a_pressed_key_is_written_as_it_reads_back() {
+        let pressed = [
+            (KeyCode::Char('x'), KeyModifiers::NONE, "x"),
+            (KeyCode::Char('G'), KeyModifiers::SHIFT, "G"),
+            (KeyCode::Char('d'), KeyModifiers::CONTROL, "ctrl+d"),
+            (KeyCode::Char('?'), KeyModifiers::SHIFT, "?"),
+            (KeyCode::Char(' '), KeyModifiers::NONE, "space"),
+            (KeyCode::Char('+'), KeyModifiers::ALT, "alt+plus"),
+            (KeyCode::BackTab, KeyModifiers::SHIFT, "shift+tab"),
+            (KeyCode::Down, KeyModifiers::SHIFT, "shift+down"),
+            (KeyCode::F(5), KeyModifiers::NONE, "f5"),
+        ];
+        for (code, modifiers, written) in pressed {
+            let event = KeyEvent::new(code, modifiers);
+            assert_eq!(label(event).as_deref(), Some(written));
+            assert_eq!(parse_key(written), Ok(normalize((code, modifiers))));
+        }
+        assert_eq!(
+            label(KeyEvent::new(KeyCode::CapsLock, KeyModifiers::NONE)),
+            None
+        );
+        assert!(same_key("G", "shift+g"));
+        assert!(!same_key("g", "G"));
     }
 
     #[test]
