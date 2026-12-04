@@ -150,11 +150,6 @@
           "description": "Previous file, or stop in a walkthrough.",
           "default": "p"
         },
-        "filter_files": {
-          "$ref": "#/definitions/binding",
-          "description": "Show only the files whose path matches.",
-          "default": "f"
-        },
         "search_diffs": {
           "$ref": "#/definitions/binding",
           "description": "Find text in the diffs.",
@@ -169,11 +164,6 @@
           "$ref": "#/definitions/binding",
           "description": "Previous hunk.",
           "default": "["
-        },
-        "toggle_view": {
-          "$ref": "#/definitions/binding",
-          "description": "Switch walkthrough and file tree.",
-          "default": "w"
         },
         "toggle_viewed": {
           "$ref": "#/definitions/binding",

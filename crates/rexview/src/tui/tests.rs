@@ -538,7 +538,7 @@ fn walkthrough_view() {
 }
 
 #[test]
-fn walkthrough_keys_move_by_stop_and_switch_views() {
+fn walkthrough_keys_move_by_stop() {
     let mut app = walkthrough_app();
     render(&mut app, 110, 12);
     assert_eq!(
@@ -559,15 +559,6 @@ fn walkthrough_keys_move_by_stop_and_switch_views() {
     assert_eq!(app.selected, 0);
 
     press(&mut app, KeyCode::Char('n'));
-    press(&mut app, KeyCode::Char('w'));
-    assert_eq!((app.view, app.selected), (super::app::View::Tree, 0));
-    press(&mut app, KeyCode::Char('n'));
-    press(&mut app, KeyCode::Char('w'));
-    assert_eq!(
-        (app.view, app.selected),
-        (super::app::View::Walkthrough, 1),
-        "each view keeps its place"
-    );
     let screen = render(&mut app, 110, 12);
     assert!(screen.contains("Swap modules"));
 }
@@ -611,34 +602,6 @@ fn long_walkthrough_notes_wrap_instead_of_being_cut() {
     assert!(
         screen.contains("FINALWORD."),
         "the end of the note shows:\n{screen}"
-    );
-}
-
-#[test]
-fn switching_style_in_one_view_keeps_the_other_views_place() {
-    let mut app = walkthrough_app();
-    render(&mut app, 110, 12);
-    press(&mut app, KeyCode::Char('s'));
-    press(&mut app, KeyCode::Char('n'));
-    press(&mut app, KeyCode::Char('j'));
-    assert_eq!(app.selected, 1);
-    let offset = app.cursor - app.rows.item_starts[1];
-
-    press(&mut app, KeyCode::Char('w'));
-    press(&mut app, KeyCode::Char('s'));
-    press(&mut app, KeyCode::Char('w'));
-    render(&mut app, 110, 12);
-    let (start, end) = (app.rows.item_starts[1], app.rows.item_starts[2]);
-    assert_eq!(app.selected, 1);
-    assert!(
-        (start..end).contains(&app.cursor),
-        "row {} is inside the second stop, rows {start}..{end}",
-        app.cursor
-    );
-    assert_eq!(
-        app.cursor,
-        start + offset,
-        "the offset into the stop survives"
     );
 }
 
@@ -725,26 +688,6 @@ fn card_checkboxes_mark_hunks_and_the_rest_of_a_header_folds() {
     press(&mut app, KeyCode::Char('z'));
     let screen = render(&mut app, 110, 40);
     assert!(screen.contains("▸ src/lib.rs · staged"));
-
-    press(&mut app, KeyCode::Char('w'));
-    let screen = render(&mut app, 110, 40);
-    assert!(
-        screen.contains("▸ src/lib.rs"),
-        "the tree shows the file folded"
-    );
-    // A viewed file unfolds and stays viewed, and unmarking it lets the fold go.
-    let screen = click(&mut app, "▸ src/lib.rs", 60);
-    assert!(
-        app.marks.files[1] && screen.contains("▾ src/lib.rs"),
-        "{screen}"
-    );
-    press(&mut app, KeyCode::Char('v'));
-    press(&mut app, KeyCode::Char('v'));
-    let screen = render(&mut app, 110, 40);
-    assert!(
-        app.marks.files[1] && screen.contains("▸ src/lib.rs"),
-        "marking it again folds it"
-    );
 }
 
 #[test]
@@ -888,24 +831,6 @@ fn the_agent_status_leaves_room_for_the_hints() {
         bottom.contains("Writing a walkthrough with claude: thinking") && bottom.contains("q quit"),
         "{bottom}"
     );
-}
-
-#[test]
-fn reloading_a_walkthrough_keeps_the_trees_selected_file() {
-    let mut app = walkthrough_app();
-    render(&mut app, 110, 30);
-    press(&mut app, KeyCode::Char('w'));
-    press(&mut app, KeyCode::Char('n'));
-    press(&mut app, KeyCode::Char('n'));
-    let path = app.state.files[app.selected].path.clone();
-    press(&mut app, KeyCode::Char('w'));
-
-    // A refresh reloads the review, then opens the walkthrough again.
-    let walkthrough = app.walkthrough.clone().unwrap();
-    app.reload(review());
-    app.open_walkthrough(walkthrough);
-    press(&mut app, KeyCode::Char('w'));
-    assert_eq!(app.state.files[app.selected].path, path);
 }
 
 #[test]
@@ -1291,8 +1216,7 @@ fn a_long_label_is_cut_with_room_before_the_style() {
 fn whole_file_marks_of_a_pull_request_wait_for_github() {
     use rexview_core::repo::pull_request::PullRequest;
     use rexview_core::source::PullRequestRef;
-    let mut app = walkthrough_app();
-    press(&mut app, KeyCode::Char('w'));
+    let mut app = app(DiffStyle::Unified);
     press(&mut app, KeyCode::Char('v'));
     assert!(
         app.viewed_sync.is_empty(),
@@ -1952,27 +1876,6 @@ fn narrowing_keeps_the_cursor_in_its_stop() {
     );
 }
 
-#[test]
-fn a_folded_card_stays_folded_when_its_file_is_marked_in_the_tree() {
-    let mut app = walkthrough_app();
-    render(&mut app, 110, 40);
-    // The first stop's card, src/main.rs, folds without being viewed.
-    press(&mut app, KeyCode::Char('z'));
-    assert!(render(&mut app, 110, 40).contains("▸ src/main.rs"));
-    press(&mut app, KeyCode::Char('w'));
-    for _ in 0..4 {
-        if app.selected != 2 {
-            press(&mut app, KeyCode::Char('n'));
-        }
-    }
-    assert_eq!(app.state.files[app.selected].path, "src/main.rs");
-    press(&mut app, KeyCode::Char('v'));
-    press(&mut app, KeyCode::Char('w'));
-    let screen = render(&mut app, 110, 40);
-    assert!(app.marks.files[2]);
-    assert!(screen.contains("▸ src/main.rs"), "{screen}");
-}
-
 /// The column of the `[` that starts a header's checkbox on a rendered line.
 fn checkbox_column(line: &str) -> u16 {
     let before = &line[..line.find("] Viewed").unwrap()];
@@ -2143,27 +2046,6 @@ fn a_resize_leaves_the_cursor_on_its_line_below_an_answer() {
             assert_eq!(text(&app).as_deref(), Some("pub mod c;"), "at {width}");
         }
     }
-}
-
-#[test]
-fn an_answer_coming_in_behind_the_walkthrough_leaves_the_trees_cursor_on_its_line() {
-    let mut app = walkthrough_app();
-    app.agent = "claude".into();
-    render(&mut app, 110, 40);
-    press(&mut app, KeyCode::Char('w'));
-    ask_on(&mut app, SectionKind::Staged, "pub mod a;", "why");
-    move_on(&mut app, SectionKind::Unstaged, "pub mod c;");
-    press(&mut app, KeyCode::Char('w'));
-    let id = app.answers[0].id;
-    app.answer(id, Ok("one\n\ntwo\n\nthree".into()));
-    let screen = render(&mut app, 110, 40);
-    assert!(
-        screen.contains("┃ why") && screen.contains("┃ three"),
-        "{screen}"
-    );
-    press(&mut app, KeyCode::Char('w'));
-    let text = app.target_at(app.cursor, false).map(|target| target.text);
-    assert_eq!(text.as_deref(), Some("pub mod c;"));
 }
 
 #[test]
@@ -2726,92 +2608,86 @@ fn a_link_in_a_comment_is_found_where_its_text_shows() {
     assert_eq!(shown, "the repro", "{screen}");
 }
 
-#[test]
-fn the_file_filter_keeps_the_files_whose_path_has_its_letters_in_order() {
-    let mut app = app(DiffStyle::Unified);
-    render(&mut app, 110, 30);
-    press(&mut app, KeyCode::Char('f'));
-    for character in "SRCRS".chars() {
-        press(&mut app, KeyCode::Char(character));
-    }
-    let screen = render(&mut app, 110, 30);
-    assert!(screen.contains("Filter files: SRCRS"), "{screen}");
-    assert!(
-        screen.contains("enter keeps it · esc clears it"),
-        "{screen}"
-    );
-    assert!(
-        screen.contains("lib.rs") && screen.contains("main.rs"),
-        "{screen}"
-    );
-    assert!(
-        !screen.contains("logo.png") && !screen.contains("README.md"),
-        "{screen}"
-    );
-
-    press(&mut app, KeyCode::Enter);
-    assert_eq!(app.rows.item_starts.len(), app.state.files.len());
-    let screen = render(&mut app, 110, 30);
-    assert!(screen.contains("Filter: SRCRS · 2 of 4"), "{screen}");
-    assert_eq!(app.selected, 1);
-    press(&mut app, KeyCode::Char('n'));
-    assert_eq!(app.selected, 2);
-    press(&mut app, KeyCode::Char('n'));
-    assert_eq!(app.selected, 2, "README.md is left out");
-
-    app.reload(review());
-    assert!(!render(&mut app, 110, 30).contains("README.md"));
-    press(&mut app, KeyCode::Char('f'));
-    press(&mut app, KeyCode::Char('z'));
-    assert!(render(&mut app, 110, 30).contains("No matching files"));
-
-    press(&mut app, KeyCode::Esc);
-    let screen = render(&mut app, 110, 30);
-    assert!(
-        screen.contains("README.md") && !screen.contains("Filter"),
-        "{screen}"
-    );
-}
-
-#[test]
-fn filtering_from_the_walkthrough_filters_the_file_tree() {
-    let mut app = walkthrough_app();
-    render(&mut app, 110, 30);
-    assert_eq!(app.view, super::app::View::Walkthrough);
-    press(&mut app, KeyCode::Char('f'));
-    assert!(app.view == super::app::View::Tree && app.filtering);
-}
-
-#[test]
-fn a_filter_that_keeps_no_file_leaves_no_file_to_mark() {
-    let mut app = app(DiffStyle::Unified);
-    render(&mut app, 110, 30);
-    for key in ['f', 'z'] {
-        press(&mut app, KeyCode::Char(key));
-    }
-    press(&mut app, KeyCode::Enter);
-    press(&mut app, KeyCode::Char('v'));
-    assert!(app.marks.files.iter().all(|viewed| !viewed));
-}
-
-#[test]
-fn a_walkthrough_that_opens_while_the_filter_is_typed_ends_the_typing() {
-    let walkthrough = walkthrough_app().walkthrough.unwrap();
-    let mut app = app(DiffStyle::Unified);
-    render(&mut app, 110, 30);
-    for key in ['f', 's'] {
-        press(&mut app, KeyCode::Char(key));
-    }
-    app.open_walkthrough(walkthrough);
-    press(&mut app, KeyCode::Char('q'));
-    assert!(app.quit && app.filter == "s");
-}
-
 fn search(app: &mut App, query: &str) {
     press(app, KeyCode::Char('/'));
     for character in query.chars() {
         press(app, KeyCode::Char(character));
     }
+}
+
+#[test]
+fn a_search_in_a_walkthrough_finds_its_prose_paths_and_code() {
+    let mut app = walkthrough_app();
+    render(&mut app, 110, 40);
+    let found = |app: &App| -> Vec<&'static str> {
+        app.search
+            .as_ref()
+            .unwrap()
+            .found
+            .iter()
+            .map(|found| match &app.rows.rows[found.row] {
+                Row::Prose(_) => "prose",
+                Row::Card { .. } => "path",
+                Row::Line(_) | Row::Pair(..) => "code",
+                _ => "other",
+            })
+            .collect()
+    };
+    search(&mut app, "readme");
+    assert_eq!(app.view, super::app::View::Walkthrough);
+    assert_eq!(found(&app), ["prose", "path"]);
+    let screen = render(&mut app, 110, 40);
+    assert!(screen.contains("1/2"), "{screen}");
+    press(&mut app, KeyCode::Esc);
+
+    search(&mut app, "mod c");
+    assert_eq!(found(&app), ["code"]);
+    let cursor = app.cursor;
+    assert_eq!(
+        app.target_at(cursor, false)
+            .map(|target| target.text)
+            .as_deref(),
+        Some("pub mod c;")
+    );
+    press(&mut app, KeyCode::Esc);
+    assert!(app.search.is_none() && app.view == super::app::View::Walkthrough);
+    assert_eq!(app.cursor, cursor, "the cursor stays on the match");
+}
+
+#[test]
+fn a_match_in_a_walkthroughs_prose_is_set_apart_beside_its_code_span() {
+    let mut app = walkthrough_app();
+    let mut terminal = Terminal::new(TestBackend::new(110, 40)).unwrap();
+    terminal.draw(|frame| view::draw(frame, &mut app)).unwrap();
+    // `c` is a code span, which the match runs into from the text before it.
+    search(&mut app, "to c");
+    terminal.draw(|frame| view::draw(frame, &mut app)).unwrap();
+    let screen = terminal.backend().to_string();
+    let y = screen
+        .lines()
+        .position(|line| line.contains("Moves from a to c in two steps."))
+        .unwrap();
+    let line = screen.lines().nth(y).unwrap().strip_prefix('"').unwrap();
+    let x = line[..line.find("to c").unwrap()].chars().count() as u16;
+    let buffer = terminal.backend().buffer();
+    for offset in 0..4 {
+        assert_eq!(
+            buffer[(x + offset, y as u16)].bg,
+            ratatui::style::Color::Yellow,
+            "{screen}"
+        );
+    }
+    assert_eq!(buffer[(x + 4, y as u16)].bg, ratatui::style::Color::Reset);
+}
+
+#[test]
+fn a_match_in_a_walkthroughs_prose_comes_into_view() {
+    let mut app = walkthrough_app();
+    render(&mut app, 110, 12);
+    press(&mut app, KeyCode::Char('G'));
+    search(&mut app, "keeps going");
+    let screen = render(&mut app, 110, 12);
+    assert!(screen.contains("keeps going"), "{screen}");
 }
 
 #[test]
@@ -2861,7 +2737,7 @@ fn a_search_shows_the_files_it_finds_and_moves_between_its_matches() {
 }
 
 #[test]
-fn a_search_finds_paths_within_the_filter_and_opens_folded_files() {
+fn a_search_finds_paths_and_opens_folded_files() {
     let mut app = app(DiffStyle::Unified);
     render(&mut app, 110, 30);
     search(&mut app, "readme");
@@ -2878,12 +2754,7 @@ fn a_search_finds_paths_within_the_filter_and_opens_folded_files() {
     assert!(render(&mut app, 110, 30).contains("pub mod a;"));
     press(&mut app, KeyCode::Esc);
 
-    press(&mut app, KeyCode::Char('f'));
-    for character in "main".chars() {
-        press(&mut app, KeyCode::Char(character));
-    }
-    press(&mut app, KeyCode::Enter);
-    search(&mut app, "mod");
+    search(&mut app, "zzz");
     let screen = render(&mut app, 110, 30);
     assert!(
         screen.contains("No matches in diffs") && screen.contains("0/0"),
@@ -2898,16 +2769,7 @@ fn a_walkthrough_that_opens_during_a_search_closes_it() {
     render(&mut app, 110, 30);
     search(&mut app, "mod");
     app.open_walkthrough(walkthrough);
-    press(&mut app, KeyCode::Char('w'));
-    let screen = render(&mut app, 110, 30);
-    assert!(
-        app.search.is_none() && screen.contains("README.md"),
-        "{screen}"
-    );
-    // Searching from the walkthrough searches the file tree.
-    press(&mut app, KeyCode::Char('w'));
-    press(&mut app, KeyCode::Char('/'));
-    assert!(app.view == super::app::View::Tree && app.search.is_some());
+    assert!(app.search.is_none());
 }
 
 #[test]

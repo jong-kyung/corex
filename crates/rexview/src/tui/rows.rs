@@ -263,6 +263,21 @@ pub fn file_title(file: &ChangedFile) -> String {
     }
 }
 
+/// The title of a file's card in a walkthrough, naming its section when it has more.
+pub fn card_title(file: &ChangedFile, section: usize) -> String {
+    let mut title = file.path.clone();
+    if file.sections.len() > 1 {
+        let label = match file.sections[section].kind {
+            SectionKind::Commit => "committed",
+            SectionKind::PullRequest => "pull request",
+            SectionKind::Staged => "staged",
+            SectionKind::Unstaged => "unstaged",
+        };
+        title.push_str(&format!(" · {label}"));
+    }
+    title
+}
+
 /// The rows of the file tree view. A folded file is only its header.
 pub fn build(
     files: &[ChangedFile],

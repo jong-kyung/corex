@@ -160,15 +160,6 @@ pub struct Asked {
     pub started: Instant,
 }
 
-/// The rows and positions of the view that isn't showing, kept for switching back.
-pub struct Stash {
-    rows: Rows,
-    scroll: usize,
-    cursor: usize,
-    selected: usize,
-    list_scroll: usize,
-}
-
 pub struct App {
     pub state: ReviewState,
     pub keymap: Keymap,
@@ -181,7 +172,6 @@ pub struct App {
     pub walkthrough: Option<Walkthrough>,
     pub view: View,
     /// The other view's state, when there is a walkthrough to switch to.
-    pub stash: Option<Stash>,
     /// The rows of the view that is showing.
     pub rows: Rows,
     /// The walkthrough sidebar and the width its text wraps to.
@@ -248,8 +238,6 @@ pub struct App {
     /// The agent and model that answer questions, such as `claude sonnet`.
     pub agent: String,
     pub composer: Option<Composer>,
-    pub filter: String,
-    pub filtering: bool,
     pub search: Option<Search>,
     pub author: String,
     /// The pull request's review threads, and the reviewer's drafts.
@@ -404,7 +392,6 @@ impl App {
         let mut app = Self {
             rows,
             view: View::Tree,
-            stash: None,
             walkthrough: None,
             outline: Vec::new(),
             outline_width: 0,
@@ -418,8 +405,6 @@ impl App {
             code,
             palette: Palette::new(mode),
             tree: tree::build(&state.files, &[]),
-            filter: String::new(),
-            filtering: false,
             search: None,
             counts,
             totals,
@@ -498,16 +483,10 @@ impl App {
     }
 
     /// Shows `state` in place of the review, with no walkthrough. The diff style, focus,
-    /// keys, and viewed marks stay, and so does the selected file in the tree, even when
-    /// the tree is hidden behind a walkthrough.
+    /// keys, and viewed marks stay, and so does the selected file in the tree.
     pub fn reload(&mut self, state: ReviewState) {
-        // A walkthrough on screen keeps the tree's selection in the stash.
-        let selected = match (self.view, &self.stash) {
-            (View::Tree, _) => Some(self.selected),
-            (View::Walkthrough, Some(stash)) => Some(stash.selected),
-            (View::Walkthrough, None) => None,
-        };
-        let selected = selected
+        let selected = (self.view == View::Tree)
+            .then_some(self.selected)
             .and_then(|index| self.state.files.get(index))
             .map(|file| file.path.clone());
         let keymap = std::mem::take(&mut self.keymap);
@@ -535,8 +514,6 @@ impl App {
         // A message such as "Review submitted." outlives the refresh it asked for.
         next.notice = self.notice.take();
         next.drafts = std::mem::replace(&mut self.drafts, Drafts::in_memory());
-        next.filter = std::mem::take(&mut self.filter);
-        next.filtering = self.filtering;
         next.search = self.search.take();
         // A file that changed unfolds, as in Codiff.
         let was: HashMap<&str, &str> = self
@@ -594,18 +571,7 @@ impl App {
             &self.folds,
         );
         self.attach_comments(&mut rows, false);
-        // The filter is the file tree's, so typing it ends where the walkthrough opens.
-        self.filtering = false;
-        let tree = std::mem::replace(&mut self.rows, rows);
-        if self.view == View::Tree {
-            self.stash = Some(Stash {
-                rows: tree,
-                scroll: self.scroll,
-                cursor: self.cursor,
-                selected: self.selected,
-                list_scroll: self.tree_scroll,
-            });
-        }
+        self.rows = rows;
         self.visited = vec![false; self.rows.item_starts.len()];
         if let Some(first) = self.visited.first_mut() {
             *first = true;
@@ -644,7 +610,7 @@ impl App {
     /// and line breaks, as typing gives it. Pasted anywhere else, it does nothing, so its
     /// letters can't act as keys.
     pub fn paste(&mut self, text: &str) {
-        // The search and the filter are one line each.
+        // The search is one line.
         let line: String = text
             .chars()
             .map(|character| match character {
@@ -656,12 +622,6 @@ impl App {
         if let Some(search) = &mut self.search {
             search.query.push_str(&line);
             self.find_from_cursor();
-            return;
-        }
-        if self.filtering {
-            let before = self.shown();
-            self.filter.push_str(&line);
-            self.apply_filter(before);
             return;
         }
         if let Some(composer) = &mut self.composer {
@@ -994,7 +954,7 @@ impl App {
         self.rows.item_starts.len()
     }
 
-    /// The file whose rows contain `row`, if there is one, which a filter that keeps no
+    /// The file whose rows contain `row`, if there is one, which a search that finds no
     /// file leaves none of.
     fn file_at(&self, row: usize) -> Option<usize> {
         if row >= self.rows.rows.len() {
@@ -1023,7 +983,7 @@ impl App {
         }
     }
 
-    /// Selects the first of `items` with rows, which a file the filter leaves out has none
+    /// Selects the first of `items` with rows, which a file the search leaves out has none
     /// of.
     fn select_first(&mut self, mut items: impl Iterator<Item = usize>) {
         let starts = &self.rows.item_starts;
@@ -1039,22 +999,20 @@ impl App {
         }
     }
 
-    /// Whether each file passes the file filter, or nothing when it keeps them all.
+    /// Whether the search finds each file of the tree, or nothing when it shows them all.
     fn shown(&self) -> Vec<bool> {
-        let needle = self.searching().map(Search::needle);
-        if self.filter.trim().is_empty() && needle.is_none() {
+        let Some(needle) = self
+            .searching()
+            .map(Search::needle)
+            .filter(|_| self.view == View::Tree)
+        else {
             return Vec::new();
-        }
+        };
         self.state
             .files
             .iter()
             .zip(&self.code)
-            .map(|(file, code)| {
-                tree::passes(&file.path, &self.filter)
-                    && needle
-                        .as_ref()
-                        .is_none_or(|needle| search::in_file(needle, file, code))
-            })
+            .map(|(file, code)| search::in_file(&needle, file, code))
             .collect()
     }
 
@@ -1086,8 +1044,16 @@ impl App {
     /// Shows the files with matches for the search as it now is, and goes to the first
     /// match at or after the cursor.
     fn find_from_cursor(&mut self) {
+        // A match in a walkthrough's prose leaves the cursor on the next line it can rest
+        // on, so the search goes on from the match instead.
+        let at_match = self
+            .search
+            .as_ref()
+            .and_then(|search| search.found.get(search.current))
+            .map(|found| found.row)
+            .filter(|_| self.view == View::Walkthrough);
         self.rebuild();
-        let cursor = self.cursor;
+        let cursor = at_match.unwrap_or(self.cursor);
         if let Some(search) = &mut self.search {
             search.current = search
                 .found
@@ -1125,6 +1091,13 @@ impl App {
         };
         self.cursor_old = self.style == DiffStyle::Split && found.old_side;
         self.move_cursor(found.row);
+        // A match in a walkthrough's prose, which the cursor can't rest on, shows too.
+        let page = self.page();
+        if found.row < self.scroll {
+            self.scroll = found.row;
+        } else if found.row >= self.scroll + page {
+            self.scroll = (found.row + 1).saturating_sub(page).min(self.max_scroll());
+        }
         self.scroll_to_found(&found);
     }
 
@@ -1150,6 +1123,11 @@ impl App {
     }
 
     fn close_search(&mut self) {
+        // A walkthrough shows the same rows with the search or without it.
+        if self.view == View::Walkthrough {
+            self.search = None;
+            return;
+        }
         let line = self.target_at(self.cursor, self.cursor_old);
         let file = self.file_at(self.cursor);
         // A folded file the search opened stays open while the cursor is on its line.
@@ -1181,33 +1159,6 @@ impl App {
             Some(row) => self.move_cursor(row),
             None => self.select_file(file),
         }
-    }
-
-    fn type_filter(&mut self, key: KeyEvent) {
-        let before = self.shown();
-        match key.code {
-            KeyCode::Esc => {
-                self.filter.clear();
-                self.filtering = false;
-            }
-            KeyCode::Enter => {
-                self.filtering = false;
-                return;
-            }
-            _ if edit_line(&mut self.filter, key) => {}
-            _ => return,
-        }
-        self.apply_filter(before);
-    }
-
-    /// Shows only the files the filter keeps, unless they are the ones it kept `before`.
-    fn apply_filter(&mut self, before: Vec<bool>) {
-        if self.shown() == before {
-            return;
-        }
-        self.rebuild();
-        self.follow_cursor();
-        self.reveal_selection = true;
     }
 
     /// The cells left for code on one side, after the line numbers and the sign.
@@ -1691,19 +1642,9 @@ impl App {
             place(&self.rows, self.cursor),
             place(&self.rows, self.scroll),
         );
-        let stashed = self.stash.as_ref().map(|stash| {
-            (
-                place(&stash.rows, stash.cursor),
-                place(&stash.rows, stash.scroll),
-            )
-        });
         self.rebuild();
         self.cursor = row_at(&self.rows, cursor);
         self.scroll = row_at(&self.rows, scroll);
-        if let (Some(stash), Some((cursor, scroll))) = (&mut self.stash, stashed) {
-            stash.cursor = row_at(&stash.rows, cursor);
-            stash.scroll = row_at(&stash.rows, scroll);
-        }
     }
 
     /// Rebuilds the rows of both views after the style or the viewed marks change.
@@ -1728,70 +1669,37 @@ impl App {
         });
         let shown = self.shown();
         self.tree = tree::build(&self.state.files, &shown);
-        // A file with matches opens, as in Codiff.
-        let unfold = self.searching().is_some();
-        let mut tree = rows::build(
-            &self.state.files,
-            &self.code,
-            self.style,
-            &self.marks,
-            &self.folds,
-            &shown,
-            unfold,
-        );
-        tree.wrap_width = match (self.view, &self.stash) {
-            (View::Walkthrough, Some(stash)) => stash.rows.wrap_width,
-            _ => self.rows.wrap_width,
-        };
-        self.attach_comments(&mut tree, true);
-        let (active, stashed) = match self.view {
+        let active = match self.view {
             View::Tree => {
-                let width = self.stash.as_ref().map(|stash| stash.rows.wrap_width);
-                (
-                    tree,
-                    width.and_then(|width| self.build_walkthrough_rows(width)),
-                )
+                // A file with matches opens, as in Codiff.
+                let unfold = self.searching().is_some();
+                let mut tree = rows::build(
+                    &self.state.files,
+                    &self.code,
+                    self.style,
+                    &self.marks,
+                    &self.folds,
+                    &shown,
+                    unfold,
+                );
+                tree.wrap_width = self.rows.wrap_width;
+                self.attach_comments(&mut tree, true);
+                tree
             }
-            View::Walkthrough => (
-                self.build_walkthrough_rows(self.rows.wrap_width)
-                    .unwrap_or_default(),
-                Some(tree),
-            ),
+            // shortcut: a folded card's lines stay out of the search; open the cards with
+            // matches, as the tree opens files, if readers miss them.
+            View::Walkthrough => self
+                .build_walkthrough_rows(self.rows.wrap_width)
+                .unwrap_or_default(),
         };
-        // The hidden view keeps its place within its selected item, as the shown one does.
-        if let (Some(stash), Some(rows)) = (&mut self.stash, stashed) {
-            stash.scroll = rebase(&stash.rows, &rows, stash.scroll, stash.selected);
-            stash.cursor = rebase(&stash.rows, &rows, stash.cursor, stash.selected);
-            stash.rows = rows;
-        }
         self.scroll = rebase(&self.rows, &active, self.scroll, self.selected);
         self.cursor = rebase(&self.rows, &active, self.cursor, self.selected);
         self.rows = active;
         self.cursor = self.settle(self.cursor);
         self.reveal_cursor();
-        if let Some(search) = self.search.as_mut().filter(|_| self.view == View::Tree) {
+        if let Some(search) = &mut self.search {
             search.find_in(&self.rows, &self.state.files);
         }
-    }
-
-    /// Switches between the walkthrough and the file tree, each keeping its place.
-    pub fn toggle_view(&mut self) {
-        let Some(stash) = &mut self.stash else { return };
-        std::mem::swap(&mut self.rows, &mut stash.rows);
-        std::mem::swap(&mut self.scroll, &mut stash.scroll);
-        std::mem::swap(&mut self.cursor, &mut stash.cursor);
-        std::mem::swap(&mut self.selected, &mut stash.selected);
-        std::mem::swap(&mut self.tree_scroll, &mut stash.list_scroll);
-        self.view = if self.view == View::Walkthrough {
-            View::Tree
-        } else {
-            View::Walkthrough
-        };
-        self.scroll_x = 0;
-        self.reveal_selection = true;
-        // The hidden view's cursor was rebased onto rows that may not take it.
-        self.cursor = self.settle(self.cursor);
-        self.reveal_cursor();
     }
 
     pub fn handle_key(&mut self, key: KeyEvent) {
@@ -1803,10 +1711,6 @@ impl App {
         self.notice = None;
         if self.composer.is_some() {
             self.compose(key);
-            return;
-        }
-        if self.filtering {
-            self.type_filter(key);
             return;
         }
         if self.search.is_some() {
@@ -1847,18 +1751,7 @@ impl App {
         let half_page = (self.page() / 2) as isize;
         match action {
             Action::Quit => self.quit = true,
-            Action::FilterFiles => {
-                if self.view == View::Walkthrough {
-                    self.toggle_view();
-                }
-                self.filtering = true;
-            }
-            Action::SearchDiffs => {
-                if self.view == View::Walkthrough {
-                    self.toggle_view();
-                }
-                self.search = Some(Search::default());
-            }
+            Action::SearchDiffs => self.search = Some(Search::default()),
             Action::Help => {
                 self.show_help = true;
                 self.help_scroll = 0;
@@ -1870,7 +1763,6 @@ impl App {
                     Focus::Diff
                 };
             }
-            Action::ToggleView => self.toggle_view(),
             Action::ToggleViewed => self.toggle_viewed(),
             Action::ToggleCollapse => self.toggle_fold(),
             Action::Refresh => {
@@ -2034,7 +1926,7 @@ impl App {
             }
             return;
         }
-        if self.composer.is_some() || self.filtering || self.search.is_some() {
+        if self.composer.is_some() || self.search.is_some() {
             return;
         }
         let position = Position::new(mouse.column, mouse.row);

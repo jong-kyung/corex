@@ -22,7 +22,7 @@ use unicode_width::UnicodeWidthChar;
 
 use super::highlight::Palette;
 use super::markdown::Part;
-use super::rows::{CardLine, CodeLine, DiffStyle, Row, file_title, side_cells};
+use super::rows::{CardLine, CodeLine, DiffStyle, Row, card_title, file_title, side_cells};
 use super::search::{Found, Search};
 use super::text::{fit, keep_end, shown, width};
 use super::tree::Entry;
@@ -96,7 +96,6 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
             draw_composer_hints(frame, app, bottom);
             put_input_cursor(frame, app, diff, row);
         }
-        None if app.filtering => draw_filter_hints(frame, bottom),
         None => match &app.search {
             Some(search) => draw_search(frame, search, bottom),
             None => draw_hints(frame, app, bottom),
@@ -340,37 +339,6 @@ fn draw_search(frame: &mut Frame, search: &Search, area: Rect) {
     ));
 }
 
-fn draw_filter_hints(frame: &mut Frame, area: Rect) {
-    let hints = " Filter files by path · enter keeps it · esc clears it";
-    frame.render_widget(
-        Paragraph::new(fit(hints, usize::from(area.width))).reversed(),
-        area,
-    );
-}
-
-fn draw_filter(frame: &mut Frame, app: &App, area: Rect) {
-    let cells = usize::from(area.width);
-    if app.filtering {
-        let label = "Filter files: ";
-        let text = keep_end(&app.filter, cells.saturating_sub(width(label) + 1));
-        frame.render_widget(Paragraph::new(format!("{label}{text}")), area);
-        let x = u16::try_from(width(label) + width(&text)).unwrap_or(u16::MAX);
-        frame.set_cursor_position(Position::new(
-            area.x + x.min(area.width.saturating_sub(1)),
-            area.y,
-        ));
-        return;
-    }
-    let shown = app
-        .tree
-        .iter()
-        .filter(|entry| matches!(entry, Entry::File { .. }))
-        .count();
-    let total = app.state.files.len();
-    let line = format!("Filter: {} · {shown} of {total}", app.filter);
-    frame.render_widget(Paragraph::new(fit(&line, cells)).dim(), area);
-}
-
 fn draw_sidebar(frame: &mut Frame, app: &mut App, area: Rect) {
     let block = Block::new()
         .borders(Borders::RIGHT)
@@ -379,13 +347,6 @@ fn draw_sidebar(frame: &mut Frame, app: &mut App, area: Rect) {
     frame.render_widget(block, area);
     let [list, totals] =
         Layout::vertical([Constraint::Fill(1), Constraint::Length(5)]).areas(inner);
-    let filtered = app.view == View::Tree && (app.filtering || !app.filter.is_empty());
-    let [filter, list] =
-        Layout::vertical([Constraint::Length(u16::from(filtered)), Constraint::Fill(1)])
-            .areas(list);
-    if filtered {
-        draw_filter(frame, app, filter);
-    }
     app.files_area = list;
 
     let width = usize::from(list.width);
@@ -578,7 +539,7 @@ fn row_line(app: &App, row: &Row, width: usize, found: &[(&Found, bool)]) -> Lin
         Row::Spacer => Line::from(""),
         Row::StopTitle(index) => stop_title(app, *index, width),
         Row::SupportTitle => Line::from(fit(" Support", width)).bold(),
-        Row::Prose(text) => prose(text),
+        Row::Prose(text) => prose(text, &on_side(found, None)),
         Row::Card {
             file,
             section,
@@ -586,7 +547,15 @@ fn row_line(app: &App, row: &Row, width: usize, found: &[(&Found, bool)]) -> Lin
             viewed,
             folded,
             ..
-        } => card_header(app, *file, *section, *count, (*viewed, *folded), width),
+        } => card_header(
+            app,
+            *file,
+            *section,
+            *count,
+            (*viewed, *folded),
+            width,
+            &on_side(found, None),
+        ),
         Row::Comment { old_side, .. } => {
             let card = card_half(row, side_cells(width, *old_side));
             let blank = Span::raw(" ".repeat(side_cells(width, Some(true))));
@@ -738,15 +707,31 @@ fn answer_span(part: &Part) -> Span<'static> {
 }
 
 /// A line of prose, with `code` in backticks set apart.
-fn prose(text: &str) -> Line<'static> {
+fn prose(text: &str, found: &[(Range<usize>, bool)]) -> Line<'static> {
     let mut spans = vec![Span::raw("   ")];
+    let mut start = 0;
     for (index, part) in text.split('`').enumerate() {
         let span = Span::raw(part.to_owned());
-        spans.push(if index % 2 == 1 {
+        let span = if index % 2 == 1 {
             span.fg(Color::Cyan)
         } else {
             span
-        });
+        };
+        // The matches within this part, which starts `start` bytes into the text as it
+        // shows, without backticks.
+        let end = start + part.len();
+        let within: Vec<(Range<usize>, bool)> = found
+            .iter()
+            .filter(|(at, _)| at.start < end && at.end > start)
+            .map(|(at, current)| {
+                (
+                    at.start.max(start) - start..at.end.min(end) - start,
+                    *current,
+                )
+            })
+            .collect();
+        spans.extend(set_apart(span, &within));
+        start = end;
     }
     Line::from(spans)
 }
@@ -759,19 +744,10 @@ fn card_header(
     count: LineCount,
     (viewed, folded): (bool, bool),
     width: usize,
+    found: &[(Range<usize>, bool)],
 ) -> Line<'static> {
-    let changed = &app.state.files[file];
-    let mut title = changed.path.clone();
-    if changed.sections.len() > 1 {
-        let label = match changed.sections[section].kind {
-            SectionKind::Commit => "committed",
-            SectionKind::PullRequest => "pull request",
-            SectionKind::Staged => "staged",
-            SectionKind::Unstaged => "unstaged",
-        };
-        title.push_str(&format!(" · {label}"));
-    }
-    header(&title, count, (viewed, folded), width, &app.palette, &[])
+    let title = card_title(&app.state.files[file], section);
+    header(&title, count, (viewed, folded), width, &app.palette, found)
 }
 
 /// A file or card header, with its viewed checkbox at the right end after the line counts,
@@ -1143,17 +1119,7 @@ fn draw_hints(frame: &mut Frame, app: &App, area: Rect) {
             (&[Action::MoveDown, Action::MoveUp], "move"),
             (&[Action::NextFile, Action::PreviousFile], "stop"),
             (&[Action::NextHunk, Action::PreviousHunk], "hunk"),
-            (&[Action::ToggleView], "tree"),
             (&[Action::ToggleFocus], "stops"),
-            (&[Action::Help], "help"),
-            (&[Action::Quit], "quit"),
-        ],
-        (Focus::Diff, View::Tree) if app.walkthrough.is_some() => &[
-            (&[Action::MoveDown, Action::MoveUp], "move"),
-            (&[Action::NextFile, Action::PreviousFile], "file"),
-            (&[Action::NextHunk, Action::PreviousHunk], "hunk"),
-            (&[Action::ToggleView], "walkthrough"),
-            (&[Action::ToggleFocus], "files"),
             (&[Action::Help], "help"),
             (&[Action::Quit], "quit"),
         ],
