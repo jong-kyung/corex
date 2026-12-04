@@ -211,7 +211,7 @@ Every setting is optional, and these are the defaults:
 
 ### Keys
 
-Key bindings go in the `keys` object of the same file. The format follows [herdr](https://github.com/herdrdev/herdr): each action takes one key or a list of keys, and listing an action replaces all of its default keys. An empty string or list unbinds the action.
+Key bindings go in the `keys` object of the same file. The format follows [herdr](https://github.com/herdrdev/herdr): each action takes one key or a list of keys, and listing an action replaces all of its default keys. An empty string or list unbinds the action. A key you give takes it from the default that has it, so `"next_file": "j"` leaves `move_down` only the down arrow. A key two listed actions share stays with the first in the help's order, and a key that doesn't parse is left off, and the review says which keys it left off when it opens.
 
 ```jsonc
 {
