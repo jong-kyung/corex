@@ -124,6 +124,7 @@ async fn run(cli: Cli) -> Result<()> {
         true => Some(watcher::Watcher::start(state.root.clone()).await),
         false => None,
     };
+    // The agent writes walkthroughs with -w or Rex's key and answers questions either way.
     let settings = config
         .agent_settings(
             cli.agent,

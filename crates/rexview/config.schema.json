@@ -26,7 +26,7 @@
     "walkthrough": {
       "type": "boolean",
       "default": true,
-      "description": "Whether the agent writes a walkthrough for each review. --no-walkthrough leaves it out of one."
+      "description": "Whether the agent writes a walkthrough for a review Rex's key or Toggle rexview opens. -w asks for one anywhere."
     },
     "theme": {
       "enum": [

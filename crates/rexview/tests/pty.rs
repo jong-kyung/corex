@@ -65,7 +65,6 @@ impl Session {
         env: &[(&str, &str)],
     ) -> Self {
         let config_home = TempDir::new().unwrap();
-        let args = no_walkthrough_unless_asked(args, config);
         // A test that stands in for Claude Code has it write, unless it picks an agent.
         let claude = env.iter().any(|(name, _)| *name == "REXVIEW_CLAUDE_PATH");
         // The settings are given without their braces, so the agent can go first.
@@ -93,7 +92,7 @@ impl Session {
         };
         let pair = native_pty_system().openpty(size).unwrap();
         let mut command = CommandBuilder::new(program);
-        command.args(&args);
+        command.args(args);
         command.cwd(repo.path());
         command.env("TERM", "xterm-256color");
         command.env("XDG_CONFIG_HOME", config_home.path());
@@ -477,21 +476,6 @@ fn written_pid(path: &std::path::Path) -> String {
 
 const RENAME: &str = r#"{"version":4,"kind":"narrative","title":"Rename","focus":"Names.","chapters":[{"id":"c1","title":"Core","icon":"path","blurb":"Names.","stops":[{"id":"s1","title":"Name the top","importance":"critical","prose":"Renames the top function.","hunkIds":["h1"]}]}]}"#;
 
-fn no_walkthrough_unless_asked<'a>(args: &[&'a str], config: Option<&str>) -> Vec<&'a str> {
-    let review = !matches!(
-        args.first(),
-        Some(&("install" | "uninstall" | "skill" | "settings" | "upgrade" | "implode"))
-    );
-    let asked = args
-        .iter()
-        .any(|arg| *arg == "-w" || arg.contains("walkthrough"))
-        || config.is_some_and(|config| config.contains("\"walkthrough\""));
-    match review && !asked {
-        true => [args, &["--no-walkthrough"]].concat(),
-        false => args.to_vec(),
-    }
-}
-
 /// Whether the process `pid` is gone within the test's time.
 fn stops(pid: &str) -> bool {
     let started = Instant::now();
@@ -515,7 +499,7 @@ fn start_generating(repo: &Repo, claude: &TempDir, config: Option<&str>) -> Sess
 }
 
 #[test]
-fn the_agent_writes_a_walkthrough_unasked_unless_told_not_to() {
+fn rexs_toggle_has_the_agent_write_a_walkthrough_unless_the_setting_is_off() {
     let repo = review();
     let answer = RENAME;
     let claude = fake_claude(&format!(
@@ -523,17 +507,23 @@ fn the_agent_writes_a_walkthrough_unasked_unless_told_not_to() {
     ));
     let program = claude.path().join("claude");
     let env = [("REXVIEW_CLAUDE_PATH", program.to_str().unwrap())];
-    let config = Some(r#""walkthrough": true"#);
-    let start =
-        |args: &[&str]| Session::start_with(&repo, args, config, &TempDir::new().unwrap(), &env);
+    let start = |config| {
+        Session::start_with(
+            &repo,
+            &["--by-setting"],
+            config,
+            &TempDir::new().unwrap(),
+            &env,
+        )
+    };
 
-    let mut session = start(&[]);
+    let mut session = start(None);
     session.wait_for("Renames the top function.");
     session.send(b"q");
     assert!(session.wait_exit().success());
 
     std::fs::remove_file(claude.path().join("args")).unwrap();
-    let mut session = start(&["--no-walkthrough"]);
+    let mut session = start(Some(r#""walkthrough": false"#));
     session.wait_for("fn top() {}");
     session.send(b"q");
     assert!(session.wait_exit().success());

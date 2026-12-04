@@ -634,7 +634,7 @@ fn draw(frame: &mut Frame, form: &Form) {
     });
     let hints = match (&form.input, ROWS.get(form.row)) {
         (Some(_), _) => "⏎ done  esc cancel  empty for the default",
-        (None, Some(Row::Walkthrough)) => "j/k move  ←/→ change for the next review",
+        (None, Some(Row::Walkthrough)) => "j/k move  ←/→ change for the reviews Rex's key opens",
         (None, Some(Row::Model)) => "j/k move  ←/→ change  ⏎ type a model",
         (None, Some(Row::Prompt | Row::Heading)) => "j/k move  ⏎ type",
         (None, Some(Row::Keys)) => "j/k move  ⏎ edit config.jsonc",

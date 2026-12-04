@@ -94,7 +94,9 @@ local function without_walkthrough_flag(args, words)
   return kept
 end
 
-local function open(ctx, opts, words)
+-- by_setting lets the walkthrough setting decide on a walkthrough, where the words alone
+-- do otherwise.
+local function open(ctx, opts, words, by_setting)
   local cwd = opts.cwd
   if cwd == nil and ctx.block_id ~= nil then
     local p = process(ctx.block_id)
@@ -102,6 +104,7 @@ local function open(ctx, opts, words)
   end
   -- rexview opens in this pane rather than asking for another.
   local command = { BIN, "--here" }
+  if by_setting then table.insert(command, "--by-setting") end
   -- The block rexview is opened from, such as an agent's, takes its comments.
   if ctx.block_id ~= nil then
     table.insert(command, "--from-block")
@@ -180,7 +183,7 @@ return function(settings)
   rex.action{
     name = "rexview_toggle",
     title = "Toggle rexview",
-    description = "Review changes with an LLM walkthrough, and close the review again",
+    description = "Review changes, with an LLM walkthrough as the settings say, and close the review again",
     category = "rexview",
     keywords = "diff review git pull request walkthrough",
     args = { placement = "string?", target = "string?" },
@@ -198,7 +201,7 @@ return function(settings)
         target = ask_target()
         if target == nil then return end
       end
-      return open(ctx, options, target)
+      return open(ctx, options, target, true)
     end,
   }
 
