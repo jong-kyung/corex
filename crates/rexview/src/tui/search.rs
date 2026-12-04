@@ -89,14 +89,14 @@ impl Search {
 }
 
 pub fn in_file(needle: &[char], file: &ChangedFile, code: &[Vec<Hunk>]) -> bool {
-    let title = file_title(file);
-    let mut texts = std::iter::once(title.as_str()).chain(
-        code.iter()
-            .flatten()
-            .flat_map(|hunk| &hunk.lines)
-            .map(|line| line.line.text.as_str()),
-    );
-    texts.any(|text| contains(text, needle))
+    contains(&file_title(file), needle) || in_hunks(needle, code.iter().flatten())
+}
+
+pub fn in_hunks<'a>(needle: &[char], hunks: impl IntoIterator<Item = &'a Hunk>) -> bool {
+    hunks
+        .into_iter()
+        .flat_map(|hunk| &hunk.lines)
+        .any(|line| contains(&line.line.text, needle))
 }
 
 fn contains(text: &str, needle: &[char]) -> bool {

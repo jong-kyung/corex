@@ -310,6 +310,61 @@ fn row_at(rows: &Rows, (place, wrapping): (usize, bool)) -> usize {
     row.min(rows.rows.len().saturating_sub(1))
 }
 
+/// The header a file's or card's rows belong to, if `row` is in one.
+fn header_in(rows: &Rows, row: usize) -> Option<usize> {
+    rows.rows
+        .get(..=row)?
+        .iter()
+        .enumerate()
+        .rev()
+        .find_map(|(above, row)| match row {
+            Row::File(_) | Row::Card { .. } => Some(Some(above)),
+            Row::StopTitle(_) | Row::SupportTitle | Row::Prose(_) => Some(None),
+            _ => None,
+        })?
+}
+
+/// Whether two rows show the same thing, a card whether it is folded or not.
+fn same_row(a: &Row, b: &Row) -> bool {
+    match (a, b) {
+        (
+            Row::Card {
+                file,
+                section,
+                hunks,
+                ..
+            },
+            Row::Card {
+                file: other_file,
+                section: other_section,
+                hunks: other_hunks,
+                ..
+            },
+        ) => (file, section, hunks) == (other_file, other_section, other_hunks),
+        _ => a == b,
+    }
+}
+
+/// What folds the file or card whose header is at `header`: its path, its hunks, and
+/// whether it is viewed.
+fn fold_key<'a>(
+    rows: &'a Rows,
+    files: &'a [rexview_core::repo::ChangedFile],
+    marks: &Marks,
+    header: usize,
+) -> Option<(&'a str, &'a [String], bool)> {
+    match rows.rows.get(header)? {
+        Row::File(file) => Some((&files[*file].path, &[], marks.files[*file])),
+        Row::Card {
+            file,
+            hunks,
+            viewed,
+            ..
+        } => Some((&files[*file].path, hunks, *viewed)),
+        _ => None,
+    }
+}
+
 /// Moves a scroll position from `old` rows to `new` ones, keeping its offset within the
 /// selected item and staying inside that item.
 fn rebase(old: &Rows, new: &Rows, scroll: usize, selected: usize) -> usize {
@@ -793,17 +848,7 @@ impl App {
 
     /// The header a file's or card's rows belong to, if `row` is in one.
     pub fn header_of(&self, row: usize) -> Option<usize> {
-        self.rows
-            .rows
-            .get(..=row)?
-            .iter()
-            .enumerate()
-            .rev()
-            .find_map(|(above, row)| match row {
-                Row::File(_) | Row::Card { .. } => Some(Some(above)),
-                Row::StopTitle(_) | Row::SupportTitle | Row::Prose(_) => Some(None),
-                _ => None,
-            })?
+        header_in(&self.rows, row)
     }
 
     /// The header held at the top of the diff while its file or card scrolls under it,
@@ -1035,25 +1080,49 @@ impl App {
     /// match at or after the cursor.
     fn find_from_cursor(&mut self) {
         // A match in a walkthrough's prose leaves the cursor on the next line it can rest
-        // on, so the search goes on from the match instead.
+        // on, so the search goes on from the match instead, found by what its row shows,
+        // since cards that fold again move the rows.
         let at_match = self
             .search
             .as_ref()
             .and_then(|search| search.found.get(search.current))
-            .map(|found| found.row)
-            .filter(|_| self.view == View::Walkthrough);
-        // A walkthrough shows the same rows with the search or without it.
-        match (&mut self.search, self.view) {
-            (Some(search), View::Walkthrough) => search.find_in(&self.rows, &self.state.files),
-            _ => self.rebuild(),
-        }
-        let cursor = at_match.unwrap_or(self.cursor);
+            .filter(|_| self.view == View::Walkthrough)
+            .map(|found| {
+                let shown = |row: usize| self.rows.rows[row].clone();
+                let card = self.header_of(found.row).map(shown);
+                (
+                    shown(found.row),
+                    card,
+                    found.old_side,
+                    self.file_at(found.row),
+                )
+            });
+        self.rebuild();
+        let cursor = self.cursor;
         if let Some(search) = &mut self.search {
-            search.current = search
-                .found
-                .iter()
-                .position(|found| found.row >= cursor)
-                .unwrap_or(0);
+            let rows = &self.rows;
+            let again = at_match.and_then(|(shown, card, old_side, item)| {
+                let from = item.and_then(|item| rows.item_starts.get(item)).copied();
+                // A line of code is the same in its own card, as two files may share one.
+                let in_card = |row: usize| match (&card, header_in(rows, row)) {
+                    (Some(card), Some(header)) => same_row(&rows.rows[header], card),
+                    (None, None) => true,
+                    _ => false,
+                };
+                search.found.iter().position(|found| {
+                    found.row >= from.unwrap_or(0)
+                        && found.old_side == old_side
+                        && same_row(&rows.rows[found.row], &shown)
+                        && in_card(found.row)
+                })
+            });
+            search.current = again.unwrap_or_else(|| {
+                search
+                    .found
+                    .iter()
+                    .position(|found| found.row >= cursor)
+                    .unwrap_or(0)
+            });
         }
         self.show_found();
     }
@@ -1114,40 +1183,45 @@ impl App {
     }
 
     fn close_search(&mut self) {
-        if self.view == View::Walkthrough {
-            self.search = None;
-            return;
-        }
         let line = self.target_at(self.cursor, self.cursor_old);
-        let file = self.file_at(self.cursor);
-        // A folded file the search opened stays open while the cursor is on its line.
-        if line.is_some()
-            && let Some(file) = file
+        let shown = self.rows.rows.get(self.cursor).cloned();
+        // A match in prose taller than the screen stays in view, with the cursor below it.
+        let away = self.cursor_away;
+        // The file in the tree, or the stop in a walkthrough.
+        let item = self.file_at(self.cursor);
+        // A folded file or card the search opened stays open while the cursor is on its line.
+        let header = self.header_of(self.cursor).filter(|_| line.is_some());
+        if let Some((path, hunks, viewed)) =
+            header.and_then(|at| fold_key(&self.rows, &self.state.files, &self.marks, at))
+            && self.folds.folded(path, hunks, viewed)
         {
-            let (path, viewed) = (&self.state.files[file].path, self.marks.files[file]);
-            if self.folds.folded(path, &[], viewed) {
-                self.folds.toggle(path, &[], viewed);
-            }
+            self.folds.open(path, hunks);
         }
         self.search = None;
         self.rebuild();
-        let Some(file) = file else {
+        let Some(item) = item.filter(|_| !away) else {
             return;
         };
-        // The line is among its file's rows, which are all that need looking through.
         let starts = &self.rows.item_starts;
-        let rows = starts.get(file).copied().unwrap_or(0)
+        let rows = starts.get(item).copied().unwrap_or(0)
             ..starts
-                .get(file + 1)
+                .get(item + 1)
                 .copied()
                 .unwrap_or(self.rows.rows.len());
-        let row = line.and_then(|line| {
-            rows.into_iter()
-                .find(|&row| self.target_at(row, line.old_side).as_ref() == Some(&line))
-        });
+        // The cursor's line, or else the header it was on, such as a card's whose path
+        // matched.
+        let row = match (line, shown) {
+            (Some(line), _) => rows
+                .into_iter()
+                .find(|&row| self.target_at(row, line.old_side).as_ref() == Some(&line)),
+            (None, Some(shown)) => rows
+                .into_iter()
+                .find(|&row| same_row(&self.rows.rows[row], &shown)),
+            (None, None) => None,
+        };
         match row {
             Some(row) => self.move_cursor(row),
-            None => self.select_file(file),
+            None => self.select_file(item),
         }
     }
 
@@ -1194,6 +1268,11 @@ impl App {
 
     fn build_walkthrough_rows(&self, width: u16) -> Option<Rows> {
         let walkthrough = self.walkthrough.as_ref()?;
+        let search = self.searching().map(Search::needle);
+        let folding = narrative::Folding {
+            folds: &self.folds,
+            search: search.as_deref(),
+        };
         let mut rows = narrative::build(
             &self.state.files,
             &self.code,
@@ -1201,7 +1280,7 @@ impl App {
             self.style,
             width,
             &self.marks,
-            &self.folds,
+            folding,
         );
         self.attach_comments(&mut rows, false);
         Some(rows)
@@ -1660,19 +1739,10 @@ impl App {
             return;
         };
         self.cursor = header;
-        let (path, hunks, viewed) = match &self.rows.rows[header] {
-            Row::File(file) => (
-                &self.state.files[*file].path,
-                &[][..],
-                self.marks.files[*file],
-            ),
-            Row::Card {
-                file,
-                hunks,
-                viewed,
-                ..
-            } => (&self.state.files[*file].path, &hunks[..], *viewed),
-            _ => return,
+        let Some((path, hunks, viewed)) =
+            fold_key(&self.rows, &self.state.files, &self.marks, header)
+        else {
+            return;
         };
         self.folds.toggle(path, hunks, viewed);
         self.rebuild();
@@ -1729,8 +1799,6 @@ impl App {
                 self.attach_comments(&mut tree, true);
                 tree
             }
-            // shortcut: a folded card's lines stay out of the search; open the cards with
-            // matches, as the tree opens files, if readers miss them.
             View::Walkthrough => self
                 .build_walkthrough_rows(self.rows.wrap_width)
                 .unwrap_or_default(),

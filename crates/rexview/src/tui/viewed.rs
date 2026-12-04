@@ -369,6 +369,10 @@ impl Folds {
             .map_or(viewed, |(_, folded)| *folded)
     }
 
+    pub fn open(&mut self, path: &str, hunks: &[String]) {
+        self.0.insert((path.to_owned(), hunks.to_vec()), false);
+    }
+
     pub fn toggle(&mut self, path: &str, hunks: &[String], viewed: bool) {
         let folded = self.folded(path, hunks, viewed);
         self.0.insert((path.to_owned(), hunks.to_vec()), !folded);
