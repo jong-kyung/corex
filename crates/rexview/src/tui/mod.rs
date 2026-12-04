@@ -130,6 +130,7 @@ pub async fn run(
     let result = match capture_input() {
         Ok(()) => {
             let mut app = App::new(state, label, style, keymap, mode, None, viewed);
+            app.notice = app.keymap.left_off();
             app.can_regenerate = matches!(narrative, Narrative::Agent(_));
             app.comments_prefix = config.review_comments_prefix.clone();
             app.author = author(&app.state.root).await;
@@ -268,7 +269,10 @@ impl Session {
         if let Some(mode) = config.theme.mode() {
             app.set_mode(mode);
         }
-        app.notice = Some("Settings applied.".to_owned());
+        app.notice = Some(match app.keymap.left_off() {
+            Some(left_off) => format!("Settings applied. {left_off}"),
+            None => "Settings applied.".to_owned(),
+        });
     }
 
     /// Pastes the comments in the background, as Rex takes a moment.

@@ -368,9 +368,19 @@ fn help_opens_and_ctrl_c_quits_from_it() {
 #[test]
 fn an_invalid_config_stops_with_a_message() {
     let repo = review();
-    let mut session = Session::start(&repo, &[], Some(r#""keys": {"next_file": "j"}"#));
+    let mut session = Session::start(&repo, &[], Some(r#""keys": {"scroll_down": "j"}"#));
     assert!(!session.wait_exit().success());
-    session.wait_for_output("keys.move_down and keys.next_file both use \"j\"");
+    session.wait_for_output("keys.scroll_down: unknown action");
+}
+
+#[test]
+fn a_key_that_clashes_is_left_off_and_said_so() {
+    let repo = review();
+    let config = r#""keys": {"next_file": "x", "quit": ["x", "Q"]}"#;
+    let mut session = Session::start(&repo, &[], Some(config));
+    session.wait_for("Keys left off: keys.quit \"x\", which keys.next_file has");
+    session.send(b"Q");
+    assert!(session.wait_exit().success());
 }
 
 #[test]

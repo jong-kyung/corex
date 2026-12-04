@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 
-use anyhow::{Result, anyhow, bail};
+use anyhow::{Result, bail};
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use serde::Deserialize;
 
@@ -155,8 +155,8 @@ type Key = (KeyCode, KeyModifiers);
 #[derive(Debug, Clone)]
 pub struct Keymap {
     actions: HashMap<Key, Action>,
-    /// Each action's keys as written, for hints and help.
     labels: HashMap<Action, Vec<String>>,
+    left_off: Vec<String>,
 }
 
 impl Default for Keymap {
@@ -166,62 +166,74 @@ impl Default for Keymap {
 }
 
 impl Keymap {
-    /// Builds the keymap from `keys` overrides. Listing an action replaces all of
-    /// its default keys, as in herdr.
     pub fn new(overrides: &HashMap<String, Binding>) -> Result<Self> {
-        let mut labels: HashMap<Action, Vec<String>> = Action::ALL
-            .iter()
-            .map(|action| {
-                (
-                    *action,
-                    action
+        if let Some(name) = overrides
+            .keys()
+            .find(|name| Action::ALL.iter().all(|action| action.name() != *name))
+        {
+            let known: Vec<&str> = Action::ALL.iter().map(|action| action.name()).collect();
+            bail!(
+                "keys.{name}: unknown action; the actions are {}",
+                known.join(", ")
+            );
+        }
+        let mut keymap = Self {
+            actions: HashMap::new(),
+            labels: HashMap::new(),
+            left_off: Vec::new(),
+        };
+        for listed in [true, false] {
+            for action in Action::ALL {
+                let keys = match (listed, overrides.get(action.name())) {
+                    (true, Some(Binding::One(key))) => vec![key.clone()],
+                    (true, Some(Binding::Many(keys))) => keys.clone(),
+                    (false, None) => action
                         .spec()
                         .1
                         .iter()
                         .map(|key| (*key).to_owned())
                         .collect(),
-                )
-            })
-            .collect();
-        for (name, binding) in overrides {
-            let action = Action::ALL
-                .into_iter()
-                .find(|action| action.name() == name)
-                .ok_or_else(|| {
-                    let known: Vec<&str> = Action::ALL.iter().map(|action| action.name()).collect();
-                    anyhow!(
-                        "keys.{name}: unknown action; the actions are {}",
-                        known.join(", ")
-                    )
-                })?;
-            let keys = match binding {
-                Binding::One(key) => vec![key.clone()],
-                Binding::Many(keys) => keys.clone(),
-            };
-            let keys = keys
-                .iter()
-                .map(|key| key.trim())
-                .filter(|key| !key.is_empty());
-            labels.insert(action, keys.map(str::to_owned).collect());
-        }
-
-        let mut actions: HashMap<Key, Action> = HashMap::new();
-        for action in Action::ALL {
-            for label in &labels[&action] {
-                let key =
-                    parse_key(label).map_err(|error| anyhow!("keys.{}: {error}", action.name()))?;
-                if let Some(other) = actions.insert(key, action)
-                    && other != action
+                    _ => continue,
+                };
+                let mut kept = Vec::new();
+                for label in keys
+                    .iter()
+                    .map(|key| key.trim())
+                    .filter(|key| !key.is_empty())
                 {
-                    bail!(
-                        "keys.{} and keys.{} both use {label:?}",
-                        other.name(),
-                        action.name()
-                    );
+                    let key = match parse_key(label) {
+                        Ok(key) => key,
+                        Err(error) => {
+                            keymap
+                                .left_off
+                                .push(format!("keys.{}: {error}", action.name()));
+                            continue;
+                        }
+                    };
+                    match keymap.actions.get(&key) {
+                        Some(other) if *other != action => {
+                            if listed {
+                                keymap.left_off.push(format!(
+                                    "keys.{} {label:?}, which keys.{} has",
+                                    action.name(),
+                                    other.name()
+                                ));
+                            }
+                        }
+                        _ => {
+                            keymap.actions.insert(key, action);
+                            kept.push(label.to_owned());
+                        }
+                    }
                 }
+                keymap.labels.insert(action, kept);
             }
         }
-        Ok(Self { actions, labels })
+        Ok(keymap)
+    }
+
+    pub fn left_off(&self) -> Option<String> {
+        (!self.left_off.is_empty()).then(|| format!("Keys left off: {}", self.left_off.join("; ")))
     }
 
     pub fn action(&self, event: KeyEvent) -> Option<Action> {
@@ -443,14 +455,15 @@ mod tests {
         );
     }
 
+    fn overrides(entries: &[(&str, Binding)]) -> HashMap<String, Binding> {
+        entries
+            .iter()
+            .map(|(name, binding)| ((*name).to_owned(), binding.clone()))
+            .collect()
+    }
+
     #[test]
     fn overrides_replace_defaults_and_report_mistakes() {
-        let overrides = |entries: &[(&str, Binding)]| -> HashMap<String, Binding> {
-            entries
-                .iter()
-                .map(|(name, binding)| ((*name).to_owned(), binding.clone()))
-                .collect()
-        };
         let keymap = Keymap::new(&overrides(&[
             ("next_file", Binding::Many(vec!["x".into(), "é".into()])),
             ("switch_side", Binding::One(String::new())),
@@ -484,23 +497,43 @@ mod tests {
             error(&[("scroll_down", Binding::One("j".into()))])
                 .starts_with("keys.scroll_down: unknown action")
         );
+    }
+
+    #[test]
+    fn a_readers_key_takes_a_default_and_clashing_or_broken_keys_are_left_off() {
+        let keymap = Keymap::new(&overrides(&[("next_file", Binding::One("j".into()))])).unwrap();
         assert_eq!(
-            error(&[("next_file", Binding::One("prefix+n".into()))]),
-            "keys.next_file: \"prefix+n\" uses a prefix key, which rexview doesn't support"
+            keymap.action(key(KeyCode::Char('j'), KeyModifiers::NONE)),
+            Some(Action::NextFile)
         );
+        assert_eq!(keymap.labels(Action::MoveDown), ["down"]);
+        assert_eq!(keymap.left_off(), None);
+
+        let keymap = Keymap::new(&overrides(&[
+            ("next_file", Binding::One("x".into())),
+            (
+                "quit",
+                Binding::Many(vec!["x".into(), "prefix+q".into(), "Q".into()]),
+            ),
+        ]))
+        .unwrap();
         assert_eq!(
-            error(&[("next_file", Binding::One("j".into()))]),
-            "keys.move_down and keys.next_file both use \"j\""
+            keymap.action(key(KeyCode::Char('x'), KeyModifiers::NONE)),
+            Some(Action::NextFile)
+        );
+        assert_eq!(keymap.labels(Action::Quit), ["Q"]);
+        assert_eq!(
+            keymap.left_off().as_deref(),
+            Some(
+                "Keys left off: keys.quit \"x\", which keys.next_file has; keys.quit: \"prefix+q\" uses a prefix key, which rexview doesn't support"
+            )
         );
     }
 
     #[test]
     fn defaults_use_each_key_once() {
         let keymap = Keymap::default();
-        let labels: usize = Action::ALL
-            .iter()
-            .map(|action| keymap.labels(*action).len())
-            .sum();
+        let labels: usize = Action::ALL.iter().map(|action| action.spec().1.len()).sum();
         assert_eq!(keymap.actions.len(), labels);
     }
 }
