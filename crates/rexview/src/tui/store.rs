@@ -1,4 +1,4 @@
-//! JSON files that every running rexview shares, such as the viewed marks.
+//! JSON files that every running rexview shares, such as the drafts and the viewed marks.
 //! Each change is made under a lock to the file as it is then, so one rexview doesn't undo
 //! another's, and a file that can't be read is left alone rather than replaced.
 

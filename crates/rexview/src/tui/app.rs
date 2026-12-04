@@ -14,7 +14,7 @@ use rexview_core::walkthrough::Walkthrough;
 
 use crate::rex::AgentTerminal;
 
-use super::comments::{self, CommentRef, OwnComment, OwnComments, Thread};
+use super::comments::{self, CommentRef, Draft, Drafts, Thread};
 use super::highlight::{Highlighter, Mode, Palette};
 use super::keys::{Action, Keymap};
 use super::narrative::{self, Outline};
@@ -71,7 +71,7 @@ impl Composer {
     #[cfg(test)]
     pub fn target(&self) -> Option<&Target> {
         match &self.purpose {
-            Purpose::Ask(target) | Purpose::Comment(target) => Some(target),
+            Purpose::Ask(target) | Purpose::NewDraft(target) => Some(target),
             Purpose::ReviewBody(_) => None,
         }
     }
@@ -81,7 +81,7 @@ impl Composer {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Purpose {
     Ask(Target),
-    Comment(Target),
+    NewDraft(Target),
     /// The summary of a review, which may be empty.
     ReviewBody(ReviewEvent),
 }
@@ -134,7 +134,7 @@ pub const UNNAMED_AUTHOR: &str = "Git user";
 /// Something to send to GitHub, which the event loop sends.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Send {
-    /// A comment, by its id among the reviewer's own.
+    /// A comment, by its draft's id.
     Comment(u64),
     Review {
         event: ReviewEvent,
@@ -150,7 +150,7 @@ pub struct Asked {
     pub target: Target,
     /// The kind of the section the line is in, which a refresh may move.
     pub section: SectionKind,
-    pub own: Option<u64>,
+    pub draft: Option<u64>,
     pub question: String,
     /// The reply, or why there is none.
     pub answer: Option<Result<String, String>>,
@@ -236,9 +236,9 @@ pub struct App {
     pub composer: Option<Composer>,
     pub search: Option<Search>,
     pub author: String,
-    /// The pull request's review threads, and the reviewer's own comments.
+    /// The pull request's review threads, and the reviewer's drafts.
     pub threads: Vec<Thread>,
-    pub own: OwnComments,
+    pub drafts: Drafts,
     pub open_settings: bool,
     pub notice: Option<String>,
     /// That a newer rexview is out, and how to get it.
@@ -249,7 +249,7 @@ pub struct App {
     pub send: VecDeque<Send>,
     /// Comments GitHub refused, with why, waiting for the text being written to finish
     /// before they are written again.
-    refused: VecDeque<(OwnComment, String)>,
+    refused: VecDeque<(Draft, String)>,
     pub sending: bool,
     pub send_error: Option<String>,
     /// The summary of a review GitHub refused, to start the next try with.
@@ -266,7 +266,7 @@ pub struct App {
 }
 
 /// How many of a row's lines keep to themselves when the width changes or an answer
-/// comes. Each comment's and own comment's first line, which names who wrote it, keeps to
+/// comes. Each comment's and draft's first line, which names who wrote it, keeps to
 /// itself, but nothing else of a card does, since its
 /// text wraps and an answer grows. Nor does a walkthrough's prose or notes. Cards side
 /// by side keep what each does. The file tree's notes don't wrap, but they never sit by
@@ -275,7 +275,7 @@ fn kept(row: &Row) -> usize {
     match row {
         Row::Prose(_) | Row::Note(_) => 0,
         Row::Comment {
-            reference: CommentRef::Thread(_) | CommentRef::Own(_),
+            reference: CommentRef::Thread(_) | CommentRef::Draft(_),
             kind: CardLine::Author,
             ..
         } => 1,
@@ -378,7 +378,7 @@ impl App {
         let cards = comments::Cards {
             comments,
             threads: &threads,
-            own: &OwnComments::default(),
+            drafts: &Drafts::default(),
             answers: &[],
             agent: "",
             composing: None,
@@ -437,7 +437,7 @@ impl App {
             composer: None,
             author: UNNAMED_AUTHOR.to_owned(),
             threads,
-            own: OwnComments::default(),
+            drafts: Drafts::default(),
             open_settings: false,
             notice: None,
             upgrade: None,
@@ -498,7 +498,7 @@ impl App {
         next.refresh = self.refresh;
         next.changed = self.changed;
         // The questions stay, since their answers may still be on their way, and so do the
-        // own comments, which may sit on lines the new diff still has.
+        // drafts, which may sit on lines the new diff still has.
         next.agent = std::mem::take(&mut self.agent);
         next.author = std::mem::take(&mut self.author);
         next.comments_prefix = self.comments_prefix.take();
@@ -512,7 +512,7 @@ impl App {
         next.review_summary = std::mem::take(&mut self.review_summary);
         // A message such as "Review submitted." outlives the refresh it asked for.
         next.notice = self.notice.take();
-        next.own = std::mem::take(&mut self.own);
+        next.drafts = std::mem::take(&mut self.drafts);
         next.search = self.search.take();
         // A file that changed unfolds, as in Codiff.
         let was: HashMap<&str, &str> = self
@@ -1207,8 +1207,8 @@ impl App {
         Some(rows)
     }
 
-    /// Puts review threads, own comments, and answers under their lines; `tree` also shows
-    /// own comments whose line is gone under their file.
+    /// Puts review threads, drafts, and answers under their lines; `tree` also shows
+    /// drafts whose line is gone under their file.
     fn attach_comments(&self, rows: &mut Rows, tree: bool) {
         let comments = self
             .state
@@ -1218,7 +1218,7 @@ impl App {
         let cards = comments::Cards {
             comments,
             threads: &self.threads,
-            own: &self.own,
+            drafts: &self.drafts,
             answers: &self.answers,
             agent: &self.agent,
             composing: self
@@ -1270,10 +1270,10 @@ impl App {
     }
 
     /// Takes what GitHub accepted: the comment it has shows once a refresh reads it.
-    pub fn sent(&mut self, send: Send, own: Option<&OwnComment>) {
+    pub fn sent(&mut self, send: Send, draft: Option<&Draft>) {
         self.send_error = None;
-        if let Some(own) = own {
-            self.own.sent(own);
+        if let Some(draft) = draft {
+            self.drafts.sent(draft);
         }
         self.notice = Some(match send {
             Send::Comment(_) => "Comment sent.".to_owned(),
@@ -1286,12 +1286,12 @@ impl App {
 
     /// Takes what GitHub refused: a review's summary stays for the next try, and a
     /// comment goes back to being written under its line, to send again with Enter.
-    pub fn send_failed(&mut self, send: Send, own: Option<&OwnComment>, error: String) {
-        match (send, own) {
+    pub fn send_failed(&mut self, send: Send, draft: Option<&Draft>, error: String) {
+        match (send, draft) {
             (Send::Review { body, .. }, _) => self.review_summary = body,
-            (Send::Comment(_), Some(own)) => {
-                self.own.remove(own.id);
-                self.refused.push_back((own.clone(), error.clone()));
+            (Send::Comment(_), Some(draft)) => {
+                self.drafts.remove(draft.id);
+                self.refused.push_back((draft.clone(), error.clone()));
                 // Text being written stays, and the comment comes back once it is done.
                 match self.composer {
                     Some(_) => self.rebuild_keeping_lines(),
@@ -1309,20 +1309,20 @@ impl App {
         let writing = self
             .composer
             .as_ref()
-            .filter(|composer| matches!(composer.purpose, Purpose::Comment(_)))
+            .filter(|composer| matches!(composer.purpose, Purpose::NewDraft(_)))
             .filter(|_| self.state.pull_request.is_some())
             .map(|composer| composer.text.trim().to_owned())
             .filter(|text| !text.is_empty());
-        let refused = self.refused.iter().map(|(own, _)| own.body.clone());
+        let refused = self.refused.iter().map(|(draft, _)| draft.body.clone());
         writing.into_iter().chain(refused).collect()
     }
 
     /// Writes the next comment GitHub refused under its line again, to send with Enter.
     fn write_refused(&mut self) {
-        let Some((own, error)) = self.refused.pop_front() else {
+        let Some((draft, error)) = self.refused.pop_front() else {
             return;
         };
-        let target = self.own_target(&own);
+        let target = self.draft_target(&draft);
         // Its line comes into view, as it is written under it.
         let line = (0..self.rows.rows.len())
             .find(|&row| self.target_at(row, target.old_side).as_ref() == Some(&target));
@@ -1331,30 +1331,30 @@ impl App {
             self.move_cursor(row);
         }
         let title = format!("Comment on {}", target.label());
-        self.open_composer(Purpose::Comment(target), title, own.body);
+        self.open_composer(Purpose::NewDraft(target), title, draft.body);
         // The text being written hides the bottom line's error, so it shows beside it.
         self.notice = Some(format!("Not sent: {error}"));
     }
 
-    /// The line `own` is on, as the cursor would have it.
-    fn own_target(&self, own: &OwnComment) -> Target {
+    /// The line `draft` is on, as the cursor would have it.
+    fn draft_target(&self, draft: &Draft) -> Target {
         let sections = self
             .state
             .files
             .iter()
-            .find(|file| file.path == own.path)
+            .find(|file| file.path == draft.path)
             .map(|file| &file.sections[..])
             .unwrap_or_default();
         let section = sections
             .iter()
-            .position(|section| Some(section.kind) == own.section)
+            .position(|section| Some(section.kind) == draft.section)
             .unwrap_or_default();
         Target {
-            path: own.path.clone(),
+            path: draft.path.clone(),
             section,
-            line: own.line,
-            old_side: own.old_side,
-            text: own.text.clone(),
+            line: draft.line,
+            old_side: draft.old_side,
+            text: draft.text.clone(),
         }
     }
 
@@ -1399,7 +1399,7 @@ impl App {
     /// Whether the cursor is on a pull request's comment on its way to GitHub, which
     /// stays as it went, and says so.
     fn on_its_way(&mut self) -> bool {
-        let on_its_way = self.state.pull_request.is_some() && self.own_at_cursor().is_some();
+        let on_its_way = self.state.pull_request.is_some() && self.draft_at_cursor().is_some();
         if on_its_way {
             self.notice = Some("This comment is on its way to GitHub.".to_owned());
         }
@@ -1413,9 +1413,9 @@ impl App {
         )
     }
 
-    fn own_at_cursor(&self) -> Option<u64> {
+    fn draft_at_cursor(&self) -> Option<u64> {
         match self.comment_at_cursor()? {
-            CommentRef::Own(id) => Some(id),
+            CommentRef::Draft(id) => Some(id),
             CommentRef::Thread(_) | CommentRef::Answer(_) | CommentRef::Input => None,
         }
     }
@@ -1432,13 +1432,13 @@ impl App {
         }
         match purpose {
             Purpose::Ask(target) => self.ask_about(target, None, text),
-            Purpose::Comment(target) => {
+            Purpose::NewDraft(target) => {
                 let section = self
                     .state
                     .pull_request
                     .is_none()
                     .then(|| self.section_of(&target));
-                let id = self.own.add(OwnComment {
+                let id = self.drafts.add(Draft {
                     id: 0,
                     path: target.path,
                     line: target.line,
@@ -1466,13 +1466,13 @@ impl App {
             .map_or(SectionKind::Unstaged, |section| section.kind)
     }
 
-    /// The question asked about `target`, or about `own`, which a new one replaces.
-    fn asked_about(&self, target: &Target, own: Option<u64>) -> Option<&Asked> {
+    /// The question asked about `target`, or about `draft`, which a new one replaces.
+    fn asked_about(&self, target: &Target, draft: Option<u64>) -> Option<&Asked> {
         let section = self.section_of(target);
-        self.answers.iter().find(|asked| match own {
-            Some(_) => asked.own == own,
+        self.answers.iter().find(|asked| match draft {
+            Some(_) => asked.draft == draft,
             None => {
-                asked.own.is_none()
+                asked.draft.is_none()
                     && (&asked.target.path, asked.target.old_side, asked.target.line)
                         == (&target.path, target.old_side, target.line)
                     && asked.section == section
@@ -1488,10 +1488,10 @@ impl App {
         }
     }
 
-    /// Whether a question about `target` or `own` still waits, which says so.
-    fn still_waiting(&mut self, target: &Target, own: Option<u64>) -> bool {
+    /// Whether a question about `target` or `draft` still waits, which says so.
+    fn still_waiting(&mut self, target: &Target, draft: Option<u64>) -> bool {
         let waiting = self
-            .asked_about(target, own)
+            .asked_about(target, draft)
             .is_some_and(|asked| asked.answer.is_none());
         if waiting {
             self.notice = Some(format!("Still waiting for {}.", self.agent));
@@ -1499,13 +1499,13 @@ impl App {
         waiting
     }
 
-    /// Asks the agent `question` about `target` or `own`, in place of what was asked
+    /// Asks the agent `question` about `target` or `draft`, in place of what was asked
     /// about it before, as Codiff keeps one answer to a note, unless that still waits.
-    fn ask_about(&mut self, target: Target, own: Option<u64>, question: String) {
-        if self.still_waiting(&target, own) {
+    fn ask_about(&mut self, target: Target, draft: Option<u64>, question: String) {
+        if self.still_waiting(&target, draft) {
             return;
         }
-        if let Some(id) = self.asked_about(&target, own).map(|asked| asked.id) {
+        if let Some(id) = self.asked_about(&target, draft).map(|asked| asked.id) {
             self.answers.retain(|asked| asked.id != id);
         }
         self.questions += 1;
@@ -1514,7 +1514,7 @@ impl App {
             id: self.questions,
             target,
             section,
-            own,
+            draft,
             question,
             answer: None,
             started: Instant::now(),
@@ -1529,7 +1529,7 @@ impl App {
         }
         self.rows.wrap_width = width;
         let cards = !self.threads.is_empty()
-            || !self.own.comments.is_empty()
+            || !self.drafts.drafts.is_empty()
             || !self.answers.is_empty()
             || self.composer.is_some();
         if self.view == View::Walkthrough || cards {
@@ -1692,10 +1692,10 @@ impl App {
 
     /// Rebuilds the rows of the view that shows after the style or the viewed marks change.
     fn rebuild(&mut self) {
-        // An answer stays while its own comment does, or while its line keeps its number and code.
-        let (files, code, own) = (&self.state.files, &self.code, &self.own);
-        self.answers.retain(|asked| match asked.own {
-            Some(id) => own.get(id).is_some(),
+        // An answer stays while its draft does, or while its line keeps its number and code.
+        let (files, code, drafts) = (&self.state.files, &self.code, &self.drafts);
+        self.answers.retain(|asked| match asked.draft {
+            Some(id) => drafts.get(id).is_some(),
             None => {
                 let target = &asked.target;
                 let at = files.iter().position(|file| file.path == target.path);
@@ -1816,21 +1816,24 @@ impl App {
                 if self.on_its_way() {
                     return;
                 }
-                // An own comment is asked about as it is, as Codiff's Ask does, unless its line is gone.
+                // A draft is asked about as it is, as Codiff's Ask does, unless its line is gone.
                 if self.outdated_at_cursor() {
-                    self.notice = Some("This comment's line is gone; delete it.".to_owned());
+                    self.notice = Some("This draft's line is gone; delete it.".to_owned());
                     return;
                 }
-                let asking = match self.own_at_cursor().and_then(|id| self.own.get(id)) {
-                    Some(own) => Some((self.own_target(own), Some((own.id, own.body.clone())))),
+                let asking = match self.draft_at_cursor().and_then(|id| self.drafts.get(id)) {
+                    Some(draft) => Some((
+                        self.draft_target(draft),
+                        Some((draft.id, draft.body.clone())),
+                    )),
                     None => self
                         .target_at(self.cursor, self.cursor_old)
                         .map(|target| (target, None)),
                 };
-                let Some((target, own)) = asking else {
+                let Some((target, draft)) = asking else {
                     return;
                 };
-                match own {
+                match draft {
                     Some((id, question)) => self.ask_about(target, Some(id), question),
                     None => self.ask_line(target),
                 }
@@ -1838,7 +1841,7 @@ impl App {
             Action::Comment => {
                 if let Some(target) = self.target_at(self.cursor, self.cursor_old) {
                     let title = format!("Comment on {}", target.label());
-                    self.open_composer(Purpose::Comment(target), title, String::new());
+                    self.open_composer(Purpose::NewDraft(target), title, String::new());
                 }
             }
             Action::SubmitReview => match &self.state.pull_request {
@@ -1861,7 +1864,7 @@ impl App {
                 }
                 let prefix = self.comments_prefix.as_deref();
                 let written =
-                    comments::review_comments(&self.state.files, &self.code, &self.own, prefix);
+                    comments::review_comments(&self.state.files, &self.code, &self.drafts, prefix);
                 let Some((count, text)) = written else {
                     self.notice = Some("No comments to send.".to_owned());
                     return;
@@ -1874,9 +1877,9 @@ impl App {
             }
             Action::OpenSettings => self.open_settings = true,
             Action::DeleteComment => match self.comment_at_cursor() {
-                Some(CommentRef::Own(_)) if self.on_its_way() => {}
-                Some(CommentRef::Own(id)) => {
-                    self.own.remove(id);
+                Some(CommentRef::Draft(_)) if self.on_its_way() => {}
+                Some(CommentRef::Draft(id)) => {
+                    self.drafts.remove(id);
                     self.rebuild();
                 }
                 Some(CommentRef::Answer(id)) => {

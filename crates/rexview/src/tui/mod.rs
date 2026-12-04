@@ -44,7 +44,7 @@ use tokio::sync::{Notify, oneshot};
 pub use rows::DiffStyle;
 
 use self::app::App;
-use self::comments::OwnComment;
+use self::comments::Draft;
 use crate::agent::{Agent, Progress, Settings};
 use crate::ask::Asking;
 use crate::config::Config;
@@ -196,8 +196,8 @@ struct Session {
     config_path: Option<PathBuf>,
     settings_watcher: Option<FileWatcher>,
     overrides: Overrides,
-    /// What is on its way to GitHub, with the comment as it went.
-    sending: Option<(app::Send, Option<OwnComment>, oneshot::Receiver<Sent>)>,
+    /// What is on its way to GitHub, with the drafts as they went.
+    sending: Option<(app::Send, Option<Draft>, oneshot::Receiver<Sent>)>,
     /// The review being read again, with how many viewed marks had gone to GitHub when it
     /// started, and the watcher started before the reading.
     refreshing: Option<(u64, bool, oneshot::Receiver<Reread>)>,
@@ -388,11 +388,7 @@ impl Session {
 
     /// Takes GitHub's answer to what was sent, waiting for it when `wait` is set.
     /// Returns why it failed, when it did, which a failure before may have said too.
-    async fn take_sent(
-        &mut self,
-        app: &mut App,
-        wait: bool,
-    ) -> Option<(String, Option<OwnComment>)> {
+    async fn take_sent(&mut self, app: &mut App, wait: bool) -> Option<(String, Option<Draft>)> {
         let (_, _, sent) = self.sending.as_mut()?;
         let result = match wait {
             true => sent.await.ok(),
@@ -402,16 +398,16 @@ impl Session {
             },
         };
         let result = result.unwrap_or_else(|| Err("Sending stopped.".to_owned()));
-        let (send, own, _) = self.sending.take().expect("sending");
+        let (send, draft, _) = self.sending.take().expect("sending");
         app.sending = false;
         match result {
             Ok(()) => {
-                app.sent(send, own.as_ref());
+                app.sent(send, draft.as_ref());
                 None
             }
             Err(error) => {
-                app.send_failed(send, own.as_ref(), error.clone());
-                Some((error, own))
+                app.send_failed(send, draft.as_ref(), error.clone());
+                Some((error, draft))
             }
         }
     }
@@ -428,12 +424,12 @@ impl Session {
         let Some(send) = app.send.pop_front() else {
             return false;
         };
-        let own = match &send {
-            app::Send::Comment(id) => app.own.get(*id).cloned(),
+        let draft = match &send {
+            app::Send::Comment(id) => app.drafts.get(*id).cloned(),
             app::Send::Review { .. } => None,
         };
         let root = app.state.root.clone();
-        let (job, comment) = (send.clone(), own.as_ref().map(OwnComment::comment));
+        let (job, comment) = (send.clone(), draft.as_ref().map(Draft::comment));
         let (sender, result) = oneshot::channel();
         tokio::spawn(async move {
             let sent = match (&job, &comment) {
@@ -449,7 +445,7 @@ impl Session {
             WAKE.notify_one();
         });
         app.sending = true;
-        self.sending = Some((send, own, result));
+        self.sending = Some((send, draft, result));
         true
     }
 
@@ -560,11 +556,11 @@ async fn event_loop(
     // What waits for GitHub still goes, one at a time, and a comment GitHub refuses is
     // printed, as it would be gone otherwise.
     loop {
-        if let Some((error, own)) = session.take_sent(&mut app, true).await {
-            failed.push(match own {
-                Some(own) => format!(
+        if let Some((error, draft)) = session.take_sent(&mut app, true).await {
+            failed.push(match draft {
+                Some(draft) => format!(
                     "Could not send to GitHub: {error}. The comment was:\n{}",
-                    own.body
+                    draft.body
                 ),
                 None => format!("Could not send to GitHub: {error}."),
             });

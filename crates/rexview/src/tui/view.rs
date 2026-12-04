@@ -593,7 +593,7 @@ fn card_half(row: &Row, cells: usize) -> Vec<Span<'static>> {
         && !matches!(kind, CardLine::Author | CardLine::Question);
     let bar = Span::raw(CARD_BAR);
     let bar = match reference {
-        CommentRef::Own(_) => bar.yellow(),
+        CommentRef::Draft(_) => bar.yellow(),
         _ if agent => bar.cyan(),
         _ => bar.dim(),
     };
@@ -601,7 +601,7 @@ fn card_half(row: &Row, cells: usize) -> Vec<Span<'static>> {
     let plain = || Span::raw(fit(text, room).trim_end().to_owned());
     let mut spans = vec![bar];
     match kind {
-        CardLine::Author if matches!(reference, CommentRef::Own(_)) => {
+        CardLine::Author if matches!(reference, CommentRef::Draft(_)) => {
             spans.push(plain().bold().yellow())
         }
         CardLine::Author => spans.push(plain().bold()),
@@ -1226,7 +1226,7 @@ fn draw_hints(frame: &mut Frame, app: &App, area: Rect) {
     let send: &[(&[Action], &str)] = &[(&[Action::SendComments], "send comments")];
     let send = match app.focus == Focus::Diff
         && app.state.pull_request.is_none()
-        && app.own.written().next().is_some()
+        && app.drafts.written().next().is_some()
     {
         true => send,
         false => &[],
