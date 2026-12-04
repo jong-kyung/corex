@@ -1,15 +1,13 @@
 # Stage two: a version change landing on main releases that version. Start a release
-# with Prepare Release rather than by editing Cargo.toml by hand. Running this
-# workflow by hand releases the version on main when it has no tag yet, such as the
-# first release, and refuses any other branch. A version whose tag exists but which
-# crates.io or Homebrew lacks resumes there, after approval, without building again.
+# with Prepare Release rather than by editing Cargo.toml by hand. A run done again for
+# a version whose tag exists but which crates.io or Homebrew lacks resumes there, after
+# approval, without building again.
 name: Release
 
 on:
   push:
     branches: [main]
     paths: [Cargo.toml]
-  workflow_dispatch:
 
 permissions: {}
 
@@ -43,15 +41,8 @@ jobs:
         id: version
         env:
           BEFORE: ${{ github.event.before }}
-          EVENT: ${{ github.event_name }}
         run: |
           set -euo pipefail
-          # Every job builds and publishes the commit this run is for, so it must be
-          # main's, also when the run is started by hand from another branch.
-          if [ "$GITHUB_REF" != refs/heads/main ]; then
-            echo "::error::Release releases main, not $GITHUB_REF"
-            exit 1
-          fi
           read_version() { sed -n '/^\[workspace\.package\]/,/^\[/s/^version = "\(.*\)"/\1/p'; }
           version="$(read_version < Cargo.toml)"
           [ -n "$version" ] || { echo "::error::Cargo.toml has no workspace version"; exit 1; }
@@ -65,7 +56,7 @@ jobs:
           # A push releases a version change, not any edit of Cargo.toml. It compares
           # with what main held before the push rather than HEAD^, since one push can
           # carry several commits.
-          if [ "$EVENT" = push ] && [ -n "$BEFORE" ] && [ "$BEFORE" != 0000000000000000000000000000000000000000 ] \
+          if [ -n "$BEFORE" ] && [ "$BEFORE" != 0000000000000000000000000000000000000000 ] \
             && git fetch --no-tags --depth=1 origin "$BEFORE" 2>/dev/null; then
             previous="$(git show "$BEFORE:Cargo.toml" | read_version)"
             if [ "$previous" = "$version" ]; then
@@ -176,6 +167,7 @@ jobs:
       cancel-in-progress: false
       queue: max
     permissions:
+      actions: read # who approved the release, to review the formula
       contents: write # the tag and the GitHub release
       id-token: write # crates.io's trusted publishing
     env:
@@ -254,15 +246,42 @@ jobs:
             fi
           done
 
-      # Homebrew gets releases only, not prereleases.
-      - name: Update the Homebrew formula
+      # Homebrew gets releases only, not prereleases. The formula goes to the tap as a
+      # pull request from the tap's GitHub App, for whoever approved the release to
+      # review, since GitHub lets nobody review their own pull request.
+      - name: Find who approved the release
         if: needs.check.outputs.prerelease == 'false'
-        env:
-          TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+        id: approver
         run: |
           set -euo pipefail
+          login="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/approvals" \
+            --jq '[.[] | select(.state == "approved") | .user.login] | last // ""')"
+          echo "login=$login" >> "$GITHUB_OUTPUT"
+      - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        if: needs.check.outputs.prerelease == 'false'
+        id: tap-token
+        with:
+          client-id: ${{ vars.HOMEBREW_TAP_APP_CLIENT_ID }}
+          private-key: ${{ secrets.HOMEBREW_TAP_APP_PRIVATE_KEY }}
+          repositories: homebrew-tap
+          permission-contents: write
+          permission-pull-requests: write
+      - name: Propose the Homebrew formula
+        if: needs.check.outputs.prerelease == 'false'
+        env:
+          GH_TOKEN: ${{ steps.tap-token.outputs.token }}
+          APPROVER: ${{ steps.approver.outputs.login }}
+        run: |
+          set -euo pipefail
+          repo=jong-kyung/homebrew-tap
+          branch="rexview-$VERSION"
+          open="$(gh pr list --repo "$repo" --head "$branch" --state open --json url --jq '.[0].url // ""')"
+          if [ -n "$open" ]; then
+            echo "The formula for rexview $VERSION waits in $open."
+            exit 0
+          fi
           tap="$RUNNER_TEMP/homebrew-tap"
-          git clone "https://x-access-token:$TAP_TOKEN@github.com/jong-kyung/homebrew-tap.git" "$tap"
+          git clone "https://x-access-token:$GH_TOKEN@github.com/$repo.git" "$tap"
           # A release approved late doesn't take the formula back from a newer one.
           current="$(sed -n 's/^  version "\(.*\)"/\1/p' "$tap/Formula/rexview.rb" 2>/dev/null || true)"
           newest="$(printf '%s\n%s\n' "$current" "$VERSION" | sort -V | tail -n 1)"
@@ -282,5 +301,13 @@ jobs:
             echo "The formula already has rexview $VERSION."
             exit 0
           fi
+          git switch -c "$branch"
           git commit -m "rexview $VERSION"
-          git push origin HEAD
+          # The branch is the release's own, so one left by a closed pull request goes.
+          git push --force origin "$branch"
+          reviewer=()
+          if [ -n "$APPROVER" ]; then reviewer=(--reviewer "$APPROVER"); fi
+          gh pr create --repo "$repo" --base main --head "$branch" \
+            --title "rexview $VERSION" \
+            --body "Updates the formula to rexview $VERSION, released in https://github.com/$GITHUB_REPOSITORY/releases/tag/v$VERSION." \
+            "${reviewer[@]}"

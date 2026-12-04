@@ -85,7 +85,7 @@ jobs:
           cat > "$body" <<EOF
           This bumps rexview to $VERSION.
 
-          Merging it starts the release workflow, which runs CI and builds rexview for macOS and Linux on this commit, and then waits for approval in the release environment before it tags the release, publishes it on GitHub, and updates the Homebrew formula.
+          Merging it starts the release workflow, which runs CI and builds rexview for macOS and Linux on this commit, and then waits for approval in the release environment before it tags the release, publishes it on GitHub, and opens a pull request in the Homebrew tap for whoever approved it to review.
 
           GITHUB_TOKEN opened this pull request, so CI doesn't run on it. The release runs CI before anything is published.
           EOF
