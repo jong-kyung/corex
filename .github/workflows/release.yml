@@ -1,7 +1,5 @@
 # Stage two: a version change landing on main releases that version. Start a release
-# with Prepare Release rather than by editing Cargo.toml by hand. A run done again for
-# a version whose tag exists but which crates.io or Homebrew lacks resumes there, after
-# approval, without building again.
+# with Prepare Release rather than by editing Cargo.toml by hand.
 name: Release
 
 on:
@@ -56,7 +54,7 @@ jobs:
           # A push releases a version change, not any edit of Cargo.toml. It compares
           # with what main held before the push rather than HEAD^, since one push can
           # carry several commits.
-          if [ -n "$BEFORE" ] && [ "$BEFORE" != 0000000000000000000000000000000000000000 ] \
+          if [ "$BEFORE" != 0000000000000000000000000000000000000000 ] \
             && git fetch --no-tags --depth=1 origin "$BEFORE" 2>/dev/null; then
             previous="$(git show "$BEFORE:Cargo.toml" | read_version)"
             if [ "$previous" = "$version" ]; then
@@ -255,7 +253,7 @@ jobs:
         run: |
           set -euo pipefail
           login="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/approvals" \
-            --jq '[.[] | select(.state == "approved") | .user.login] | last // ""')"
+            --jq '[.[] | select(.state == "approved") | .user.login] | last // ""' || true)"
           echo "login=$login" >> "$GITHUB_OUTPUT"
       - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         if: needs.check.outputs.prerelease == 'false'
@@ -281,7 +279,8 @@ jobs:
             exit 0
           fi
           tap="$RUNNER_TEMP/homebrew-tap"
-          git clone "https://x-access-token:$GH_TOKEN@github.com/$repo.git" "$tap"
+          gh repo clone "$repo" "$tap" -- --depth 1
+          gh auth setup-git
           # A release approved late doesn't take the formula back from a newer one.
           current="$(sed -n 's/^  version "\(.*\)"/\1/p' "$tap/Formula/rexview.rb" 2>/dev/null || true)"
           newest="$(printf '%s\n%s\n' "$current" "$VERSION" | sort -V | tail -n 1)"
@@ -303,7 +302,6 @@ jobs:
           fi
           git switch -c "$branch"
           git commit -m "rexview $VERSION"
-          # The branch is the release's own, so one left by a closed pull request goes.
           git push --force origin "$branch"
           reviewer=()
           if [ -n "$APPROVER" ]; then reviewer=(--reviewer "$APPROVER"); fi
