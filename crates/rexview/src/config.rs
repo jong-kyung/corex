@@ -199,8 +199,6 @@ pub fn edit(text: &str, name: &str, value: Option<CstInputValue>) -> Result<Stri
     Ok(root.to_string())
 }
 
-/// Sets the keys of `action` in `keys`, where no value leaves it its default keys, and
-/// `keys` goes when nothing is left in it.
 pub fn edit_keys(text: &str, action: &str, value: Option<CstInputValue>) -> Result<String> {
     let root = CstRootNode::parse(text, &ParseOptions::default())
         .map_err(|error| anyhow::anyhow!("{error}"))?;
@@ -211,10 +209,8 @@ pub fn edit_keys(text: &str, action: &str, value: Option<CstInputValue>) -> Resu
     };
     if let Some(keys) = keys {
         set(&keys, action, value);
-        if keys.properties().is_empty()
-            && let Some(setting) = settings.get("keys")
-        {
-            setting.remove();
+        if keys.properties().is_empty() {
+            set(&settings, "keys", None);
         }
     }
     Ok(root.to_string())

@@ -142,7 +142,6 @@ impl From<Value> for CstInputValue {
     }
 }
 
-/// What a change is to: a setting on the screen, or an action's keys.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Setting {
     Row(Row),
@@ -153,32 +152,32 @@ impl Setting {
     fn value(self, config: &Config) -> Option<Value> {
         match self {
             Setting::Row(row) => row.value(config),
-            Setting::Keys(action) => keys_value(action, action.keys(&config.keys)),
+            Setting::Keys(action) => keys_change(action, action.keys(&config.keys)),
         }
     }
 }
 
-/// The most keys the screen gives an action.
 const MOST_KEYS: usize = 2;
 
-/// The keys the review takes itself, which no action can have.
 const FIXED_KEYS: [(&str, &str); 2] = [
     ("ctrl+c", "quit at once"),
     ("esc", "close a search, the comment box, or a question"),
 ];
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy)]
 enum Capture {
     Replace,
     Add,
 }
 
-/// A key pressed for one action that another has, waiting for y to move it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct Move {
-    label: String,
-    from: Action,
-    capture: Capture,
+/// What the list of keys waits for: a key to take, or y to move a key another action has.
+enum Pending {
+    Key(Capture),
+    Move {
+        label: String,
+        from: Action,
+        capture: Capture,
+    },
 }
 
 fn text(text: &str) -> Option<Value> {
@@ -201,10 +200,8 @@ struct Form {
     edits: Vec<(Setting, Option<Value>)>,
     confirming_discard: bool,
     row: usize,
-    /// The list of keys, when it is open, with the action under the cursor.
-    keys: Option<usize>,
-    capture: Option<Capture>,
-    moving: Option<Move>,
+    keys_cursor: Option<usize>,
+    pending: Option<Pending>,
     agent_available: bool,
     input: Option<String>,
     models: HashMap<Agent, Vec<String>>,
@@ -312,9 +309,8 @@ impl Form {
             edits: Vec::new(),
             confirming_discard: false,
             row: 0,
-            keys: None,
-            capture: None,
-            moving: None,
+            keys_cursor: None,
+            pending: None,
             agent_available: true,
             input: None,
             models: HashMap::new(),
@@ -453,13 +449,13 @@ impl Form {
             }
             return;
         }
-        let waiting = self.input.is_some() || self.capture.is_some() || self.moving.is_some();
+        let waiting = self.input.is_some() || self.pending.is_some();
         if control && key.code == KeyCode::Char('s') && !waiting {
             self.save();
             return;
         }
-        if let Some(at) = self.keys {
-            self.press_in_keys(Action::ALL[at], key);
+        if let Some(at) = self.keys_cursor {
+            self.press_in_keys(at, key);
             return;
         }
         let Some(&row) = ROWS.get(self.row) else {
@@ -504,7 +500,7 @@ impl Form {
     fn click(&mut self, column: u16, line: u16) {
         // shortcut: the list of keys takes no clicks, since it scrolls; map the click
         // through its scroll if readers reach for the mouse there.
-        if self.confirming_discard || self.input.is_some() || self.keys.is_some() {
+        if self.confirming_discard || self.input.is_some() || self.keys_cursor.is_some() {
             return;
         }
         let (column, line) = (usize::from(column), usize::from(line));
@@ -567,7 +563,7 @@ impl Form {
             KeyCode::Char('l') | KeyCode::Right => self.step(row, 1),
             KeyCode::Char('h') | KeyCode::Left => self.step(row, -1),
             KeyCode::Enter if row == Row::Keys => {
-                self.keys = Some(0);
+                self.keys_cursor = Some(0);
                 self.notice = None;
             }
             KeyCode::Enter if row.typed() => {
@@ -581,79 +577,84 @@ impl Form {
         }
     }
 
-    fn press_in_keys(&mut self, action: Action, key: KeyEvent) {
+    fn press_in_keys(&mut self, at: usize, key: KeyEvent) {
+        let action = Action::ALL[at];
         let control = key.modifiers.contains(KeyModifiers::CONTROL);
-        if let Some(moving) = self.moving.take() {
-            if key.code == KeyCode::Char('y') {
-                self.bind(action, moving.capture, moving.label, Some(moving.from));
+        match self.pending.take() {
+            Some(Pending::Move {
+                label,
+                from,
+                capture,
+            }) => {
+                if key.code == KeyCode::Char('y') {
+                    self.bind(action, capture, label, Some(from));
+                }
+                self.notice = None;
             }
-            self.notice = None;
-            return;
-        }
-        if let Some(capture) = self.capture.take() {
-            self.notice = None;
-            match (key.code, keys::label(key)) {
-                (KeyCode::Esc, _) => {}
-                (KeyCode::Char('c'), _) if control => {
-                    self.notice = Some(Notice::Failed("ctrl+c is fixed.".to_owned()));
-                }
-                (_, None) => {
-                    self.notice = Some(Notice::Failed("rexview can't take that key.".to_owned()));
-                }
-                (_, Some(label)) => match self.owner(key) {
-                    Some(from) if from != action => {
-                        self.moving = Some(Move {
-                            label,
-                            from,
-                            capture,
-                        })
+            Some(Pending::Key(capture)) => {
+                self.notice = None;
+                match (key.code, keys::label(key)) {
+                    (KeyCode::Esc, _) => {}
+                    (KeyCode::Char('c'), _) if control => {
+                        self.notice = Some(Notice::Failed("ctrl+c is fixed.".to_owned()));
                     }
-                    _ => self.bind(action, capture, label, None),
-                },
+                    (_, None) => {
+                        self.notice =
+                            Some(Notice::Failed("rexview can't take that key.".to_owned()));
+                    }
+                    (_, Some(label)) => match self.owner(key) {
+                        Some(from) if from != action => {
+                            self.pending = Some(Pending::Move {
+                                label,
+                                from,
+                                capture,
+                            })
+                        }
+                        _ => self.bind(action, capture, label, None),
+                    },
+                }
             }
-            return;
+            None => self.press_on_action(at, action, key),
         }
-        let at = self.keys.unwrap_or_default();
+    }
+
+    fn press_on_action(&mut self, at: usize, action: Action, key: KeyEvent) {
         let held = action.keys(&self.config.keys);
         self.notice = None;
         match key.code {
             KeyCode::Char('j') | KeyCode::Down => {
-                self.keys = Some((at + 1).min(Action::ALL.len() - 1))
+                self.keys_cursor = Some((at + 1).min(Action::ALL.len() - 1))
             }
-            KeyCode::Char('k') | KeyCode::Up => self.keys = Some(at.saturating_sub(1)),
-            KeyCode::Enter => self.capture = Some(Capture::Replace),
+            KeyCode::Char('k') | KeyCode::Up => self.keys_cursor = Some(at.saturating_sub(1)),
+            KeyCode::Enter => self.pending = Some(Pending::Key(Capture::Replace)),
             KeyCode::Char('a') if held.len() >= MOST_KEYS => {
                 self.notice = Some(Notice::Failed(format!(
                     "{} has {MOST_KEYS} keys; replace them with ⏎ or remove one with ⌫.",
                     action.name()
                 )));
             }
-            KeyCode::Char('a') => self.capture = Some(Capture::Add),
+            KeyCode::Char('a') => self.pending = Some(Pending::Key(Capture::Add)),
             KeyCode::Backspace => {
                 let left = held[..held.len().saturating_sub(1)].to_vec();
-                self.change(vec![(Setting::Keys(action), keys_value(action, left))]);
+                self.change(vec![(Setting::Keys(action), keys_change(action, left))]);
             }
             KeyCode::Char('r') => self.change(vec![(Setting::Keys(action), None)]),
-            // The editor writes the file itself, which would mix with changes not saved.
             KeyCode::Char('e') if self.changes() > 0 => {
                 self.notice = Some(Notice::Failed(
                     "Save or cancel the changes before editing the file.".to_owned(),
                 ));
             }
             KeyCode::Char('e') => self.edit_file = true,
-            KeyCode::Char('q') | KeyCode::Esc => self.keys = None,
-            KeyCode::Char('c') if control => self.quit = true,
+            KeyCode::Char('q') | KeyCode::Esc => self.keys_cursor = None,
+            KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => self.quit = true,
             _ => {}
         }
     }
 
-    /// The action that has the key now, if any.
     fn owner(&self, key: KeyEvent) -> Option<Action> {
         Keymap::new(&self.config.keys).ok()?.action(key)
     }
 
-    /// Gives `action` the key `label`, in place of its keys or beside them, and takes it
-    /// from the action `from` that has it.
     fn bind(&mut self, action: Action, capture: Capture, label: String, from: Option<Action>) {
         let mut held = match capture {
             Capture::Replace => Vec::new(),
@@ -662,14 +663,14 @@ impl Form {
         if !held.iter().any(|key| keys::same_key(key, &label)) {
             held.push(label.clone());
         }
-        let mut change = vec![(Setting::Keys(action), keys_value(action, held))];
+        let mut change = vec![(Setting::Keys(action), keys_change(action, held))];
         if let Some(from) = from {
             let left = from
                 .keys(&self.config.keys)
                 .into_iter()
                 .filter(|key| !keys::same_key(key, &label))
                 .collect();
-            change.push((Setting::Keys(from), keys_value(from, left)));
+            change.push((Setting::Keys(from), keys_change(from, left)));
         }
         self.change(change);
     }
@@ -731,13 +732,13 @@ impl Form {
     }
 }
 
-/// An action's keys as a change: none when they are its defaults.
-fn keys_value(action: Action, keys: Vec<String>) -> Option<Value> {
+fn keys_change(action: Action, keys: Vec<String>) -> Option<Value> {
     (keys != action.defaults()).then_some(Value::Keys(keys))
 }
 
 const ACTION_WIDTH: usize = 17;
 const KEYS_WIDTH: usize = 18;
+const FOOTER_LINES: usize = 3;
 
 fn draw_keys(frame: &mut Frame, form: &Form, at: usize) {
     let area = frame.area();
@@ -749,8 +750,9 @@ fn draw_keys(frame: &mut Frame, form: &Form, at: usize) {
         Line::default(),
     ];
     let room = usize::from(area.width).saturating_sub(3 + ACTION_WIDTH + KEYS_WIDTH + 4);
-    // The title above and a blank line, a notice, and the hints below.
-    let shown = usize::from(area.height).saturating_sub(5).max(1);
+    let shown = usize::from(area.height)
+        .saturating_sub(lines.len() + FOOTER_LINES)
+        .max(1);
     let rows = Action::ALL.len() + FIXED_KEYS.len();
     let first = (at + 1)
         .saturating_sub(shown)
@@ -761,7 +763,7 @@ fn draw_keys(frame: &mut Frame, form: &Form, at: usize) {
                 let selected = index == at;
                 let name = format!("{:<ACTION_WIDTH$}", action.name());
                 let held = action.keys(&form.config.keys).join(", ");
-                let held = format!("{:<KEYS_WIDTH$}", fit(&held, KEYS_WIDTH));
+                let held = fit(&held, KEYS_WIDTH);
                 let mut line = Line::from(vec![
                     Span::raw(if selected { " › " } else { "   " }),
                     if selected { name.bold() } else { name.into() },
@@ -788,38 +790,46 @@ fn draw_keys(frame: &mut Frame, form: &Form, at: usize) {
     }
     lines.push(Line::default());
     let action = Action::ALL[at].name();
-    lines.push(match (&form.moving, form.capture, &form.notice) {
-        (Some(moving), _, _) => Line::from(format!(
-            " {} is {}'s. Move it to {action}? y/n",
-            moving.label,
-            moving.from.name()
-        ))
-        .yellow(),
-        (None, Some(_), _) => Line::from(format!(" Press the key for {action}.")).yellow(),
-        _ if form.confirming_discard => {
-            Line::from(format!(" Discard {}? y/n", amount(form.changes()))).yellow()
-        }
-        (None, None, Some(Notice::Done(done))) => Line::from(format!(" {done}")).green(),
-        (None, None, Some(Notice::Failed(error))) => Line::from(format!(
-            " {}",
-            fit(error, usize::from(area.width).saturating_sub(2))
-        ))
-        .red(),
-        (None, None, None) => Line::default(),
-    });
-    let hints = match (&form.moving, form.capture) {
-        (Some(_), _) => "y move  n keep",
-        (None, Some(_)) => "esc stop",
-        (None, None) => {
-            "j/k move  ⏎ set  a add  ⌫ remove  r default  e edit file  esc back  ctrl+s save"
-        }
+    let (notice, hints) = match &form.pending {
+        Some(Pending::Move { label, from, .. }) => (
+            Line::from(format!(
+                " {label} is {}'s. Move it to {action}? y/n",
+                from.name()
+            ))
+            .yellow(),
+            "y move  n keep",
+        ),
+        Some(Pending::Key(_)) => (
+            Line::from(format!(" Press the key for {action}.")).yellow(),
+            "esc stop",
+        ),
+        None => (
+            notice_line(form, area.width),
+            "j/k move  ⏎ set  a add  ⌫ remove  r default  e edit file  esc back  ctrl+s save",
+        ),
     };
+    lines.push(notice);
     lines.push(Line::from(format!(" {hints}")).dim());
     frame.render_widget(Paragraph::new(lines), area);
 }
 
+fn notice_line(form: &Form, width: u16) -> Line<'static> {
+    match &form.notice {
+        _ if form.confirming_discard => {
+            Line::from(format!(" Discard {}? y/n", amount(form.changes()))).yellow()
+        }
+        Some(Notice::Done(done)) => Line::from(format!(" {done}")).green(),
+        Some(Notice::Failed(error)) => Line::from(format!(
+            " {}",
+            fit(error, usize::from(width).saturating_sub(2))
+        ))
+        .red(),
+        None => Line::default(),
+    }
+}
+
 fn draw(frame: &mut Frame, form: &Form) {
-    if let Some(at) = form.keys {
+    if let Some(at) = form.keys_cursor {
         draw_keys(frame, form, at);
         return;
     }
@@ -878,18 +888,7 @@ fn draw(frame: &mut Frame, form: &Form) {
     }
     lines.push(buttons);
     lines.push(Line::default());
-    lines.push(match &form.notice {
-        _ if form.confirming_discard => {
-            Line::from(format!(" Discard {}? y/n", amount(form.changes()))).yellow()
-        }
-        Some(Notice::Done(done)) => Line::from(format!(" {done}")).green(),
-        Some(Notice::Failed(error)) => Line::from(format!(
-            " {}",
-            fit(error, usize::from(area.width).saturating_sub(2))
-        ))
-        .red(),
-        None => Line::default(),
-    });
+    lines.push(notice_line(form, area.width));
     let hints = match (&form.input, ROWS.get(form.row)) {
         (Some(_), _) => "⏎ done  esc cancel  empty for the default",
         (None, Some(Row::Walkthrough)) => "j/k move  ←/→ change for the reviews Rex's key opens",
@@ -1127,55 +1126,61 @@ mod tests {
         assert_eq!(file(&form), broken);
     }
 
-    /// Opens the keys with `action` under the cursor.
-    fn keys_at(form: &mut Form, action: &str) {
+    fn keys_at(form: &mut Form, action: Action) {
         press(form, &format!("{}⏎", "j".repeat(ROWS.len() - 1)));
-        let at = Action::ALL
-            .iter()
-            .position(|kept| kept.name() == action)
-            .unwrap();
+        let at = Action::ALL.iter().position(|&kept| kept == action).unwrap();
         press(form, &"j".repeat(at));
     }
 
-    fn held(form: &Form, action: &str) -> Vec<String> {
-        let action = Action::ALL
-            .into_iter()
-            .find(|kept| kept.name() == action)
-            .unwrap();
+    fn held(form: &Form, action: Action) -> Vec<String> {
         action.keys(&config::parse(&file(form)).unwrap().keys)
     }
 
     #[test]
     fn a_key_pressed_for_an_action_is_saved_as_its_key() {
         let (_home, mut form) = form("{}");
-        keys_at(&mut form, "next_file");
+        keys_at(&mut form, Action::NextFile);
         press(&mut form, "⏎x");
         assert!(form.changed(Setting::Row(Row::Keys)));
-        assert_eq!(held(&form, "next_file"), ["n"]);
+        assert_eq!(held(&form, Action::NextFile), ["n"]);
         press(&mut form, "a");
         form.press(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::CONTROL));
         press(&mut form, "a");
-        assert_eq!(form.capture, None, "two keys are the most");
+        assert!(
+            matches!(&form.notice, Some(Notice::Failed(error)) if error.contains("has 2 keys")),
+            "{:?}",
+            form.notice
+        );
         press(&mut form, "^");
         assert!(form.quit);
-        assert_eq!(held(&form, "next_file"), ["x", "ctrl+x"]);
+        assert_eq!(held(&form, Action::NextFile), ["x", "ctrl+x"]);
     }
 
     #[test]
     fn a_key_another_action_has_moves_once_asked() {
         let (_home, mut form) = form("{}");
-        keys_at(&mut form, "next_file");
+        keys_at(&mut form, Action::NextFile);
         press(&mut form, "⏎jn");
         assert_eq!(form.changes(), 0);
         press(&mut form, "⏎jy^");
-        assert_eq!(held(&form, "next_file"), ["j"]);
-        assert_eq!(held(&form, "move_down"), ["down"]);
+        assert_eq!(held(&form, Action::NextFile), ["j"]);
+        assert_eq!(held(&form, Action::MoveDown), ["down"]);
+    }
+
+    #[test]
+    fn the_file_opens_in_the_editor_only_with_nothing_to_save() {
+        let (_home, mut form) = form("{}");
+        keys_at(&mut form, Action::Quit);
+        press(&mut form, "⌫e");
+        assert!(!form.edit_file);
+        press(&mut form, "re");
+        assert!(form.edit_file);
     }
 
     #[test]
     fn keys_go_back_to_their_defaults_and_ctrl_c_stays() {
         let (_home, mut form) = form(r#"{"keys": {"quit": ["x", "Q"]}}"#);
-        keys_at(&mut form, "quit");
+        keys_at(&mut form, Action::Quit);
         press(&mut form, "⌫");
         assert_eq!(form.changes(), 1);
         press(&mut form, "r");
@@ -1187,7 +1192,7 @@ mod tests {
             Some(Notice::Failed("ctrl+c is fixed.".to_owned()))
         );
         press(&mut form, "^");
-        assert_eq!(held(&form, "quit"), ["q"]);
+        assert_eq!(held(&form, Action::Quit), ["q"]);
         assert!(!file(&form).contains("keys"), "{}", file(&form));
     }
 
@@ -1195,7 +1200,7 @@ mod tests {
     fn draws_the_keys() {
         let (_home, mut form) = form(r#"{"keys": {"next_file": "x"}}"#);
         form.path = PathBuf::from("/home/me/.config/rexview/config.jsonc");
-        keys_at(&mut form, "next_file");
+        keys_at(&mut form, Action::NextFile);
         press(&mut form, "⏎");
         let mut terminal =
             ratatui::Terminal::new(ratatui::backend::TestBackend::new(90, 16)).unwrap();

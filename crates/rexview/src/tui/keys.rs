@@ -145,8 +145,6 @@ impl Action {
         self.spec().1.iter().map(|key| (*key).to_owned()).collect()
     }
 
-    /// Its keys as `overrides` lists them, or its defaults. Listing an action replaces all
-    /// of its default keys, as in herdr.
     pub fn keys(self, overrides: &HashMap<String, Binding>) -> Vec<String> {
         let keys = match overrides.get(self.name()) {
             None => return self.defaults(),
@@ -232,8 +230,6 @@ impl Keymap {
     }
 }
 
-/// How `keys` writes a pressed key, which reads back as the same key, or none for a key
-/// rexview can't bind.
 pub fn label(event: KeyEvent) -> Option<String> {
     let (code, modifiers) = normalize((event.code, event.modifiers));
     let name = match code {
@@ -274,7 +270,6 @@ pub fn label(event: KeyEvent) -> Option<String> {
             label.push_str(written);
         }
     }
-    // A letter says its Shift with its case, and shift+tab says it in its name.
     if modifiers.contains(KeyModifiers::SHIFT)
         && !matches!(code, KeyCode::Char(_) | KeyCode::BackTab)
     {
@@ -284,7 +279,6 @@ pub fn label(event: KeyEvent) -> Option<String> {
     Some(label)
 }
 
-/// Whether two keys as `keys` writes them are the same key, such as `G` and `shift+g`.
 pub fn same_key(one: &str, other: &str) -> bool {
     matches!((parse_key(one), parse_key(other)), (Ok(one), Ok(other)) if one == other)
 }
