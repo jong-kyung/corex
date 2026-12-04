@@ -61,12 +61,10 @@ A cursor marks one row of the diff, and the view follows it with a few rows to s
 | `pagedown`, `pageup` | Move a page down or up |
 | `g`, `G` | Jump to the top or the bottom |
 | `n`, `p` | Go to the next or previous file. In a walkthrough, go to the next or previous stop, which goes on into the next chapter |
-| `f` | Show only the files whose path has the typed letters in order, ignoring case. Enter keeps the filter and Esc clears it |
-| `/` | Find text in the paths and the changed lines, ignoring case. Only the files with matches show, folded ones open, and the bottom bar counts the lines with matches, such as `3/12`. Enter goes to the next line with matches, Shift+Enter or Alt+Enter to the previous one, and Esc closes the search with the cursor on the last one |
+| `/` | Find text in the paths and the changed lines, ignoring case, and in a walkthrough's prose too. In the file tree, only the files with matches show and folded ones open. The bottom bar counts the lines with matches, such as `3/12`. Enter goes to the next line with matches, Shift+Enter or Alt+Enter to the previous one, and Esc closes the search with the cursor on the last one |
 | `]`, `[` | Go to the next or previous hunk |
 | `h`, `l` | Scroll long lines left or right |
 | `s` | Move the cursor to the other side of a split diff |
-| `w` | Switch between the walkthrough and the file tree |
 | `tab` | Move the focus between the tree and the diff |
 | `,` | Change the [settings](#settings) |
 | `?` | Show every key |
@@ -76,7 +74,7 @@ The mouse wheel scrolls the view and keeps the cursor on screen, and a click mov
 
 ### Walkthroughs
 
-`rexview -w` asks an agent to write a walkthrough of what you review. Without a target it covers the local changes, or the last commit when there are none, and it works the same with any other target. The diff shows while the agent works, and the walkthrough replaces it when it is ready. `w` switches back to the file tree.
+`rexview -w` asks an agent to write a walkthrough of what you review. Without a target it covers the local changes, or the last commit when there are none, and it works the same with any other target. The diff shows while the agent works, and the walkthrough replaces it when it is ready.
 
 The agent is the one the settings choose, Codex, Claude Code, or `pi`. When they choose none, it is the first of those that is installed, in that order, or Codex when none is, and the one in use must be logged in. rexview looks for each on `PATH`, and for `codex` also inside Codex.app or ChatGPT.app. It sends the agent the diff with its tools turned off, or with Codex in a read-only sandbox, so the agent answers from the diff. These options change the agent for one run:
 
@@ -229,7 +227,7 @@ Key bindings go in the `keys` object of the same file. The format follows [herdr
 }
 ```
 
-A key is a character or a key name such as `enter`, `tab`, `down`, `pagedown`, or `f5`, with optional `ctrl`, `alt`, `shift`, or `cmd` modifiers joined by `+`. A capital letter means Shift. Press `?` in rexview to see every action and its keys, all of which can be rebound. A few keys stay fixed: Ctrl-C always quits, text being written takes Enter to finish, Shift+Enter or Alt+Enter for a new line, Esc to cancel, and Backspace to erase, the file filter takes Enter to keep it and Esc to clear it, the search takes Enter, Shift+Enter, Alt+Enter, and Esc, and any key other than `move_down` and `move_up` closes the help.
+A key is a character or a key name such as `enter`, `tab`, `down`, `pagedown`, or `f5`, with optional `ctrl`, `alt`, `shift`, or `cmd` modifiers joined by `+`. A capital letter means Shift. Press `?` in rexview to see every action and its keys, all of which can be rebound. A few keys stay fixed: Ctrl-C always quits, text being written takes Enter to finish, Shift+Enter or Alt+Enter for a new line, Esc to cancel, and Backspace to erase, the search takes Enter, Shift+Enter, Alt+Enter, and Esc, and any key other than `move_down` and `move_up` closes the help.
 
 ### Files and environment variables
 

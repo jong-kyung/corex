@@ -407,13 +407,6 @@ fn a_walkthrough_file_opens_the_walkthrough_view() {
 
     session.send(b"n");
     session.wait_for("Next: Support");
-    session.send(b"w");
-    session.wait_until("the file tree", |frame| {
-        frame
-            .lines()
-            .next()
-            .is_some_and(|top| top.contains("tree ·"))
-    });
     session.send(b"q");
     assert!(session.wait_exit().success());
 }

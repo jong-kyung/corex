@@ -1,12 +1,12 @@
 //! Finds text in the diff, as Codiff's search does: in each file's path and in every
-//! line of its hunks, ignoring case.
+//! line of its hunks, ignoring case, and in a walkthrough's prose too.
 
 use std::ops::Range;
 
 use rexview_core::hunks::LineKind;
 use rexview_core::repo::ChangedFile;
 
-use super::rows::{Hunk, Row, Rows, file_title};
+use super::rows::{Hunk, Row, Rows, card_title, file_title};
 
 #[derive(Debug, Default)]
 pub struct Search {
@@ -53,6 +53,11 @@ impl Search {
                 };
                 match shown {
                     Row::File(index) => take(&file_title(&files[*index]), false),
+                    Row::Card { file, section, .. } => {
+                        take(&card_title(&files[*file], *section), false)
+                    }
+                    // Prose shows without the backticks around its code spans.
+                    Row::Prose(text) => take(&text.replace('`', ""), false),
                     Row::Line(line) => take(&line.line.text, line.line.kind == LineKind::Deleted),
                     Row::Pair(old, new) => {
                         if let Some(old) = old

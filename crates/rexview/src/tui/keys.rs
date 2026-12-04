@@ -21,11 +21,9 @@ pub enum Action {
     Bottom,
     NextFile,
     PreviousFile,
-    FilterFiles,
     SearchDiffs,
     NextHunk,
     PreviousHunk,
-    ToggleView,
     ToggleViewed,
     ToggleCollapse,
     Refresh,
@@ -45,7 +43,7 @@ pub enum Action {
 }
 
 impl Action {
-    pub const ALL: [Action; 33] = [
+    pub const ALL: [Action; 31] = [
         Action::MoveDown,
         Action::MoveUp,
         Action::ScrollLeft,
@@ -58,11 +56,9 @@ impl Action {
         Action::Bottom,
         Action::NextFile,
         Action::PreviousFile,
-        Action::FilterFiles,
         Action::SearchDiffs,
         Action::NextHunk,
         Action::PreviousHunk,
-        Action::ToggleView,
         Action::ToggleViewed,
         Action::ToggleCollapse,
         Action::Refresh,
@@ -108,15 +104,9 @@ impl Action {
                 &["p"],
                 "previous file, or stop in a walkthrough",
             ),
-            Action::FilterFiles => (
-                "filter_files",
-                &["f"],
-                "show only the files whose path matches",
-            ),
             Action::SearchDiffs => ("search_diffs", &["/"], "find text in the diffs"),
             Action::NextHunk => ("next_hunk", &["]"], "next hunk"),
             Action::PreviousHunk => ("previous_hunk", &["["], "previous hunk"),
-            Action::ToggleView => ("toggle_view", &["w"], "switch walkthrough and file tree"),
             Action::ToggleViewed => (
                 "toggle_viewed",
                 &["v"],

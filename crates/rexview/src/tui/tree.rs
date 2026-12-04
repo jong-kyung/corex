@@ -21,17 +21,6 @@ struct Node<'a> {
     files: Vec<(usize, &'a str)>,
 }
 
-/// Whether `path` passes the file filter `query`, as Codiff's does: the query's letters
-/// in order, ignoring case and the spaces around it.
-pub fn passes(path: &str, query: &str) -> bool {
-    let mut rest = path.chars().flat_map(char::to_lowercase);
-    query
-        .trim()
-        .chars()
-        .flat_map(char::to_lowercase)
-        .all(|letter| rest.any(|other| other == letter))
-}
-
 /// Lists the directories and the files that `shown` keeps, in review order. A chain of
 /// directories that only holds one directory shares a row, as in `crates/rexview/src/`,
 /// so deep paths keep their names.
@@ -135,9 +124,7 @@ mod tests {
                 "README.md"
             ]
         );
-        let shown: Vec<bool> = paths.iter().map(|path| passes(path, " CoreB ")).collect();
-        assert_eq!(shown, [false, true, false, false, false]);
-        assert!(!passes("ab", "ba"), "the letters go in order");
+        let shown = [false, true, false, false, false];
         assert_eq!(
             build(&files, &shown),
             [
