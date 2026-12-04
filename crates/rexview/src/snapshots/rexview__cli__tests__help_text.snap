@@ -13,6 +13,7 @@ Options:
   -w, --walkthrough              Start an LLM walkthrough; use HEAD when there are no local changes
       --walkthrough-file <PATH>  Open a pre-authored narrative walkthrough JSON file
       --check                    Check that the walkthrough file fits the diff, and exit
+      --here                     Open in this terminal, rather than in a pane of its own when run in Rex
       --walkthrough-guide        Print how to write a walkthrough file, with its JSON schema, and exit
       --agent <AGENT>            Override the agent backend for this session [possible values: codex, claude, pi]
       --model <MODEL>            Override the model for the selected agent backend

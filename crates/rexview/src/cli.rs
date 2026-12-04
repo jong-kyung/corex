@@ -9,6 +9,9 @@ use crate::agent::Agent;
 #[command(
     name = "rexview",
     version,
+    // An option given again, such as by Rex's settings and then the words typed, takes
+    // its last value.
+    args_override_self = true,
     after_help = "\
 Commands:
   install                      Open rexview from Rex with shift+cmd+r, and offer the
@@ -38,6 +41,10 @@ pub struct Cli {
     /// Check that the walkthrough file fits the diff, and exit.
     #[arg(long, requires = "walkthrough_file")]
     pub check: bool,
+
+    /// Open in this terminal, rather than in a pane of its own when run in Rex.
+    #[arg(long)]
+    pub here: bool,
 
     /// The Rex block rexview was opened from, which takes its comments when an agent runs
     /// there. Rex's actions pass it.

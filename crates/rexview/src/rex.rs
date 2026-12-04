@@ -43,6 +43,46 @@ pub fn send(to: &AgentTerminal, text: &str) -> Result<()> {
     Ok(())
 }
 
+/// The Rex block this rexview runs in, when it runs in Rex.
+pub fn own_block() -> Option<String> {
+    std::env::var("REX_BLOCK")
+        .ok()
+        .filter(|block| !block.is_empty())
+}
+
+pub fn open_review(cwd: &Path) -> Result<()> {
+    let args: Option<Vec<String>> = std::env::args_os()
+        .skip(1)
+        .map(|arg| arg.into_string().ok())
+        .collect();
+    let Some(args) = args else {
+        bail!("an argument isn't UTF-8");
+    };
+    let target: Vec<String> = args.iter().map(|arg| shell_quote(arg)).collect();
+    let status = Command::new(program())
+        .args(["do", "rexview_open", "--timeout", "10s"])
+        .arg(format!("target={}", target.join(" ")))
+        .arg(format!("cwd={}", cwd.display()))
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()?;
+    if !status.success() {
+        bail!("Rex couldn't open rexview");
+    }
+    Ok(())
+}
+
+/// `word` as the action reads it with a shell's rules.
+fn shell_quote(word: &str) -> String {
+    let plain = |c: char| c.is_ascii_alphanumeric() || "-_./:=@%+,#".contains(c);
+    if !word.is_empty() && word.chars().all(plain) {
+        word.to_owned()
+    } else {
+        format!("'{}'", word.replace('\'', "'\\''"))
+    }
+}
+
 pub fn open_settings(path: &Path) -> Result<()> {
     #[derive(Deserialize)]
     struct Shown {

@@ -76,7 +76,20 @@ async fn run(cli: Cli) -> Result<()> {
         print!("{}", include_str!("walkthrough-guide.md"));
         return Ok(());
     }
-    let target = parse_target(&cli.target, &std::env::current_dir()?).await?;
+    // Run in a terminal of Rex, the review opens in a pane of its own, as Rex's action
+    // opens it, and this terminal is free again. A pane the action opened says so with
+    // --here, or with --from-block from an older action, and a Rex without the action
+    // leaves the review here.
+    let cwd = std::env::current_dir()?;
+    if rex::own_block().is_some()
+        && !cli.here
+        && !cli.check
+        && cli.from_block.is_none()
+        && rex::open_review(&cwd).is_ok()
+    {
+        return Ok(());
+    }
+    let target = parse_target(&cli.target, &cwd).await?;
     let location = config::location();
     let config = location
         .as_deref()

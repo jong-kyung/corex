@@ -95,12 +95,13 @@ local function without_walkthrough_flag(args, words)
 end
 
 local function open(ctx, opts, words)
-  local cwd
-  if ctx.block_id ~= nil then
+  local cwd = opts.cwd
+  if cwd == nil and ctx.block_id ~= nil then
     local p = process(ctx.block_id)
     cwd = (p.foreground or {}).cwd or (p.child or {}).cwd
   end
-  local command = { BIN }
+  -- rexview opens in this pane rather than asking for another.
+  local command = { BIN, "--here" }
   -- The block rexview is opened from, such as an agent's, takes its comments.
   if ctx.block_id ~= nil then
     table.insert(command, "--from-block")
@@ -152,7 +153,7 @@ return function(settings)
   local key = settings.key
   if key == nil then key = "shift+cmd+r" end
   local opts = {
-    placement = settings.placement or "overlay",
+    placement = settings.placement or "zoomed",
     direction = settings.direction or "right",
     args = settings.args or {},
   }
@@ -173,7 +174,7 @@ return function(settings)
   local function opts_for(args)
     local placement = args.placement or opts.placement
     check_placement(placement)
-    return { placement = placement, direction = opts.direction, args = opts.args }
+    return { placement = placement, direction = opts.direction, args = opts.args, cwd = args.cwd }
   end
 
   rex.action{
@@ -207,7 +208,7 @@ return function(settings)
     description = "Review changes, in place of a review rexview already shows",
     category = "rexview",
     keywords = "diff review git pull request walkthrough agent",
-    args = { placement = "string?", target = "string?" },
+    args = { placement = "string?", target = "string?", cwd = "string?" },
     run = function(ctx, args)
       local options = opts_for(args)
       local target = words(args.target or "")

@@ -133,13 +133,10 @@ pub async fn run(
             app.can_regenerate = matches!(narrative, Narrative::Agent(_));
             app.comments_prefix = config.review_comments_prefix.clone();
             app.author = author(&app.state.root).await;
-            app.in_rex = std::env::var("REX_BLOCK")
-                .ok()
-                .filter(|own| !own.is_empty())
-                .map(|own| app::InRex {
-                    own,
-                    from: from_block,
-                });
+            app.in_rex = crate::rex::own_block().map(|own| app::InRex {
+                own,
+                from: from_block,
+            });
             app.agent = settings.label();
             let mut session = Session {
                 watcher,
