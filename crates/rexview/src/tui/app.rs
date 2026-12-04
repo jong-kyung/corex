@@ -1082,8 +1082,10 @@ impl App {
         };
         self.cursor_old = self.style == DiffStyle::Split && found.old_side;
         self.move_cursor(found.row);
-        // A match in a walkthrough's prose, which the cursor can't rest on, shows too.
+        // A match in a walkthrough's prose, which the cursor can't rest on, shows too, and
+        // the cursor stays off the screen when the prose is taller than it.
         self.reveal_row(found.row);
+        self.cursor_away = !(self.scroll..self.scroll + self.page()).contains(&self.cursor);
         self.scroll_to_found(&found);
     }
 

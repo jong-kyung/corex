@@ -1791,7 +1791,7 @@ fn a_range_whose_first_line_left_its_hunk_shows_once_as_outdated() {
 /// A walkthrough whose second stop has prose taller than a short screen.
 fn long_prose_app() -> App {
     let state = review();
-    let prose = "A stop with a lot to say. ".repeat(120);
+    let prose = format!("It begins. {}", "A stop with a lot to say. ".repeat(120));
     let input = serde_json::json!({ "chapters": [{ "id": "c", "stops": [
         { "hunkIds": ["src/main.rs:unstaged:h1"], "prose": "Short." },
         { "hunkIds": ["README.md:unstaged:h1"], "prose": prose }
@@ -2673,6 +2673,21 @@ fn a_match_in_a_walkthroughs_prose_is_set_apart_beside_its_code_span() {
         );
     }
     assert_eq!(buffer[(x + 4, y as u16)].bg, ratatui::style::Color::Reset);
+}
+
+#[test]
+fn a_match_in_prose_taller_than_the_screen_stays_in_view() {
+    let mut app = long_prose_app();
+    render(&mut app, 110, 10);
+    search(&mut app, "begins");
+    let screen = render(&mut app, 110, 10);
+    assert!(
+        screen
+            .lines()
+            .filter(|line| !line.contains("Find in diffs"))
+            .any(|line| line.contains("It begins.")),
+        "{screen}"
+    );
 }
 
 #[test]
