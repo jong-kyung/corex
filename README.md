@@ -80,7 +80,7 @@ The mouse wheel scrolls the view and keeps the cursor on screen, and a click mov
 
 A review that Rex's key or Toggle rexview opens gets a walkthrough without `-w`, unless the `walkthrough` setting is `false` or no agent is installed.
 
-The agent is the one the settings choose, Codex, Claude Code, or `pi`. When they choose none, it is the first of those that is installed, in that order, or Codex when none is, and the one in use must be logged in. rexview looks for each on `PATH`, and for `codex` also inside Codex.app or ChatGPT.app. It sends the agent the diff with its tools turned off, or with Codex in a read-only sandbox, so the agent answers from the diff. These options change the agent for one run:
+The agent is the one the settings choose, Codex, Claude Code, or `pi`. When they choose none, it is the first of those that is installed, in that order, or Codex when none is, and the one in use must be logged in. rexview looks for each on `PATH`, for `codex` also inside Codex.app or ChatGPT.app, and for `pi` also in `~/.pi/agent/bin`, or the `bin` of `PI_CODING_AGENT_DIR`, where Pi's installer puts it. It sends the agent the diff with its tools turned off, or with Codex in a read-only sandbox, so the agent answers from the diff. These options change the agent for one run:
 
 | Option | What it does |
 | --- | --- |

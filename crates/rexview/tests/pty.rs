@@ -466,6 +466,39 @@ fn fake_claude(body: &str) -> TempDir {
     dir
 }
 
+#[test]
+fn pi_is_found_where_its_installer_put_it_off_the_path() {
+    let repo = review();
+    let pi_home = TempDir::new().unwrap();
+    std::fs::create_dir(pi_home.path().join("bin")).unwrap();
+    let pi = pi_home.path().join("bin/pi");
+    std::fs::write(
+        &pi,
+        format!(
+            "#!/bin/sh\ntouch '{}'\nexit 1\n",
+            pi_home.path().join("ran").display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&pi, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    // A login shell's PATH, as Rex gives a pane, which lacks Pi's own directory.
+    let env = [
+        ("PATH", "/usr/bin:/bin:/usr/sbin:/sbin"),
+        ("PI_CODING_AGENT_DIR", pi_home.path().to_str().unwrap()),
+    ];
+    let mut session = Session::start_with(
+        &repo,
+        &["-w"],
+        Some(r#""agent": "pi""#),
+        &TempDir::new().unwrap(),
+        &env,
+    );
+    session.wait_for("Walkthrough failed");
+    assert!(pi_home.path().join("ran").exists());
+    session.send(b"q");
+    assert!(session.wait_exit().success());
+}
+
 /// The pid a program writes to `path`, once it has.
 fn written_pid(path: &std::path::Path) -> String {
     let started = Instant::now();

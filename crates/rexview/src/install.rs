@@ -53,7 +53,7 @@ fn installed_in_rex() -> Result<bool> {
     Ok(read(&beside(&init_path()?, ACTION))?.starts_with(ACTION_MARK))
 }
 
-fn env_or_home(variable: &str, default: &str) -> Option<PathBuf> {
+pub(crate) fn env_or_home(variable: &str, default: &str) -> Option<PathBuf> {
     std::env::var_os(variable)
         .filter(|directory| !directory.is_empty())
         .map(PathBuf::from)
