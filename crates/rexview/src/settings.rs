@@ -367,12 +367,17 @@ impl Form {
     }
 
     fn press(&mut self, key: KeyEvent) {
+        let control = key.modifiers.contains(KeyModifiers::CONTROL);
         if self.confirming_discard {
             match key.code {
                 KeyCode::Char('y') => self.quit = true,
                 KeyCode::Char('n') | KeyCode::Esc => self.confirming_discard = false,
                 _ => {}
             }
+            return;
+        }
+        if control && key.code == KeyCode::Char('s') && self.input.is_none() {
+            self.save();
             return;
         }
         let Some(&row) = ROWS.get(self.row) else {
@@ -616,7 +621,7 @@ fn draw(frame: &mut Frame, form: &Form) {
     };
     let hints = match form.input {
         Some(_) => hints.to_owned(),
-        None => format!("{hints}  esc cancel"),
+        None => format!("{hints}  ctrl+s save  esc cancel"),
     };
     lines.push(Line::from(format!(" {hints}")).dim());
     frame.render_widget(Paragraph::new(lines), area);
@@ -639,15 +644,11 @@ mod tests {
 
     fn press(form: &mut Form, keys: &str) {
         for key in keys.chars() {
-            if key == '^' {
-                // Down to Save and press it.
-                press(form, &format!("{}k⏎", "j".repeat(CANCEL)));
-                continue;
-            }
             let (code, modifiers) = match key {
                 '⏎' => (KeyCode::Enter, KeyModifiers::NONE),
                 '⌫' => (KeyCode::Backspace, KeyModifiers::NONE),
                 '⎋' => (KeyCode::Esc, KeyModifiers::NONE),
+                '^' => (KeyCode::Char('s'), KeyModifiers::CONTROL),
                 key => (KeyCode::Char(key), KeyModifiers::NONE),
             };
             form.press(KeyEvent::new(code, modifiers));
