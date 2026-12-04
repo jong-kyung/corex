@@ -1,11 +1,11 @@
 use std::collections::HashMap;
+use std::io::stdout;
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::Duration;
 
 use anyhow::{Context, Result};
 use jsonc_parser::cst::CstInputValue;
-use std::io::stdout;
 
 use ratatui::crossterm::event::{
     self, DisableMouseCapture, EnableMouseCapture, Event, KeyCode, KeyEvent, KeyEventKind,
@@ -51,11 +51,15 @@ const ROWS: [Row; 9] = [
 
 const LABEL_WIDTH: usize = 20;
 
-/// Save and Cancel under the settings, each with the column it starts at.
+const SAVE: usize = ROWS.len();
+const CANCEL: usize = ROWS.len() + 1;
+
 const BUTTONS: [(&str, usize); 2] = [("[ Save ]", 3), ("[ Cancel ]", 13)];
 
-/// The line the buttons are on: under the title, a blank line, the settings, and another.
-const BUTTONS_LINE: usize = 2 + ROWS.len() + 1;
+/// The line of the first setting, under the title and a blank line, and the line of the
+/// buttons, under the settings and another.
+const FIRST_LINE: usize = 2;
+const BUTTONS_LINE: usize = FIRST_LINE + ROWS.len() + 1;
 
 fn amount(changes: usize) -> String {
     match changes {
@@ -96,6 +100,22 @@ impl Row {
     fn typed(self) -> bool {
         matches!(self, Row::Model | Row::Prompt | Row::Heading)
     }
+
+    fn value(self, config: &Config) -> Option<Value> {
+        match self {
+            Row::DiffStyle => (config.diff_style != DiffStyle::default())
+                .then(|| Value::Text(config.diff_style.name().to_owned())),
+            Row::Whitespace => config.show_whitespace.then_some(Value::Flag(true)),
+            Row::Theme => (config.theme != Theme::default())
+                .then(|| Value::Text(config.theme.name().to_owned())),
+            Row::Agent => config.agent.and_then(|agent| text(agent.name())),
+            Row::Model => config.model.as_deref().and_then(text),
+            Row::Effort => config.effort.as_deref().and_then(text),
+            Row::Prompt => config.walkthrough_prompt.as_deref().and_then(text),
+            Row::Heading => config.review_comments_prefix.as_deref().and_then(text),
+            Row::Keys => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -127,14 +147,11 @@ enum Notice {
 
 struct Form {
     path: PathBuf,
-    /// The settings as the file has them, and as they are with the changes not saved.
+    /// The settings as the file has them, and with the changes not saved yet.
     saved: Config,
     config: Config,
-    /// The changes not saved yet, by setting, which saving makes to the file as it is then.
     edits: Vec<(&'static str, Option<Value>)>,
-    /// Whether Cancel asks before dropping the changes.
-    discarding: bool,
-    /// A setting's row, or past the last one, Save and then Cancel.
+    confirming_discard: bool,
     row: usize,
     input: Option<String>,
     models: HashMap<Agent, Vec<String>>,
@@ -152,12 +169,22 @@ pub fn run(path: Option<PathBuf>) -> Result<()> {
     config::write_template(&path)?;
     let mut form = Form::open(path, Agent::first_available(agent::available));
     let models = list_models();
-    let mut terminal = ratatui::try_init()?;
-    execute!(stdout(), EnableMouseCapture)?;
+    let mut terminal = init()?;
     let shown = show(&mut terminal, &mut form, &models);
+    restore();
+    shown
+}
+
+/// The terminal for the screen, which takes clicks too.
+fn init() -> Result<DefaultTerminal> {
+    let terminal = ratatui::try_init()?;
+    execute!(stdout(), EnableMouseCapture)?;
+    Ok(terminal)
+}
+
+fn restore() {
     let _ = execute!(stdout(), DisableMouseCapture);
     ratatui::restore();
-    shown
 }
 
 fn list_models() -> Receiver<(Agent, Vec<String>)> {
@@ -197,23 +224,26 @@ fn show(
         }
         // Keys are waited for in turns while the models are still being listed.
         if !listing || event::poll(Duration::from_millis(100))? {
-            // A resize redraws too.
-            changed = true;
-            match event::read()? {
-                Event::Key(key) if key.kind == KeyEventKind::Press => form.press(key),
-                Event::Mouse(mouse) if mouse.kind == MouseEventKind::Down(MouseButton::Left) => {
-                    form.click(mouse.column, mouse.row)
+            // Moving the mouse changes nothing on screen.
+            changed = match event::read()? {
+                Event::Key(key) if key.kind == KeyEventKind::Press => {
+                    form.press(key);
+                    true
                 }
-                _ => {}
-            }
+                Event::Mouse(mouse) if mouse.kind == MouseEventKind::Down(MouseButton::Left) => {
+                    form.click(mouse.column, mouse.row);
+                    true
+                }
+                Event::Resize(..) => true,
+                _ => false,
+            };
         }
         if std::mem::take(&mut form.edit_file) {
-            let _ = execute!(stdout(), DisableMouseCapture);
-            ratatui::restore();
+            restore();
             let edited = crate::editor::edit(&form.path);
-            *terminal = ratatui::try_init()?;
-            execute!(stdout(), EnableMouseCapture)?;
+            *terminal = init()?;
             form.reread(edited);
+            changed = true;
         }
     }
     Ok(())
@@ -226,7 +256,7 @@ impl Form {
             saved: Config::default(),
             config: Config::default(),
             edits: Vec::new(),
-            discarding: false,
+            confirming_discard: false,
             row: 0,
             input: None,
             models: HashMap::new(),
@@ -242,21 +272,23 @@ impl Form {
         form
     }
 
-    /// Takes the file as the reader's editor left it.
     fn reread(&mut self, edited: Result<()>) {
         self.notice = Some(match edited.and_then(|()| config::load(&self.path)) {
             Ok(config) => {
                 (self.saved, self.config) = (config.clone(), config);
+                self.edits.clear();
                 Notice::Done("Read config.jsonc.".to_owned())
             }
             Err(error) => Notice::Failed(format!("{error:#}")),
         });
     }
 
+    fn changed(&self, row: Row) -> bool {
+        row.value(&self.saved) != row.value(&self.config)
+    }
+
     fn changes(&self) -> usize {
-        ROWS.iter()
-            .filter(|&&row| value_of(&self.saved, row) != value_of(&self.config, row))
-            .count()
+        ROWS.iter().filter(|&&row| self.changed(row)).count()
     }
 
     fn agent(&self) -> Agent {
@@ -299,7 +331,8 @@ impl Form {
                     Some(model) => format!("default, {model}"),
                     None => format!("{}'s default", agent.label()),
                 };
-                // The models rexview knows come first, then any more the CLI lists.
+                // A model typed in comes first, then the ones rexview knows and any more the
+                // CLI lists.
                 let listed = self
                     .models
                     .get(&agent)
@@ -330,15 +363,15 @@ impl Form {
     }
 
     fn value(&self, row: Row) -> Option<Value> {
-        value_of(&self.config, row)
+        row.value(&self.config)
     }
 
     fn press(&mut self, key: KeyEvent) {
         let control = key.modifiers.contains(KeyModifiers::CONTROL);
-        if self.discarding {
+        if self.confirming_discard {
             match key.code {
                 KeyCode::Char('y') => self.quit = true,
-                KeyCode::Char('n') | KeyCode::Esc => self.discarding = false,
+                KeyCode::Char('n') | KeyCode::Esc => self.confirming_discard = false,
                 _ => {}
             }
             return;
@@ -349,20 +382,19 @@ impl Form {
         }
         let Some(&row) = ROWS.get(self.row) else {
             match key.code {
-                KeyCode::Enter if self.row == ROWS.len() => self.save(),
+                KeyCode::Enter if self.row == SAVE => self.save(),
                 KeyCode::Enter => self.cancel(),
-                _ => self.move_by(key),
+                _ => self.navigate(key),
             }
             return;
         };
         self.press_on(row, key);
     }
 
-    fn move_by(&mut self, key: KeyEvent) {
-        let last = ROWS.len() + 1;
+    fn navigate(&mut self, key: KeyEvent) {
         match key.code {
             KeyCode::Char('j') | KeyCode::Down | KeyCode::Tab => {
-                self.row = (self.row + 1).min(last)
+                self.row = (self.row + 1).min(CANCEL)
             }
             KeyCode::Char('k') | KeyCode::Up | KeyCode::BackTab => {
                 self.row = self.row.saturating_sub(1)
@@ -373,81 +405,61 @@ impl Form {
         }
     }
 
-    /// Saves the changes and closes, unless the file then has an error, which stays to
-    /// read.
     fn save(&mut self) {
-        if self.edits.is_empty() {
+        if self.changes() == 0 {
             self.quit = true;
             return;
         }
-        match self.apply(&self.edits, true) {
-            Ok(_) => self.quit = true,
+        let written = self
+            .apply(&self.edits)
+            .and_then(|(_, text)| crate::install::write(&self.path, &text));
+        match written {
+            Ok(()) => self.quit = true,
             Err(error) => self.notice = Some(Notice::Failed(format!("{error:#}"))),
         }
     }
 
-    /// Takes a click: on a setting, which it selects, or on a button, which it presses.
     fn click(&mut self, column: u16, line: u16) {
+        if self.confirming_discard || self.input.is_some() {
+            return;
+        }
         let (column, line) = (usize::from(column), usize::from(line));
-        if let Some(row) = line.checked_sub(2).filter(|row| *row < ROWS.len()) {
+        if let Some(row) = line.checked_sub(FIRST_LINE).filter(|row| *row < ROWS.len()) {
             self.row = row;
             return;
         }
-        if line != BUTTONS_LINE || self.discarding || self.input.is_some() {
+        if line != BUTTONS_LINE {
             return;
         }
         for (index, (button, at)) in BUTTONS.iter().enumerate() {
             if (*at..at + width(button)).contains(&column) {
-                match index {
-                    0 => self.save(),
+                match SAVE + index {
+                    SAVE => self.save(),
                     _ => self.cancel(),
                 }
             }
         }
     }
 
-    /// Closes, asking first when there are changes to drop.
     fn cancel(&mut self) {
         match self.changes() {
             0 => self.quit = true,
-            _ => self.discarding = true,
+            _ => self.confirming_discard = true,
         }
     }
 
-    /// The settings the edits make of the file as it is now, written there when `write`
-    /// is set, when rexview takes them.
-    fn apply(&self, edits: &[(&str, Option<Value>)], write: bool) -> Result<Config> {
+    /// The settings the edits make of the file as it is now, and its text with them, when
+    /// rexview takes them.
+    fn apply(&self, edits: &[(&str, Option<Value>)]) -> Result<(Config, String)> {
         let text = crate::install::read(&self.path)?;
         let text = edits.iter().try_fold(text, |text, (setting, value)| {
             config::edit(&text, setting, value.clone().map(Into::into))
         })?;
         let config = config::parse(&text).context("config.jsonc has an error")?;
         config.agent_settings(None, None, None, |agent| agent == self.fallback)?;
-        if write {
-            crate::install::write(&self.path, &text)?;
-        }
-        Ok(config)
+        Ok((config, text))
     }
-}
 
-fn value_of(config: &Config, row: Row) -> Option<Value> {
-    match row {
-        Row::DiffStyle => (config.diff_style != DiffStyle::default())
-            .then(|| Value::Text(config.diff_style.name().to_owned())),
-        Row::Whitespace => config.show_whitespace.then_some(Value::Flag(true)),
-        Row::Theme => {
-            (config.theme != Theme::default()).then(|| Value::Text(config.theme.name().to_owned()))
-        }
-        Row::Agent => config.agent.and_then(|agent| text(agent.name())),
-        Row::Model => config.model.as_deref().and_then(text),
-        Row::Effort => config.effort.as_deref().and_then(text),
-        Row::Prompt => config.walkthrough_prompt.as_deref().and_then(text),
-        Row::Heading => config.review_comments_prefix.as_deref().and_then(text),
-        Row::Keys => None,
-    }
-}
-
-impl Form {
     fn press_on(&mut self, row: Row, key: KeyEvent) {
         if let Some(input) = &mut self.input {
             match key.code {
@@ -479,7 +491,7 @@ impl Form {
                 });
             }
             KeyCode::Enter => self.step(row, 1),
-            _ => self.move_by(key),
+            _ => self.navigate(key),
         }
     }
 
@@ -497,7 +509,6 @@ impl Form {
         self.set(row, choices[next].1.clone());
     }
 
-    /// Changes the setting on screen, for Save to write.
     fn set(&mut self, row: Row, value: Option<Value>) {
         let mut edits = self.edits.clone();
         let mut change = vec![(row.setting(), value)];
@@ -508,8 +519,8 @@ impl Form {
             edits.retain(|(kept, _)| *kept != setting);
             edits.push((setting, value));
         }
-        match self.apply(&edits, false) {
-            Ok(config) => {
+        match self.apply(&edits) {
+            Ok((config, _)) => {
                 self.config = config;
                 self.edits = edits;
                 self.notice = None;
@@ -545,7 +556,7 @@ fn draw(frame: &mut Frame, form: &Form) {
     let mut cursor = None;
     for (index, row) in ROWS.iter().enumerate() {
         let selected = index == form.row;
-        let changed = value_of(&form.saved, *row) != value_of(&form.config, *row);
+        let changed = form.changed(*row);
         let label = format!("{:<LABEL_WIDTH$}", row.label());
         let mut line = Line::from(vec![
             Span::raw(if selected { " › " } else { "   " }),
@@ -581,7 +592,7 @@ fn draw(frame: &mut Frame, form: &Form) {
     for (index, (button, at)) in BUTTONS.iter().enumerate() {
         buttons.push_span(Span::raw(" ".repeat(at - buttons.width())));
         let span = Span::raw(*button);
-        buttons.push_span(match form.row == ROWS.len() + index {
+        buttons.push_span(match form.row == SAVE + index {
             true => span.reversed(),
             false => span,
         });
@@ -589,7 +600,7 @@ fn draw(frame: &mut Frame, form: &Form) {
     lines.push(buttons);
     lines.push(Line::default());
     lines.push(match &form.notice {
-        _ if form.discarding => {
+        _ if form.confirming_discard => {
             Line::from(format!(" Discard {}? y/n", amount(form.changes()))).yellow()
         }
         Some(Notice::Done(done)) => Line::from(format!(" {done}")).green(),
@@ -637,7 +648,6 @@ mod tests {
                 '⏎' => (KeyCode::Enter, KeyModifiers::NONE),
                 '⌫' => (KeyCode::Backspace, KeyModifiers::NONE),
                 '⎋' => (KeyCode::Esc, KeyModifiers::NONE),
-                // ctrl+s, which saves.
                 '^' => (KeyCode::Char('s'), KeyModifiers::CONTROL),
                 key => (KeyCode::Char(key), KeyModifiers::NONE),
             };
@@ -680,9 +690,9 @@ mod tests {
 
         let mut form = Form::open(form.path.clone(), Agent::Codex);
         press(&mut form, "jjl⎋");
-        assert!(form.discarding && !form.quit);
+        assert!(form.confirming_discard && !form.quit);
         press(&mut form, "n");
-        assert!(!form.discarding && !form.quit);
+        assert!(!form.confirming_discard && !form.quit);
         press(&mut form, "⎋y");
         assert!(form.quit);
         assert_eq!(file(&form), config::TEMPLATE);
@@ -692,17 +702,59 @@ mod tests {
     fn the_buttons_save_and_cancel_when_clicked_or_pressed() {
         let (_home, mut clicked) = form("{}");
         press(&mut clicked, "jjl");
-        clicked.click(4, BUTTONS_LINE as u16);
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(70, 16)).unwrap();
+        terminal.draw(|frame| draw(frame, &clicked)).unwrap();
+        let screen = terminal.backend().to_string();
+        let (line, text) = screen
+            .lines()
+            .enumerate()
+            .find(|(_, line)| line.contains("[ Save ]"))
+            .unwrap();
+        // Each line of the backend's text starts with a quote.
+        let column = text[..text.find("[ Save ]").unwrap()].chars().count() - 1;
+        clicked.click(column as u16 + 1, line as u16);
         assert!(clicked.quit && file(&clicked).contains("\"theme\": \"dark\""));
 
         let (_home, mut form) = form("{}");
         press(&mut form, "jjl");
-        // Down past the last setting is Save, and then Cancel.
         press(&mut form, &"j".repeat(ROWS.len()));
-        assert_eq!(form.row, ROWS.len() + 1);
+        assert_eq!(form.row, CANCEL);
         press(&mut form, "⏎y");
         assert!(form.quit);
         assert_eq!(file(&form), "{}");
+    }
+
+    #[test]
+    fn what_the_editor_wrote_stays_after_a_change_undone() {
+        let (_home, mut form) = form("{}");
+        // Dark and then back to auto leaves nothing to save.
+        press(&mut form, "jjlh");
+        assert_eq!(form.changes(), 0);
+        press(&mut form, &"j".repeat(6));
+        press(&mut form, "⏎");
+        assert!(form.edit_file);
+        form.edit_file = false;
+        std::fs::write(&form.path, r#"{"theme": "light"}"#).unwrap();
+        form.reread(Ok(()));
+        press(&mut form, "^");
+        assert!(file(&form).contains("light"), "{}", file(&form));
+    }
+
+    #[test]
+    fn a_click_while_typing_leaves_the_text_where_it_is_typed() {
+        let (_home, mut form) = form("{}");
+        press(&mut form, "jjjjjj⏎x");
+        form.click(4, 6);
+        press(&mut form, "⏎^");
+        let config = config::parse(&file(&form)).unwrap();
+        assert_eq!(
+            (
+                config.walkthrough_prompt.as_deref(),
+                config.model.as_deref()
+            ),
+            (Some("x"), None)
+        );
     }
 
     #[test]

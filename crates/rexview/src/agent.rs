@@ -245,7 +245,6 @@ pub async fn run(
     }
 }
 
-/// The models offered before the agent's CLI lists any, kept by hand as new ones come.
 pub fn known_models(agent: Agent) -> &'static [&'static str] {
     match agent {
         Agent::Codex => &[
