@@ -74,7 +74,9 @@ The mouse wheel scrolls the view and keeps the cursor on screen, and a click mov
 
 ### Walkthroughs
 
-`rexview -w` asks an agent to write a walkthrough of what you review. Without a target it covers the local changes, or the last commit when there are none, and it works the same with any other target. The diff shows while the agent works, and the walkthrough replaces it when it is ready.
+rexview asks an agent to write a walkthrough of what you review. Without a target it covers the local changes, or the last commit when there are none, and it works the same with any other target. The diff shows while the agent works, and the walkthrough replaces it when it is ready.
+
+`--no-walkthrough` opens one review without a walkthrough, and the `walkthrough` setting set to `false` opens every review without one, unless `-w` asks for it. When no agent is installed, rexview opens the review without a walkthrough, and `-w` says why it can't write one.
 
 The agent is the one the settings choose, Codex, Claude Code, or `pi`. When they choose none, it is the first of those that is installed, in that order, or Codex when none is, and the one in use must be logged in. rexview looks for each on `PATH`, and for `codex` also inside Codex.app or ChatGPT.app. It sends the agent the diff with its tools turned off, or with Codex in a read-only sandbox, so the agent answers from the diff. These options change the agent for one run:
 
@@ -153,7 +155,7 @@ local settings = {
   -- key = "shift+cmd+r",    -- the key that opens and closes rexview, or false for none
   -- placement = "zoomed",   -- zoomed, split, overlay, or tab
   -- direction = "right",    -- of a split: right or down
-  -- args = { "-w" },        -- arguments rexview always starts with
+  -- args = { "--agent", "pi" }, -- arguments rexview always starts with
 }
 ```
 
@@ -183,7 +185,7 @@ It lists what it will remove and goes ahead once you type `boom`, and `rexview i
 
 rexview reads settings from `config.jsonc` in `$XDG_CONFIG_HOME/rexview`, or in `~/.config/rexview` when `XDG_CONFIG_HOME` is unset. The file is JSON that may hold comments and trailing commas. `rexview install` and `rexview skill` write it when there is none, with every setting at its default and commented out.
 
-`,` in rexview, or `rexview settings`, changes them on a screen of their own, which opens over the window in Rex and in place of the review elsewhere. A change marks its line until Save, or ctrl+s, writes the changes into the file beside the comments already there, and Cancel, or Esc, asks before it drops them. The review takes the file as soon as it is saved, whoever saves it. Theme, keys, and `diff_style` show at once, the agent's settings and the comments heading apply to the next question, walkthrough, or `m`, and `show_whitespace` reads the diff again. The model list has the models rexview knows for each agent, then any more its CLI lists, with the agent's own default first, and Enter on it types any other model. Keys are changed in the file itself, which Enter on the Keys line opens in `$VISUAL` or `$EDITOR`.
+`,` in rexview, or `rexview settings`, changes them on a screen of their own, which opens over the window in Rex and in place of the review elsewhere. A change marks its line until Save, or ctrl+s, writes the changes into the file beside the comments already there, and Cancel, or Esc, asks before it drops them. The review takes the file as soon as it is saved, whoever saves it. Theme, keys, and `diff_style` show at once, `walkthrough` applies to the next review, the agent's settings and the comments heading apply to the next question, walkthrough, or `m`, and `show_whitespace` reads the diff again. The model list has the models rexview knows for each agent, then any more its CLI lists, with the agent's own default first, and Enter on it types any other model. Keys are changed in the file itself, which Enter on the Keys line opens in `$VISUAL` or `$EDITOR`.
 
 Every setting is optional, and these are the defaults:
 
@@ -195,6 +197,7 @@ Every setting is optional, and these are the defaults:
   "diff_style": "split",      // or "unified"
   "show_whitespace": false,   // true shows whitespace-only changes, which also changes walkthrough hunk ids
   "theme": "auto",            // or "dark" or "light", where auto follows the terminal's background
+  "walkthrough": true,        // false opens reviews without one, as --no-walkthrough does once
 
   // "agent": "codex",        // or "claude" or "pi", unless set the first of them installed
   // "model": "gpt-5.5",      // the agent's model

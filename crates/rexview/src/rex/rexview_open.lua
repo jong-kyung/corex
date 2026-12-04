@@ -180,7 +180,7 @@ return function(settings)
   rex.action{
     name = "rexview_toggle",
     title = "Toggle rexview",
-    description = "Review changes, with an LLM walkthrough when asked, and close the review again",
+    description = "Review changes with an LLM walkthrough, and close the review again",
     category = "rexview",
     keywords = "diff review git pull request walkthrough",
     args = { placement = "string?", target = "string?" },

@@ -3,6 +3,7 @@ use std::path::PathBuf;
 use clap::Parser;
 
 use crate::agent::Agent;
+use crate::config::Config;
 
 /// Review Git changes with narrative LLM walkthroughs inside Rex.
 #[derive(Debug, Parser)]
@@ -30,9 +31,14 @@ pub struct Cli {
     #[arg(value_name = "TARGET")]
     pub target: Vec<String>,
 
-    /// Start an LLM walkthrough; use HEAD when there are no local changes.
-    #[arg(short, long)]
+    /// Start an LLM walkthrough, even with the walkthrough setting off; use HEAD when
+    /// there are no local changes.
+    #[arg(short, long, overrides_with = "no_walkthrough")]
     pub walkthrough: bool,
+
+    /// Open without a walkthrough this time.
+    #[arg(long, overrides_with = "walkthrough")]
+    pub no_walkthrough: bool,
 
     /// Open a pre-authored narrative walkthrough JSON file.
     #[arg(long, value_name = "PATH", conflicts_with = "walkthrough")]
@@ -68,6 +74,19 @@ pub struct Cli {
     pub effort: Option<String>,
 }
 
+impl Cli {
+    /// Whether the agent writes a walkthrough: when asked with -w, or by the setting when
+    /// no walkthrough file is given and an agent is installed to write it, since the
+    /// setting is on unless turned off.
+    pub fn writes_walkthrough(&self, config: &Config, any_agent: impl FnOnce() -> bool) -> bool {
+        self.walkthrough
+            || (!self.no_walkthrough
+                && self.walkthrough_file.is_none()
+                && config.walkthrough()
+                && any_agent())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use clap::{CommandFactory, Parser};
@@ -97,6 +116,23 @@ mod tests {
         assert_eq!(cli.target, ["pr", "75"]);
         assert!(cli.walkthrough);
         assert_eq!(cli.agent, Some(Agent::Pi));
+    }
+
+    #[test]
+    fn the_setting_writes_a_walkthrough_unless_told_otherwise() {
+        let writes = |args: &[&str], config: &str, any_agent: bool| {
+            parse(args)
+                .unwrap()
+                .writes_walkthrough(&crate::config::parse(config).unwrap(), || any_agent)
+        };
+        assert!(writes(&[], "{}", true));
+        assert!(!writes(&[], "{}", false));
+        assert!(!writes(&["--no-walkthrough"], "{}", true));
+        assert!(!writes(&["--walkthrough-file", "w.json"], "{}", true));
+        assert!(!writes(&[], r#"{"walkthrough": false}"#, true));
+        assert!(writes(&["-w"], r#"{"walkthrough": false}"#, false));
+        assert!(writes(&["--no-walkthrough", "-w"], "{}", true));
+        assert!(!writes(&["-w", "--no-walkthrough"], "{}", true));
     }
 
     #[test]

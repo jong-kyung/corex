@@ -99,7 +99,10 @@ async fn run(cli: Cli) -> Result<()> {
     let options = Options {
         show_whitespace: config.show_whitespace,
     };
-    let (state, source) = if cli.walkthrough {
+    let walkthrough = cli.writes_walkthrough(&config, || {
+        agent::Agent::PREFERRED.into_iter().any(agent::available)
+    });
+    let (state, source) = if walkthrough {
         read_walkthrough_state(&target.repo, target.source.as_ref(), options).await?
     } else {
         let state = read_state(&target.repo, target.source.as_ref(), options).await?;
@@ -122,7 +125,7 @@ async fn run(cli: Cli) -> Result<()> {
         true => Some(watcher::Watcher::start(state.root.clone()).await),
         false => None,
     };
-    // The agent writes walkthroughs with -w and answers questions either way.
+    // The agent writes walkthroughs and answers questions either way.
     let settings = config
         .agent_settings(
             cli.agent,
@@ -137,7 +140,7 @@ async fn run(cli: Cli) -> Result<()> {
             ),
             None => "invalid agent settings".to_owned(),
         })?;
-    let generator = cli.walkthrough.then(|| generation::Generator {
+    let generator = walkthrough.then(|| generation::Generator {
         source: source.clone(),
         settings: settings.clone(),
         custom_prompt: config.walkthrough_prompt.clone(),

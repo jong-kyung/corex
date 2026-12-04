@@ -65,6 +65,19 @@ impl Session {
         env: &[(&str, &str)],
     ) -> Self {
         let config_home = TempDir::new().unwrap();
+        // An agent on the machine writes a review's walkthrough only when the test asks.
+        let review = !matches!(
+            args.first(),
+            Some(&("install" | "uninstall" | "skill" | "settings" | "upgrade" | "implode"))
+        );
+        let asked = args
+            .iter()
+            .any(|arg| *arg == "-w" || arg.contains("walkthrough"))
+            || config.is_some_and(|config| config.contains("\"walkthrough\""));
+        let args = match review && !asked {
+            true => [args, &["--no-walkthrough"]].concat(),
+            false => args.to_vec(),
+        };
         // A test that stands in for Claude Code has it write, unless it picks an agent.
         let claude = env.iter().any(|(name, _)| *name == "REXVIEW_CLAUDE_PATH");
         // The settings are given without their braces, so the agent can go first.
@@ -92,7 +105,7 @@ impl Session {
         };
         let pair = native_pty_system().openpty(size).unwrap();
         let mut command = CommandBuilder::new(program);
-        command.args(args);
+        command.args(&args);
         command.cwd(repo.path());
         command.env("TERM", "xterm-256color");
         command.env("XDG_CONFIG_HOME", config_home.path());
@@ -494,6 +507,32 @@ fn start_generating(repo: &Repo, claude: &TempDir, config: Option<&str>) -> Sess
     let program = claude.path().join("claude");
     let env = [("REXVIEW_CLAUDE_PATH", program.to_str().unwrap())];
     Session::start_with(repo, &["-w"], config, &TempDir::new().unwrap(), &env)
+}
+
+#[test]
+fn the_agent_writes_a_walkthrough_unasked_unless_told_not_to() {
+    let repo = review();
+    let answer = r#"{"version":4,"kind":"narrative","title":"Rename","focus":"Names.","chapters":[{"id":"c1","title":"Core","icon":"path","blurb":"Names.","stops":[{"id":"s1","title":"Name the top","importance":"critical","prose":"Renames the top function.","hunkIds":["h1"]}]}]}"#;
+    let claude = fake_claude(&format!(
+        "echo '{{\"type\":\"result\",\"is_error\":false,\"result\":\"\",\"structured_output\":{answer}}}'"
+    ));
+    let program = claude.path().join("claude");
+    let env = [("REXVIEW_CLAUDE_PATH", program.to_str().unwrap())];
+    let config = Some(r#""walkthrough": true"#);
+    let start =
+        |args: &[&str]| Session::start_with(&repo, args, config, &TempDir::new().unwrap(), &env);
+
+    let mut session = start(&[]);
+    session.wait_for("Renames the top function.");
+    session.send(b"q");
+    assert!(session.wait_exit().success());
+
+    std::fs::remove_file(claude.path().join("args")).unwrap();
+    let mut session = start(&["--no-walkthrough"]);
+    session.wait_for("fn top() {}");
+    session.send(b"q");
+    assert!(session.wait_exit().success());
+    assert!(!claude.path().join("args").exists());
 }
 
 #[test]

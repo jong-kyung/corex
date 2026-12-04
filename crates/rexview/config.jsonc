@@ -8,6 +8,8 @@
   // "show_whitespace": false,   // true shows whitespace-only changes, which also changes walkthrough hunk ids
   // "theme": "auto",            // or "dark" or "light", where auto follows the terminal's background
 
+  // "walkthrough": true,        // false opens reviews without one, as --no-walkthrough does once
+
   // The agent that writes walkthroughs and answers questions, "codex", "claude", or "pi".
   // Unless set, it is the first of those that is installed.
   // "agent": "codex",

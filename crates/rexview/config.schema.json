@@ -23,6 +23,11 @@
       "default": false,
       "description": "Whether diffs show whitespace-only changes, which also changes walkthrough hunk ids."
     },
+    "walkthrough": {
+      "type": "boolean",
+      "default": true,
+      "description": "Whether the agent writes a walkthrough for each review. --no-walkthrough leaves it out of one."
+    },
     "theme": {
       "enum": [
         "auto",

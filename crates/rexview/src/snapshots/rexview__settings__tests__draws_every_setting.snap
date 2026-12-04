@@ -7,6 +7,7 @@ expression: terminal.backend()
 "   Diff style            split                                        "
 "   Show whitespace       off                                          "
 "   Theme                 dark •                                       "
+"   Walkthrough           on                                           "
 "   Agent                 auto, Codex                                  "
 " › Model               ‹ default, gpt-6.1-terra ›                     "
 "   Effort                default                                      "

@@ -25,6 +25,9 @@ pub struct Config {
     /// the hunk ids a walkthrough refers to.
     pub show_whitespace: bool,
     pub theme: Theme,
+    /// Whether the agent writes a walkthrough for each review, which it does unless set
+    /// off.
+    pub walkthrough: Option<bool>,
     pub agent: Option<Agent>,
     pub model: Option<String>,
     pub effort: Option<String>,
@@ -113,6 +116,12 @@ impl Config {
             model,
             effort,
         })
+    }
+}
+
+impl Config {
+    pub fn walkthrough(&self) -> bool {
+        self.walkthrough.unwrap_or(true)
     }
 }
 
