@@ -17,4 +17,4 @@ expression: terminal.backend()
 "   [ Save ]  [ Cancel ]                                               "
 "                                                                      "
 "                                                                      "
-" j/k move  ←/→ change  ⏎ type a model  ctrl+s save  esc cancel        "
+" j/k move  ←/→ change  ⏎ type a model  esc cancel                     "

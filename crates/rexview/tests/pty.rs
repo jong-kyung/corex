@@ -2066,7 +2066,7 @@ fn settings_open_in_place_outside_rex_and_change_the_review() {
     session.wait_for_output("•");
     let unsaved = std::fs::read_to_string(session.config_file()).unwrap_or_default();
     assert!(!unsaved.contains("\"theme\": \"dark\""), "{unsaved}");
-    session.send(b"\x13");
+    session.send(b"jjjjjjjjjjk\r");
     session.wait_for("Settings applied.");
     let written = std::fs::read_to_string(session.config_file()).unwrap();
     assert!(written.contains("\"theme\": \"dark\""), "{written}");
