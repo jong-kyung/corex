@@ -526,6 +526,18 @@ mod tests {
     }
 
     #[test]
+    fn a_link_whose_file_is_gone_gets_the_file_and_stays_a_link() {
+        let home = tempfile::TempDir::new().unwrap();
+        let path = home.path().join("config.jsonc");
+        std::os::unix::fs::symlink("dotfiles.jsonc", &path).unwrap();
+        let mut form = Form::open(path.clone(), Agent::Codex);
+        press(&mut form, "jjl");
+        assert!(path.is_symlink());
+        let written = std::fs::read_to_string(home.path().join("dotfiles.jsonc")).unwrap();
+        assert!(written.contains("\"theme\": \"dark\""), "{written}");
+    }
+
+    #[test]
     fn a_broken_file_stays_as_the_reader_wrote_it() {
         let broken = r#"{"agnet": "codex"}"#;
         let (_home, mut form) = form(broken);

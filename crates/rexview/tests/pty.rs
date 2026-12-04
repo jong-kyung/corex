@@ -2155,6 +2155,25 @@ fn settings_open_in_place_outside_rex_and_change_the_review() {
 }
 
 #[test]
+fn settings_wait_for_the_text_being_written() {
+    let repo = review();
+    let mut session = Session::start(&repo, &[], None);
+    session.wait_for("fn top() {}");
+    session.send(b"jc");
+    session.wait_for("Comment on src/app.rs:");
+    session.send(b"Why?");
+    std::fs::create_dir_all(session.config_file().parent().unwrap()).unwrap();
+    std::fs::write(session.config_file(), r#"{"theme": "light"}"#).unwrap();
+    // The settings are checked every second, so two seconds let them come in.
+    std::thread::sleep(Duration::from_secs(2));
+    session.send(b"\r");
+    session.wait_for_draft("Why?");
+    session.wait_for("Settings applied.");
+    session.send(b"q");
+    assert!(session.wait_exit().success());
+}
+
+#[test]
 fn settings_open_over_rex_and_apply_as_they_are_saved() {
     let repo = review();
     let body = "dir=\"$(dirname \"$0\")\"; case \"$*\" in *rexview_settings*) cp \"$dir/input\" \"$dir/asked\"; echo '{\"block\":\"block:settings\",\"opened\":false}';; esac";

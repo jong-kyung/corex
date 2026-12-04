@@ -122,7 +122,12 @@ pub fn read(path: &Path) -> Result<String> {
 /// stays a link, and the file it leads to is the one written.
 pub fn write(path: &Path, text: &str) -> Result<()> {
     let failed = || format!("Could not write {}", path.display());
-    let linked = std::fs::canonicalize(path).ok();
+    // A link whose file is gone gets the file, as a link to a file not yet in a dotfiles
+    // repository does.
+    let linked = std::fs::canonicalize(path).ok().or_else(|| {
+        let target = std::fs::read_link(path).ok()?;
+        Some(path.parent().unwrap_or(Path::new(".")).join(target))
+    });
     let path = linked.as_deref().unwrap_or(path);
     let directory = path.parent().unwrap_or(Path::new("."));
     let mut staged = tempfile::NamedTempFile::new_in(directory).with_context(failed)?;

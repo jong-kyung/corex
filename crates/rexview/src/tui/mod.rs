@@ -605,13 +605,6 @@ async fn review(
                 None => app.notice = Some("Settings need HOME to be set.".to_owned()),
             }
         }
-        if session
-            .settings_watcher
-            .as_ref()
-            .is_some_and(FileWatcher::changed)
-        {
-            session.apply_settings(app);
-        }
         if let Some(id) = app.external_edit.take()
             && let Some(draft) = app.drafts.get(id)
         {
@@ -631,9 +624,17 @@ async fn review(
         if session.watcher.as_ref().is_some_and(Watcher::changed) {
             app.changed = true;
         }
-        // A refresh builds the review anew, which would drop text being written or a choice
-        // being made, so it waits for them.
+        // A refresh, or a theme from the settings, builds the review anew, which would drop
+        // text being written or a choice being made, so they wait for them.
         let typing = app.composer.is_some() || app.chooser.is_some();
+        if !typing
+            && session
+                .settings_watcher
+                .as_ref()
+                .is_some_and(FileWatcher::changed)
+        {
+            session.apply_settings(app);
+        }
         // A reading that is in goes first, so a refresh asked for meanwhile can start now.
         if !typing {
             session.take_refreshed(app).await;
