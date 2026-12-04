@@ -56,6 +56,10 @@ pub struct Cli {
     #[arg(long, value_name = "BLOCK", hide = true)]
     pub from_block: Option<String>,
 
+    /// Zoom the pane rexview runs in once it starts. Rex's actions pass it.
+    #[arg(long, hide = true)]
+    pub zoom: bool,
+
     /// Print how to write a walkthrough file, with its JSON schema, and exit.
     #[arg(long, exclusive = true)]
     pub walkthrough_guide: bool,

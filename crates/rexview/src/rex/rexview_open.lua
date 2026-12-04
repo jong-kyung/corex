@@ -105,6 +105,9 @@ local function open(ctx, opts, words, by_setting)
   -- rexview opens in this pane rather than asking for another.
   local command = { BIN, "--here" }
   if by_setting then table.insert(command, "--by-setting") end
+  -- rexview zooms its pane again once it starts, after the app has given focus back
+  -- to the block the palette opened over, which undoes a zoom.
+  if opts.placement == "zoomed" then table.insert(command, "--zoom") end
   -- The block rexview is opened from, such as an agent's, takes its comments.
   if ctx.block_id ~= nil then
     table.insert(command, "--from-block")
@@ -156,7 +159,7 @@ return function(settings)
   local key = settings.key
   if key == nil then key = "shift+cmd+r" end
   local opts = {
-    placement = settings.placement or "zoomed",
+    placement = settings.placement or "split",
     direction = settings.direction or "right",
     args = settings.args or {},
   }

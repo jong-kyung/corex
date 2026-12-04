@@ -2038,7 +2038,7 @@ fn install_adds_the_skill_when_asked_in_a_terminal() {
 fn send_comments_in_rex(agents: &str, seconds: &str) -> (Session, TempDir) {
     let repo = review();
     let body = format!(
-        "dir=\"$(dirname \"$0\")\"; case \"$*\" in *rexview_agents*) cp \"$dir/input\" \"$dir/asked\"; sleep {seconds}; echo '{agents}';; *) echo >> \"$dir/pastes\"; echo '{{}}';; esac"
+        "dir=\"$(dirname \"$0\")\"; case \"$*\" in *rexview_agents*) cp \"$dir/input\" \"$dir/asked\"; sleep {seconds}; echo '{agents}';; *rexview_send*) echo >> \"$dir/pastes\"; echo '{{}}';; *) echo '{{}}';; esac"
     );
     let (rex, program) = fake_program("rex", &body);
     let env = [
@@ -2055,6 +2055,39 @@ fn send_comments_in_rex(agents: &str, seconds: &str) -> (Session, TempDir) {
     session.wait_for("m send comments");
     session.send(b"m");
     (session, rex)
+}
+
+#[test]
+fn rexview_takes_the_focus_of_its_pane_in_rex_back_from_the_palette() {
+    let repo = review();
+    let body = "dir=\"$(dirname \"$0\")\"; case \"$*\" in *rexview_focus*) cp \"$dir/input\" \"$dir/focused\";; esac; echo '{}'";
+    let (rex, program) = fake_program("rex", body);
+    let env = [
+        ("REXVIEW_REX_PATH", program.as_str()),
+        ("REX_BLOCK", "block:own"),
+    ];
+    let start = |args: &[&str]| {
+        let mut session = Session::start_with(&repo, args, None, &TempDir::new().unwrap(), &env);
+        session.wait_for("fn top() {}");
+        let focused = rex.path().join("focused");
+        let started = Instant::now();
+        while !focused.exists() && started.elapsed() < TIMEOUT {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        session.send(b"q");
+        assert!(session.wait_exit().success());
+        let asked = read_json(&focused);
+        std::fs::remove_file(&focused).unwrap();
+        asked
+    };
+    assert_eq!(
+        start(&["--here"]),
+        serde_json::json!({ "block": "block:own", "from": null, "zoom": false })
+    );
+    assert_eq!(
+        start(&["--here", "--from-block", "block:from", "--zoom"]),
+        serde_json::json!({ "block": "block:own", "from": "block:from", "zoom": true })
+    );
 }
 
 #[test]
@@ -2175,7 +2208,8 @@ fn rexview_opens_here_when_asked_or_when_rex_cant_open_it() {
     session.wait_for("fn top() {}");
     session.send(b"q");
     assert!(session.wait_exit().success());
-    assert!(!rex.path().join("args").exists(), "Rex wasn't asked");
+    let asked = std::fs::read_to_string(rex.path().join("args")).unwrap_or_default();
+    assert!(!asked.contains("rexview_open"), "{asked}");
 }
 
 #[test]

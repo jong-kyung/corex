@@ -1,5 +1,5 @@
 -- rexview runs these actions with "rex do SCRIPT --action": to find an agent's terminal
--- and paste into it, and to open its settings.
+-- and paste into it, to open its settings, and to take its pane's focus.
 
 local TERM = "com.superlogical.terminal"
 local AGENTS = { codex = "Codex", claude = "Claude Code", pi = "Pi" }
@@ -87,5 +87,35 @@ rex.action{
       focus = true,
     })
     return { block = opened.block_ids[1], opened = true }
+  end,
+}
+
+-- The Rex app gives focus back to the block its palette opened over once the palette
+-- closes, which can come after rexview starts, so the pane takes it back for a moment.
+rex.action{
+  name = "rexview_focus",
+  title = "rexview: focus",
+  args = { block = "string", from = "string?", zoom = "boolean" },
+  run = function(ctx, args)
+    local function take()
+      if args.zoom then
+        must(rex.session.zoom_block{ block_id = args.block, zoom = true })
+      else
+        must(rex.session.focus_block{ block_id = args.block })
+      end
+    end
+    local function from_has_focus()
+      for _, w in ipairs(must(rex.session.view{}).windows or {}) do
+        if w.focused_block_id == args.from then return true end
+      end
+      return false
+    end
+    take()
+    if args.from == nil then return {} end
+    for _ = 1, 20 do
+      rex.sleep(0.1)
+      if from_has_focus() then take() end
+    end
+    return {}
   end,
 }
