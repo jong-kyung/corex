@@ -1,6 +1,3 @@
--- rexview runs these actions with "rex do SCRIPT --action": to find an agent's terminal
--- and paste into it, to open its settings, and to take its pane's focus.
-
 local TERM = "com.superlogical.terminal"
 local AGENTS = { codex = "Codex", claude = "Claude Code", pi = "Pi" }
 
@@ -105,8 +102,9 @@ rex.action{
       end
     end
     local function from_has_focus()
-      for _, w in ipairs(must(rex.session.view{}).windows or {}) do
-        if w.focused_block_id == args.from then return true end
+      local view = must(rex.session.view{})
+      for _, w in ipairs(view.windows or {}) do
+        if w.window_id == view.active_window_id then return w.focused_block_id == args.from end
       end
       return false
     end

@@ -176,7 +176,7 @@ async fn run(cli: Cli) -> Result<()> {
     };
     // The Rex app gives focus back to the block its palette opened over once the
     // palette closes, after Rex's action opened this pane, so the pane takes it back.
-    if let Some(own) = rex::own_block() {
+    if let Some(own) = rex::own_block().filter(|_| review.from_block.is_some() || cli.zoom) {
         let (from, zoom) = (review.from_block.clone(), cli.zoom);
         std::thread::spawn(move || rex::focus(&own, from.as_deref(), zoom));
     }

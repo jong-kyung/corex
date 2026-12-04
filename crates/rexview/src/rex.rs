@@ -43,8 +43,6 @@ pub fn send(to: &AgentTerminal, text: &str) -> Result<()> {
     Ok(())
 }
 
-/// Focuses rexview's own block, zoomed to fill its window when `zoom` is set, and takes
-/// the focus back for a moment from the block rexview was opened `from`.
 pub fn focus(own: &str, from: Option<&str>, zoom: bool) -> Result<()> {
     run(
         "rexview_focus",

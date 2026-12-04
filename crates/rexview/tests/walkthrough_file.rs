@@ -28,7 +28,6 @@ fn rexview(repo: &Repo, args: &[&str]) -> (bool, String, String) {
     let output = Command::new(env!("CARGO_BIN_EXE_rexview"))
         // A config home that doesn't exist, so the user's config can't affect the test.
         .env("XDG_CONFIG_HOME", "/nonexistent/rexview-test-config")
-        // Run in Rex, rexview would open in a pane of its own, in the developer's Rex.
         .env_remove("REX_BLOCK")
         .args(args)
         .current_dir(repo.path())
