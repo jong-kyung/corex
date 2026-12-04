@@ -260,6 +260,11 @@
           "description": "Send the comments to an agent.",
           "default": "m"
         },
+        "open_settings": {
+          "$ref": "#/definitions/binding",
+          "description": "Change the settings.",
+          "default": ","
+        },
         "toggle_diff_style": {
           "$ref": "#/definitions/binding",
           "description": "Switch split and unified.",

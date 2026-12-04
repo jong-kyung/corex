@@ -1,5 +1,5 @@
--- rexview runs these actions with "rex do SCRIPT --action", to find an agent's terminal
--- and paste into it.
+-- rexview runs these actions with "rex do SCRIPT --action": to find an agent's terminal
+-- and paste into it, and to open its settings.
 
 local TERM = "com.superlogical.terminal"
 local AGENTS = { codex = "Codex", claude = "Claude Code", pi = "Pi" }
@@ -62,5 +62,30 @@ rex.action{
       data = "\27[200~" .. args.text .. "\27[201~",
     }))
     return {}
+  end,
+}
+
+local SETTINGS = "rexview settings"
+
+rex.action{
+  name = "rexview_settings",
+  title = "rexview: settings",
+  args = { program = "string", path = "string" },
+  run = function(ctx, args)
+    for _, b in ipairs(must(rex.session.list_blocks{}).blocks or {}) do
+      if b.creator_name == TERM and b.label == SETTINGS then
+        return { block = b.block_id, opened = false }
+      end
+    end
+    local opened = must(rex.session.new_layer{
+      bounds = { 0.15, 0.1, 0.7, 0.8 },
+      layout = rex.layout.block{
+        flavor = TERM .. ".shell",
+        label = SETTINGS,
+        options = { command = { args.program, "settings", args.path } },
+      },
+      focus = true,
+    })
+    return { block = opened.block_ids[1], opened = true }
   end,
 }

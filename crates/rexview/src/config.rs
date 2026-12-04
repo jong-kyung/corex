@@ -5,6 +5,8 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
+use jsonc_parser::ParseOptions;
+use jsonc_parser::cst::{CstInputValue, CstRootNode};
 use serde::Deserialize;
 
 use crate::agent::{Agent, Settings};
@@ -44,6 +46,14 @@ pub enum Theme {
 }
 
 impl Theme {
+    pub fn name(self) -> &'static str {
+        match self {
+            Theme::Auto => "auto",
+            Theme::Dark => "dark",
+            Theme::Light => "light",
+        }
+    }
+
     /// The color mode to draw with, or `None` to ask the terminal.
     pub fn mode(self) -> Option<Mode> {
         match self {
@@ -67,13 +77,9 @@ impl Config {
         effort: Option<String>,
         available: impl Fn(Agent) -> bool,
     ) -> Result<Settings> {
-        // Codex when none is there, so the error names its missing program.
-        let configured = self.agent.unwrap_or_else(|| {
-            Agent::PREFERRED
-                .into_iter()
-                .find(|&agent| available(agent))
-                .unwrap_or(Agent::Codex)
-        });
+        let configured = self
+            .agent
+            .unwrap_or_else(|| Agent::first_available(available));
         let agent = agent.unwrap_or(configured);
         // The settings' model and effort are their agent's, so another agent ignores them.
         let (model, effort) = if agent == configured {
@@ -91,8 +97,7 @@ impl Config {
                 let effort = effort.or_else(|| (model == CODEX_MODEL).then(|| "medium".to_owned()));
                 (Some(model), effort)
             }
-            Agent::Claude => (model.or(Some("sonnet".into())), effort),
-            Agent::Pi => (model, effort),
+            Agent::Claude | Agent::Pi => (model.or(default_model(agent).map(Into::into)), effort),
         };
         if let Some(effort) = &effort
             && !agent.efforts().contains(&effort.as_str())
@@ -111,6 +116,14 @@ impl Config {
     }
 }
 
+pub fn default_model(agent: Agent) -> Option<&'static str> {
+    match agent {
+        Agent::Codex => Some(CODEX_MODEL),
+        Agent::Claude => Some("sonnet"),
+        Agent::Pi => None,
+    }
+}
+
 /// Where the config file lives. An `XDG_CONFIG_HOME` that is empty or relative is
 /// ignored, as the XDG specification asks.
 pub fn path(xdg_config_home: Option<OsString>, home: Option<OsString>) -> Option<PathBuf> {
@@ -125,6 +138,19 @@ pub fn path(xdg_config_home: Option<OsString>, home: Option<OsString>) -> Option
 }
 
 pub const TEMPLATE: &str = include_str!("../config.jsonc");
+
+/// Writes the template at `path` when nothing is there, and says whether it did.
+pub fn write_template(path: &Path) -> Result<bool> {
+    if std::fs::symlink_metadata(path).is_ok() {
+        return Ok(false);
+    }
+    if let Some(directory) = path.parent() {
+        std::fs::create_dir_all(directory)
+            .with_context(|| format!("Could not create {}", directory.display()))?;
+    }
+    crate::install::write(path, TEMPLATE)?;
+    Ok(true)
+}
 
 /// The config file for this process's environment.
 pub fn location() -> Option<PathBuf> {
@@ -161,9 +187,54 @@ pub fn parse(text: &str) -> Result<Config> {
     Ok(serde_json::from_slice(&json)?)
 }
 
+pub fn edit(text: &str, name: &str, value: Option<CstInputValue>) -> Result<String> {
+    let root = CstRootNode::parse(text, &ParseOptions::default())
+        .map_err(|error| anyhow::anyhow!("{error}"))?;
+    let settings = root.object_value_or_set();
+    match (settings.get(name), value) {
+        (Some(setting), Some(value)) => setting.set_value(value),
+        (Some(setting), None) => setting.remove(),
+        (None, Some(value)) => {
+            settings.append(name, value);
+        }
+        (None, None) => {}
+    }
+    Ok(root.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_template_leaves_a_link_whose_file_is_gone() {
+        let home = tempfile::TempDir::new().unwrap();
+        let link = home.path().join("config.jsonc");
+        std::os::unix::fs::symlink(home.path().join("gone.jsonc"), &link).unwrap();
+        assert!(!write_template(&link).unwrap());
+        assert!(link.is_symlink());
+        assert!(!home.path().join("gone.jsonc").exists());
+    }
+
+    #[test]
+    fn an_edit_keeps_the_readers_comments() {
+        let text =
+            "{\n  // Mine.\n  \"agent\": \"pi\", // also mine\n  // \"theme\": \"auto\",\n}\n";
+        let text = edit(text, "agent", Some("claude".into())).unwrap();
+        let text = edit(&text, "show_whitespace", Some(true.into())).unwrap();
+        assert_eq!(
+            text,
+            "{\n  // Mine.\n  \"agent\": \"claude\", // also mine\n  \"show_whitespace\": true,\n  // \"theme\": \"auto\",\n}\n"
+        );
+        assert_eq!(
+            edit(&text, "agent", None).unwrap(),
+            "{\n  // Mine.\n  \"show_whitespace\": true,\n  // \"theme\": \"auto\",\n}\n"
+        );
+        assert_eq!(
+            edit("", "theme", Some("dark".into())).unwrap(),
+            "{\n  \"theme\": \"dark\"\n}\n"
+        );
+    }
 
     #[test]
     fn finds_the_config_file() {

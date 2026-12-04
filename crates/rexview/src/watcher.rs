@@ -51,3 +51,38 @@ impl Drop for Watcher {
         self.task.abort();
     }
 }
+
+pub struct FileWatcher {
+    changed: Arc<AtomicBool>,
+    task: JoinHandle<()>,
+}
+
+impl FileWatcher {
+    pub fn start(path: PathBuf) -> Self {
+        let changed = Arc::new(AtomicBool::new(false));
+        let found = Arc::clone(&changed);
+        let mut seen = std::fs::read(&path).ok();
+        let task = tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                let now = std::fs::read(&path).ok();
+                if now != seen {
+                    seen = now;
+                    found.store(true, Ordering::Relaxed);
+                    crate::tui::WAKE.notify_one();
+                }
+            }
+        });
+        Self { changed, task }
+    }
+
+    pub fn changed(&self) -> bool {
+        self.changed.swap(false, Ordering::Relaxed)
+    }
+}
+
+impl Drop for FileWatcher {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}

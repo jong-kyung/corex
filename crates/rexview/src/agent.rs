@@ -12,7 +12,7 @@ use serde_json::Value;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, clap::ValueEnum)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize, clap::ValueEnum)]
 #[serde(rename_all = "lowercase")]
 pub enum Agent {
     Codex,
@@ -22,6 +22,15 @@ pub enum Agent {
 
 impl Agent {
     pub const PREFERRED: [Agent; 3] = [Agent::Codex, Agent::Claude, Agent::Pi];
+
+    /// The first agent installed, or Codex when none is, so an error names its missing
+    /// program.
+    pub fn first_available(available: impl Fn(Agent) -> bool) -> Agent {
+        Agent::PREFERRED
+            .into_iter()
+            .find(|&agent| available(agent))
+            .unwrap_or(Agent::Codex)
+    }
 
     /// How prompts and messages name the agent.
     pub fn label(self) -> &'static str {
@@ -69,6 +78,16 @@ pub struct Settings {
     pub model: Option<String>,
     /// Codex's `model_reasoning_effort`, Claude's `--effort`, or Pi's `--thinking`.
     pub effort: Option<String>,
+}
+
+impl Settings {
+    /// How the status bar names the agent, with its model.
+    pub fn label(&self) -> String {
+        match &self.model {
+            Some(model) => format!("{} {model}", self.agent.name()),
+            None => self.agent.name().to_owned(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -224,6 +243,62 @@ pub async fn run(
         Agent::Claude => claude.answer(),
         Agent::Pi => pi_answer(&output),
     }
+}
+
+pub fn models(agent: Agent) -> Vec<String> {
+    let listed = |args: &[&str]| {
+        std::process::Command::new(program(agent))
+            .args(args)
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .output()
+            .ok()
+            .filter(|output| output.status.success())
+            .map(|output| String::from_utf8_lossy(&output.stdout).into_owned())
+            .unwrap_or_default()
+    };
+    match agent {
+        Agent::Codex => codex_models(&listed(&["debug", "models"])),
+        // Claude Code lists no models, but takes these for its latest ones.
+        Agent::Claude => ["fable", "opus", "sonnet", "haiku"]
+            .map(String::from)
+            .to_vec(),
+        Agent::Pi => pi_models(&listed(&["--list-models"])),
+    }
+}
+
+fn codex_models(catalog: &str) -> Vec<String> {
+    #[derive(Deserialize)]
+    struct Catalog {
+        models: Vec<Model>,
+    }
+    #[derive(Deserialize)]
+    struct Model {
+        slug: String,
+        visibility: Option<String>,
+    }
+    serde_json::from_str::<Catalog>(catalog)
+        .map(|catalog| {
+            catalog
+                .models
+                .into_iter()
+                // Codex's own picker shows the models listed, and hides the rest.
+                .filter(|model| model.visibility.as_deref() == Some("list"))
+                .map(|model| model.slug)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn pi_models(table: &str) -> Vec<String> {
+    table
+        .lines()
+        .skip(1)
+        .filter_map(|line| {
+            let mut columns = line.split_whitespace();
+            Some(format!("{}/{}", columns.next()?, columns.next()?))
+        })
+        .collect()
 }
 
 pub fn available(agent: Agent) -> bool {
@@ -426,6 +501,24 @@ fn one_line(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_the_models_codex_and_pi_list() {
+        let catalog = r#"{"models": [
+            {"slug": "gpt-5.6-terra", "visibility": "list"},
+            {"slug": "codex-auto-review", "visibility": "hide"},
+            {"slug": "gpt-5.5", "visibility": "list"}
+        ]}"#;
+        assert_eq!(codex_models(catalog), ["gpt-5.6-terra", "gpt-5.5"]);
+        assert!(codex_models("not json").is_empty());
+        let table = "provider   model             context\n\
+                     anthropic  claude-opus-5     1M\n\
+                     openai     gpt-5.5           400K\n";
+        assert_eq!(
+            pi_models(table),
+            ["anthropic/claude-opus-5", "openai/gpt-5.5"]
+        );
+    }
 
     #[test]
     fn follows_codex_events() {

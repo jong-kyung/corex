@@ -26,6 +26,7 @@ Commands:
   uninstall                    Stop opening rexview from Rex, keeping the skill without Rex
   skill [--remove]             Offer the agent skill that writes walkthroughs for
                                rexview, or remove it
+  settings                     Change the settings in config.jsonc
   upgrade [VERSION] [--check]  Replace rexview with its latest release, or with VERSION;
                                --check only says whether a newer one is out
   implode [--yes]              Remove rexview and everything it keeps

@@ -440,6 +440,9 @@ pub fn fits(files: &[ChangedFile], code: &Code, at: usize, draft: &Draft) -> boo
     })
 }
 
+/// What heads the comments for an agent unless the settings say otherwise, as in Codiff.
+pub const DEFAULT_PREFIX: &str = "# Address these Review Comments";
+
 /// The drafts as markdown for an agent to address, with how many there are, as Codiff
 /// copies a review's comments: each with where it is and the diff around it, in the
 /// files' order. `prefix` heads it, with Codiff's heading when there is none and no
@@ -486,7 +489,7 @@ pub fn review_comments(
         })
         .collect();
     let heading = match prefix {
-        None => "# Address these Review Comments\n\n".to_owned(),
+        None => format!("{DEFAULT_PREFIX}\n\n"),
         Some("") => String::new(),
         Some(prefix) => format!("{prefix}\n\n"),
     };

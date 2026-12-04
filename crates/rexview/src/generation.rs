@@ -35,10 +35,7 @@ pub struct Generator {
 impl Generator {
     /// The agent and model, such as `claude sonnet`, for the status line.
     pub fn label(&self) -> String {
-        match &self.settings.model {
-            Some(model) => format!("{} {model}", self.settings.agent.name()),
-            None => self.settings.agent.name().to_owned(),
-        }
+        self.settings.label()
     }
 
     /// The cached walkthrough of `state`, when an agent has written one for the same

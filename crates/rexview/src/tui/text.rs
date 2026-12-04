@@ -1,6 +1,7 @@
 //! Terminal-safe text: file content with control characters replaced, measured and cut
 //! in terminal cells.
 
+use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use unicode_width::UnicodeWidthChar;
 
 /// Replaces tabs and control characters so file content can't move the cursor or
@@ -127,6 +128,41 @@ pub fn break_lines(text: &str, cells: usize) -> Vec<String> {
         lines.push(String::new());
     }
     lines
+}
+
+/// `text` cut to its last `cells` terminal cells, starting with `…` when it was cut.
+pub fn keep_end(text: &str, cells: usize) -> String {
+    if width(text) <= cells {
+        return text.to_owned();
+    }
+    let mut kept: Vec<char> = Vec::new();
+    let mut used = 1;
+    for character in text.chars().rev() {
+        let wide = character.width().unwrap_or(0);
+        if used + wide > cells {
+            break;
+        }
+        kept.push(character);
+        used += wide;
+    }
+    std::iter::once('…').chain(kept.into_iter().rev()).collect()
+}
+
+/// Edits a line of text with a key, a plain character typed or Backspace, and says whether
+/// the text changed.
+pub fn edit_line(text: &mut String, key: KeyEvent) -> bool {
+    match key.code {
+        KeyCode::Backspace => text.pop().is_some(),
+        KeyCode::Char(character)
+            if !key
+                .modifiers
+                .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SUPER) =>
+        {
+            text.push(character);
+            true
+        }
+        _ => false,
+    }
 }
 
 #[cfg(test)]

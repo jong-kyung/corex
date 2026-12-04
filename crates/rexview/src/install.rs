@@ -110,7 +110,7 @@ fn beside(init: &Path, name: &str) -> PathBuf {
 }
 
 /// The text of `path`, or nothing when it doesn't exist.
-fn read(path: &Path) -> Result<String> {
+pub fn read(path: &Path) -> Result<String> {
     match std::fs::read_to_string(path) {
         Err(error) if error.kind() == ErrorKind::NotFound => Ok(String::new()),
         read => read.with_context(|| format!("Could not read {}", path.display())),
@@ -120,9 +120,14 @@ fn read(path: &Path) -> Result<String> {
 /// Writes `text` to `path` through a temporary file beside it, so a failure can't leave
 /// Rex's configuration half written. A link, such as one into a dotfiles repository,
 /// stays a link, and the file it leads to is the one written.
-fn write(path: &Path, text: &str) -> Result<()> {
+pub fn write(path: &Path, text: &str) -> Result<()> {
     let failed = || format!("Could not write {}", path.display());
-    let linked = std::fs::canonicalize(path).ok();
+    // A link whose file is gone gets the file, as a link to a file not yet in a dotfiles
+    // repository does.
+    let linked = std::fs::canonicalize(path).ok().or_else(|| {
+        let target = std::fs::read_link(path).ok()?;
+        Some(path.parent().unwrap_or(Path::new(".")).join(target))
+    });
     let path = linked.as_deref().unwrap_or(path);
     let directory = path.parent().unwrap_or(Path::new("."));
     let mut staged = tempfile::NamedTempFile::new_in(directory).with_context(failed)?;
@@ -383,16 +388,9 @@ fn write_config() -> Result<()> {
     let Some(path) = crate::config::location() else {
         return Ok(());
     };
-    // Anything there stays, even a link whose file is gone, which writing would replace.
-    if std::fs::symlink_metadata(&path).is_ok() {
-        return Ok(());
+    if crate::config::write_template(&path)? {
+        println!("wrote {} with every setting at its default", path.display());
     }
-    if let Some(directory) = path.parent() {
-        std::fs::create_dir_all(directory)
-            .with_context(|| format!("Could not create {}", directory.display()))?;
-    }
-    write(&path, crate::config::TEMPLATE)?;
-    println!("wrote {} with every setting at its default", path.display());
     Ok(())
 }
 

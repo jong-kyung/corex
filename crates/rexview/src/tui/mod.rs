@@ -45,12 +45,12 @@ pub use rows::DiffStyle;
 
 use self::app::App;
 use self::comments::{Draft, Drafts};
-use crate::agent::{Progress, Settings};
+use crate::agent::{Agent, Progress, Settings};
 use crate::ask::Asking;
 use crate::config::Config;
 use crate::generation::{Generation, Generator, Update};
 use crate::viewed_sync::ViewedSync;
-use crate::watcher::Watcher;
+use crate::watcher::{FileWatcher, Watcher};
 
 /// Where the review's walkthrough comes from, which decides what a refresh does to it.
 pub enum Narrative {
@@ -77,6 +77,20 @@ pub fn watched(source: Option<&Source>) -> bool {
     matches!(source, None | Some(Source::Branch(_)))
 }
 
+pub struct Setup {
+    pub config: Config,
+    pub config_path: Option<PathBuf>,
+    pub overrides: Overrides,
+    pub settings: Settings,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct Overrides {
+    pub agent: Option<Agent>,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+}
+
 /// Woken by whatever the review waits for, once its answer is in, which goes before the
 /// wake so the review finds it.
 pub static WAKE: Notify = Notify::const_new();
@@ -85,13 +99,18 @@ pub static WAKE: Notify = Notify::const_new();
 /// the review was read.
 pub async fn run(
     review: Review,
-    config: &Config,
+    setup: Setup,
     keymap: keys::Keymap,
     narrative: Narrative,
     viewed: viewed::Viewed,
     watcher: Option<Watcher>,
-    settings: Settings,
 ) -> Result<()> {
+    let Setup {
+        config,
+        config_path,
+        overrides,
+        settings,
+    } = setup;
     let Review {
         state,
         source,
@@ -125,10 +144,7 @@ pub async fn run(
                 let url = pull_request.reference.url();
                 app.set_drafts(Drafts::load(Drafts::default_store(), &url));
             }
-            app.agent = match &settings.model {
-                Some(model) => format!("{} {model}", settings.agent.name()),
-                None => settings.agent.name().to_owned(),
-            };
+            app.agent = settings.label();
             let mut session = Session {
                 watcher,
                 source,
@@ -146,6 +162,9 @@ pub async fn run(
                 linked: Vec::new(),
                 upgrade: crate::upgrade::check_in_background(),
                 delivering: None,
+                settings_watcher: config_path.clone().map(FileWatcher::start),
+                config_path,
+                overrides,
             };
             session.narrate(&mut app, None).await;
             event_loop(&mut terminal, app, session).await
@@ -178,6 +197,9 @@ struct Session {
     /// The look for a newer rexview, until it answers.
     upgrade: Option<Receiver<String>>,
     delivering: Option<Receiver<(app::Outgoing, Delivered)>>,
+    config_path: Option<PathBuf>,
+    settings_watcher: Option<FileWatcher>,
+    overrides: Overrides,
     /// What is on its way to GitHub, with the drafts as they went.
     sending: Option<(app::Send, Vec<Draft>, oneshot::Receiver<Sent>)>,
     /// The review being read again, with how many viewed marks had gone to GitHub when it
@@ -214,6 +236,47 @@ impl Delivered {
 }
 
 impl Session {
+    fn apply_settings(&mut self, app: &mut App) {
+        let Some(config_path) = &self.config_path else {
+            return;
+        };
+        let read = crate::config::load(config_path).and_then(|config| {
+            let keymap = keys::Keymap::new(&config.keys)?;
+            let Overrides {
+                agent,
+                model,
+                effort,
+            } = self.overrides.clone();
+            let settings = config.agent_settings(agent, model, effort, crate::agent::available)?;
+            Ok((config, keymap, settings))
+        });
+        let (config, keymap, settings) = match read {
+            Ok(read) => read,
+            Err(error) => {
+                app.notice = Some(format!("Settings not applied: {error:#}"));
+                return;
+            }
+        };
+        app.keymap = keymap;
+        app.comments_prefix = config.review_comments_prefix;
+        app.agent = settings.label();
+        if let Narrative::Agent(generator) = &mut self.narrative {
+            generator.settings = settings.clone();
+            generator.custom_prompt = config.walkthrough_prompt;
+        }
+        self.settings = settings;
+        if config.show_whitespace != self.options.show_whitespace {
+            self.options.show_whitespace = config.show_whitespace;
+            app.refresh = true;
+        }
+        // shortcut: "auto" keeps the colors in use, since asking the terminal for its
+        // background would read its answer as keys; ask before raw mode if that bites.
+        if let Some(mode) = config.theme.mode() {
+            app.set_mode(mode);
+        }
+        app.notice = Some("Settings applied.".to_owned());
+    }
+
     /// Pastes the comments in the background, as Rex takes a moment.
     fn deliver(&mut self, app: &mut App) {
         if let Some(delivering) = &self.delivering
@@ -408,12 +471,7 @@ impl Session {
         // an agent still writing one, as in Codiff. A new title, description, comment, or
         // viewed mark only shows.
         if state.files == app.state.files {
-            let (walkthrough, status) = (app.walkthrough.take(), app.status.take());
-            app.reload(state);
-            if let Some(walkthrough) = walkthrough {
-                app.open_walkthrough(walkthrough);
-            }
-            app.status = status;
+            app.reload_keeping_walkthrough(state);
             self.reread_file(app).await;
             return;
         }
@@ -541,6 +599,12 @@ async fn review(
             }
             None => true,
         });
+        if std::mem::take(&mut app.open_settings) {
+            match &session.config_path {
+                Some(config_path) => open_settings(terminal, app, config_path)?,
+                None => app.notice = Some("Settings need HOME to be set.".to_owned()),
+            }
+        }
         if let Some(id) = app.external_edit.take()
             && let Some(draft) = app.drafts.get(id)
         {
@@ -560,9 +624,17 @@ async fn review(
         if session.watcher.as_ref().is_some_and(Watcher::changed) {
             app.changed = true;
         }
-        // A refresh builds the review anew, which would drop text being written or a choice
-        // being made, so it waits for them.
+        // A refresh, or a theme from the settings, builds the review anew, which would drop
+        // text being written or a choice being made, so they wait for them.
         let typing = app.composer.is_some() || app.chooser.is_some();
+        if !typing
+            && session
+                .settings_watcher
+                .as_ref()
+                .is_some_and(FileWatcher::changed)
+        {
+            session.apply_settings(app);
+        }
         // A reading that is in goes first, so a refresh asked for meanwhile can start now.
         if !typing {
             session.take_refreshed(app).await;
@@ -608,6 +680,7 @@ async fn review(
             || refreshable
             || app.regenerate
             || app.external_edit.is_some()
+            || app.open_settings
             || (session.delivering.is_none() && app.to_send.is_some())
             || (session.sending.is_none()
                 && app.send.is_some()
@@ -761,28 +834,40 @@ fn release_input() -> std::io::Result<()> {
 /// Hands the terminal to `$VISUAL` or `$EDITOR` to edit `text`, and takes it back.
 fn edit_externally(screen: &mut DefaultTerminal, text: &str) -> Result<String> {
     let scratch = draft_file(text)?;
-    let path = scratch.path();
-    // The same terminal goes back to the shell's screen and returns, which keeps it
-    // from asking the terminal where its cursor is.
+    away(screen, || crate::editor::edit(scratch.path()))??;
+    Ok(std::fs::read_to_string(scratch.path())?)
+}
+
+fn open_settings(terminal: &mut DefaultTerminal, app: &mut App, path: &Path) -> Result<()> {
+    let opened = match &app.in_rex {
+        Some(_) => crate::rex::open_settings(path),
+        None => {
+            let program = std::env::current_exe()?;
+            match away(terminal, || {
+                std::process::Command::new(program)
+                    .arg("settings")
+                    .arg(path)
+                    .status()
+            })? {
+                Ok(status) if status.success() => Ok(()),
+                Ok(status) => Err(anyhow::anyhow!("the settings exited with {status}")),
+                Err(error) => Err(error.into()),
+            }
+        }
+    };
+    if let Err(error) = opened {
+        app.notice = Some(format!("Could not open the settings: {error:#}"));
+    }
+    Ok(())
+}
+
+/// The same terminal goes back to the shell's screen and returns, which keeps it from
+/// asking the terminal where its cursor is.
+fn away<T>(screen: &mut DefaultTerminal, run: impl FnOnce() -> T) -> Result<T> {
     terminal::disable_raw_mode()?;
     release_input()?;
     execute!(stdout(), LeaveAlternateScreen)?;
-    let editor = ["VISUAL", "EDITOR"]
-        .iter()
-        .find_map(|name| {
-            std::env::var(name)
-                .ok()
-                .filter(|editor| !editor.trim().is_empty())
-        })
-        .unwrap_or_else(|| "vi".to_owned());
-    // The shell splits an editor with arguments, such as `code --wait`.
-    let status = std::process::Command::new("sh")
-        .arg("-c")
-        .arg(format!("{editor} \"$1\""))
-        .arg("sh")
-        .arg(path)
-        .status();
-    let edited = std::fs::read_to_string(path);
+    let ran = run();
     terminal::enable_raw_mode()?;
     execute!(
         stdout(),
@@ -794,11 +879,7 @@ fn edit_externally(screen: &mut DefaultTerminal, text: &str) -> Result<String> {
     // do it too, but it first asks the terminal for the cursor, which not all answer.
     screen.swap_buffers();
     screen.swap_buffers();
-    match status {
-        Ok(status) if status.success() => Ok(edited?),
-        Ok(status) => anyhow::bail!("{editor} exited with {status}"),
-        Err(error) => anyhow::bail!("could not run {editor}: {error}"),
-    }
+    Ok(ran)
 }
 
 /// A file holding `text` for the editor, made under a name nobody can guess or have

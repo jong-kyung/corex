@@ -21,6 +21,7 @@ use super::narrative::{self, Outline};
 use super::rows::{self, CardLine, Code, DiffStyle, Row, Rows};
 use super::search::{self, Found, Search};
 use super::text;
+use super::text::edit_line;
 use super::tree::{self, Entry};
 use super::view;
 use super::viewed::{self, Change, FileMarks, Folds, Marks, Viewed};
@@ -259,6 +260,7 @@ pub struct App {
     pub drafts: Drafts,
     /// A draft to edit in `$EDITOR`, which the event loop opens.
     pub external_edit: Option<u64>,
+    pub open_settings: bool,
     pub notice: Option<String>,
     /// That a newer rexview is out, and how to get it.
     pub upgrade: Option<String>,
@@ -327,23 +329,6 @@ fn row_at(rows: &Rows, (place, wrapping): (usize, bool)) -> usize {
         row -= 1;
     }
     row.min(rows.rows.len().saturating_sub(1))
-}
-
-/// Edits a line of text with a key, a plain character typed or Backspace, and says whether
-/// the text changed.
-fn edit_line(text: &mut String, key: KeyEvent) -> bool {
-    match key.code {
-        KeyCode::Backspace => text.pop().is_some(),
-        KeyCode::Char(character)
-            if !key
-                .modifiers
-                .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SUPER) =>
-        {
-            text.push(character);
-            true
-        }
-        _ => false,
-    }
 }
 
 /// Moves a scroll position from `old` rows to `new` ones, keeping its offset within the
@@ -478,6 +463,7 @@ impl App {
             threads,
             drafts: Drafts::in_memory(),
             external_edit: None,
+            open_settings: false,
             notice: None,
             upgrade: None,
             selection: None,
@@ -499,6 +485,23 @@ impl App {
             app.open_walkthrough(walkthrough);
         }
         app
+    }
+
+    pub fn set_mode(&mut self, mode: Mode) {
+        if mode == self.mode {
+            return;
+        }
+        self.mode = mode;
+        self.reload_keeping_walkthrough(self.state.clone());
+    }
+
+    pub fn reload_keeping_walkthrough(&mut self, state: ReviewState) {
+        let (walkthrough, status) = (self.walkthrough.take(), self.status.take());
+        self.reload(state);
+        if let Some(walkthrough) = walkthrough {
+            self.open_walkthrough(walkthrough);
+        }
+        self.status = status;
     }
 
     /// Shows `state` in place of the review, with no walkthrough. The diff style, focus,
@@ -2128,6 +2131,7 @@ impl App {
                 }
             }
             Action::EditCommentExternally => self.external_edit = self.draft_at_cursor(),
+            Action::OpenSettings => self.open_settings = true,
             Action::DeleteComment => match self.comment_at_cursor() {
                 Some(CommentRef::Draft(id)) => {
                     self.drafts.remove(id);
