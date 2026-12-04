@@ -96,18 +96,12 @@
         "scroll_left": {
           "$ref": "#/definitions/binding",
           "description": "Scroll the code left.",
-          "default": [
-            "h",
-            "left"
-          ]
+          "default": "left"
         },
         "scroll_right": {
           "$ref": "#/definitions/binding",
           "description": "Scroll the code right.",
-          "default": [
-            "l",
-            "right"
-          ]
+          "default": "right"
         },
         "half_page_down": {
           "$ref": "#/definitions/binding",

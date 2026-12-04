@@ -63,7 +63,7 @@ A cursor marks one row of the diff, and the view follows it with a few rows to s
 | `n`, `p` | Go to the next or previous file. In a walkthrough, go to the next or previous stop, which goes on into the next chapter |
 | `/` | Find text in the paths and the changed lines, ignoring case, and in a walkthrough's prose too. Folded files and cards with matches open, and in the file tree only the files with matches show. Esc leaves the one with the cursor open. The bottom bar counts the lines with matches, such as `3/12`. Enter goes to the next line with matches, Shift+Enter or Alt+Enter to the previous one, and Esc closes the search with the cursor on the last one |
 | `]`, `[` | Go to the next or previous hunk |
-| `h`, `l` | Scroll long lines left or right |
+| `←`, `→` | Scroll long lines left or right |
 | `s` | Move the cursor to the other side of a split diff |
 | `tab` | Move the focus between the tree and the diff |
 | `,` | Change the [settings](#settings) |

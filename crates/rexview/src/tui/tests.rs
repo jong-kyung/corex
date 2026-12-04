@@ -324,7 +324,7 @@ fn long_lines_scroll_sideways_to_their_end() {
     );
 
     for _ in 0..30 {
-        press(&mut app, KeyCode::Char('l'));
+        press(&mut app, KeyCode::Right);
     }
     let max = app.scroll_x;
     assert!(
@@ -343,7 +343,7 @@ fn long_lines_scroll_sideways_to_their_end() {
     app.handle_mouse(at(MouseEventKind::ScrollUp, KeyModifiers::SHIFT));
     assert_eq!(app.scroll_x, max - 8);
     app.handle_mouse(at(MouseEventKind::ScrollLeft, KeyModifiers::NONE));
-    press(&mut app, KeyCode::Char('h'));
+    press(&mut app, KeyCode::Left);
     assert_eq!(app.scroll_x, max - 24);
 }
 

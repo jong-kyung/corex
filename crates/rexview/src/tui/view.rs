@@ -1238,7 +1238,17 @@ fn draw_hints(frame: &mut Frame, app: &App, area: Rect) {
         }
         let keys: Option<Vec<&str>> = actions
             .iter()
-            .map(|action| app.keymap.labels(*action).first().map(String::as_str))
+            .map(|action| {
+                let key = app.keymap.labels(*action).first()?;
+                // The arrows say in a cell what their names say in five.
+                Some(match key.as_str() {
+                    "left" => "←",
+                    "right" => "→",
+                    "up" => "↑",
+                    "down" => "↓",
+                    key => key,
+                })
+            })
             .collect();
         if let Some(keys) = keys {
             text.push_str(&format!(" {} {name} ", keys.join("/")));
