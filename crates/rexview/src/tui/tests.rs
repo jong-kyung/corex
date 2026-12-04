@@ -2467,6 +2467,38 @@ fn a_search_in_a_walkthrough_finds_its_prose_paths_and_code() {
 }
 
 #[test]
+fn a_search_in_a_walkthrough_opens_folded_cards_with_matches() {
+    let mut app = walkthrough_app();
+    render(&mut app, 110, 40);
+    // The first stop's card, src/main.rs, is viewed, which folds it.
+    let card = app
+        .rows
+        .rows
+        .iter()
+        .position(|row| matches!(row, Row::Card { file: 2, .. }))
+        .unwrap();
+    move_to(&mut app, card);
+    press(&mut app, KeyCode::Char('v'));
+    assert!(!render(&mut app, 110, 40).contains("println!(\"hello\")"));
+
+    search(&mut app, "hello");
+    let screen = render(&mut app, 110, 40);
+    assert!(
+        screen.contains("1/1") && screen.contains("println!(\"hello\")"),
+        "{screen}"
+    );
+    let found = app.cursor;
+
+    // Closing the search leaves the card with the cursor open, on the match.
+    press(&mut app, KeyCode::Esc);
+    let screen = render(&mut app, 110, 40);
+    assert!(screen.contains("println!(\"hello\")"), "{screen}");
+    assert_eq!(app.cursor, found);
+    let text = app.target_at(app.cursor, false).map(|target| target.text);
+    assert_eq!(text.as_deref(), Some("    println!(\"hello\");"));
+}
+
+#[test]
 fn a_match_in_a_walkthroughs_prose_is_set_apart_beside_its_code_span() {
     let mut app = walkthrough_app();
     let mut terminal = Terminal::new(TestBackend::new(110, 40)).unwrap();

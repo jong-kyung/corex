@@ -9,6 +9,7 @@ use rexview_core::summary::LineCount;
 use rexview_core::walkthrough::{HunkGroup, Stop, Walkthrough};
 
 use super::rows::{Code, DiffStyle, Row, Rows, push_lines};
+use super::search;
 use super::text::{sanitize, width, wrap};
 use super::viewed::{Folds, Marks};
 
@@ -56,6 +57,40 @@ pub fn stops(walkthrough: &Walkthrough) -> Vec<(usize, &Stop)> {
         .iter()
         .enumerate()
         .flat_map(|(index, chapter)| chapter.stops.iter().map(move |stop| (index, stop)))
+        .collect()
+}
+
+/// The folded cards among `rows` whose code has `needle`, by file and hunk ids.
+pub fn folded_with(
+    files: &[ChangedFile],
+    code: &Code,
+    rows: &Rows,
+    needle: &[char],
+) -> Vec<(usize, Vec<String>)> {
+    let places = places(files);
+    let has = |id: &String| {
+        places.get(id).is_some_and(|place| {
+            code.get(place.file)
+                .and_then(|sections| sections.get(place.section))
+                .and_then(|hunks| hunks.get(place.ordinal.wrapping_sub(1)))
+                .is_some_and(|hunk| {
+                    hunk.lines
+                        .iter()
+                        .any(|line| search::contains(&line.line.text, needle))
+                })
+        })
+    };
+    rows.rows
+        .iter()
+        .filter_map(|row| match row {
+            Row::Card {
+                file,
+                hunks,
+                folded: true,
+                ..
+            } if hunks.iter().any(has) => Some((*file, hunks.clone())),
+            _ => None,
+        })
         .collect()
 }
 

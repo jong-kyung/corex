@@ -99,7 +99,7 @@ pub fn in_file(needle: &[char], file: &ChangedFile, code: &[Vec<Hunk>]) -> bool 
     texts.any(|text| contains(text, needle))
 }
 
-fn contains(text: &str, needle: &[char]) -> bool {
+pub fn contains(text: &str, needle: &[char]) -> bool {
     !needle.is_empty()
         && text.char_indices().any(|(at, _)| {
             lowercase(&text[at..])
