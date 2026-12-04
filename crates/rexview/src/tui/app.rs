@@ -310,6 +310,27 @@ fn row_at(rows: &Rows, (place, wrapping): (usize, bool)) -> usize {
     row.min(rows.rows.len().saturating_sub(1))
 }
 
+/// Whether two rows show the same thing, a card whether it is folded or not.
+fn same_row(a: &Row, b: &Row) -> bool {
+    match (a, b) {
+        (
+            Row::Card {
+                file,
+                section,
+                hunks,
+                ..
+            },
+            Row::Card {
+                file: other_file,
+                section: other_section,
+                hunks: other_hunks,
+                ..
+            },
+        ) => (file, section, hunks) == (other_file, other_section, other_hunks),
+        _ => a == b,
+    }
+}
+
 /// What folds the file or card whose header is at `header`: its path, its hunks, and
 /// whether it is viewed.
 fn fold_key<'a>(
@@ -1055,21 +1076,36 @@ impl App {
     /// match at or after the cursor.
     fn find_from_cursor(&mut self) {
         // A match in a walkthrough's prose leaves the cursor on the next line it can rest
-        // on, so the search goes on from the match instead.
+        // on, so the search goes on from the match instead, found by what its row shows,
+        // since cards that fold again move the rows.
         let at_match = self
             .search
             .as_ref()
             .and_then(|search| search.found.get(search.current))
-            .map(|found| found.row)
-            .filter(|_| self.view == View::Walkthrough);
+            .filter(|_| self.view == View::Walkthrough)
+            .map(|found| {
+                let shown = self.rows.rows[found.row].clone();
+                (shown, found.old_side, self.file_at(found.row))
+            });
         self.rebuild();
-        let cursor = at_match.unwrap_or(self.cursor);
+        let cursor = self.cursor;
         if let Some(search) = &mut self.search {
-            search.current = search
-                .found
-                .iter()
-                .position(|found| found.row >= cursor)
-                .unwrap_or(0);
+            let rows = &self.rows;
+            let again = at_match.and_then(|(shown, old_side, item)| {
+                let from = item.and_then(|item| rows.item_starts.get(item)).copied();
+                search.found.iter().position(|found| {
+                    found.row >= from.unwrap_or(0)
+                        && found.old_side == old_side
+                        && same_row(&rows.rows[found.row], &shown)
+                })
+            });
+            search.current = again.unwrap_or_else(|| {
+                search
+                    .found
+                    .iter()
+                    .position(|found| found.row >= cursor)
+                    .unwrap_or(0)
+            });
         }
         self.show_found();
     }
@@ -1131,6 +1167,7 @@ impl App {
 
     fn close_search(&mut self) {
         let line = self.target_at(self.cursor, self.cursor_old);
+        let shown = self.rows.rows.get(self.cursor).cloned();
         // The file in the tree, or the stop in a walkthrough.
         let item = self.file_at(self.cursor);
         // A folded file or card the search opened stays open while the cursor is on its line.
@@ -1152,10 +1189,17 @@ impl App {
                 .get(item + 1)
                 .copied()
                 .unwrap_or(self.rows.rows.len());
-        let row = line.and_then(|line| {
-            rows.into_iter()
-                .find(|&row| self.target_at(row, line.old_side).as_ref() == Some(&line))
-        });
+        // The cursor's line, or else the header it was on, such as a card's whose path
+        // matched.
+        let row = match (line, shown) {
+            (Some(line), _) => rows
+                .into_iter()
+                .find(|&row| self.target_at(row, line.old_side).as_ref() == Some(&line)),
+            (None, Some(shown)) => rows
+                .into_iter()
+                .find(|&row| same_row(&self.rows.rows[row], &shown)),
+            (None, None) => None,
+        };
         match row {
             Some(row) => self.move_cursor(row),
             None => self.select_file(item),

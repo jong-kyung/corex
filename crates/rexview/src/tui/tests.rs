@@ -10,7 +10,7 @@ use rexview_core::repo::{ChangedFile, FileStatus, LoadState, ReviewState, Sectio
 use super::app::{App, Focus};
 use super::highlight::Mode;
 use super::keys::Keymap;
-use super::rows::{DiffStyle, Row};
+use super::rows::{DiffStyle, Row, card_title};
 use super::view;
 use super::viewed::Viewed;
 
@@ -2494,6 +2494,51 @@ fn a_search_in_a_walkthrough_opens_folded_cards_with_matches() {
     assert_eq!(app.cursor, found);
     let text = app.target_at(app.cursor, false).map(|target| target.text);
     assert_eq!(text.as_deref(), Some("    println!(\"hello\");"));
+}
+
+#[test]
+fn closing_a_search_stays_on_the_card_whose_path_matched() {
+    let mut app = walkthrough_app();
+    render(&mut app, 110, 40);
+    search(&mut app, "unstaged");
+    let card = |app: &App| match &app.rows.rows[app.cursor] {
+        Row::Card { file, section, .. } => Some(card_title(&app.state.files[*file], *section)),
+        _ => None,
+    };
+    let found = card(&app);
+    assert!(
+        found
+            .as_deref()
+            .is_some_and(|title| title.ends_with("unstaged")),
+        "{found:?}"
+    );
+    press(&mut app, KeyCode::Esc);
+    assert_eq!(card(&app), found);
+}
+
+#[test]
+fn typing_more_of_a_query_stays_on_its_match_as_cards_fold_again() {
+    let mut app = walkthrough_app();
+    render(&mut app, 110, 40);
+    let card = app
+        .rows
+        .rows
+        .iter()
+        .position(|row| matches!(row, Row::Card { file, .. } if app.state.files[*file].path == "src/main.rs"))
+        .unwrap();
+    move_to(&mut app, card);
+    press(&mut app, KeyCode::Char('v'));
+    search(&mut app, "m");
+    let text = |app: &App| app.target_at(app.cursor, false).map(|target| target.text);
+    for _ in 0..20 {
+        if text(&app).as_deref() == Some("pub mod c;") {
+            break;
+        }
+        press(&mut app, KeyCode::Enter);
+    }
+    assert_eq!(text(&app).as_deref(), Some("pub mod c;"));
+    press(&mut app, KeyCode::Char('o'));
+    assert_eq!(text(&app).as_deref(), Some("pub mod c;"));
 }
 
 #[test]
