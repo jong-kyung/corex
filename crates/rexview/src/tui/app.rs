@@ -198,8 +198,6 @@ pub struct App {
     hunk_ids: Vec<Vec<String>>,
     pub marks: Marks,
     pub folds: Folds,
-    /// The first item of each chapter, then the support item.
-    chapter_starts: Vec<usize>,
     pub tree: Vec<Entry>,
     pub counts: Vec<LineCount>,
     /// Prod, tests, other, and total line counts.
@@ -264,8 +262,6 @@ pub struct App {
     pub notice: Option<String>,
     /// That a newer rexview is out, and how to get it.
     pub upgrade: Option<String>,
-    /// The row a range of lines to comment on starts at.
-    pub selection: Option<usize>,
     pub chooser: Option<Choice>,
     /// What to send to GitHub, whether something is on its way, and why the last
     /// sending failed.
@@ -420,7 +416,6 @@ impl App {
             hunk_ids,
             marks,
             folds: Folds::default(),
-            chapter_starts: Vec::new(),
             code,
             palette: Palette::new(mode),
             tree: tree::build(&state.files, &[]),
@@ -466,7 +461,6 @@ impl App {
             open_settings: false,
             notice: None,
             upgrade: None,
-            selection: None,
             chooser: None,
             send: None,
             sending: false,
@@ -523,6 +517,7 @@ impl App {
         let mut next = App::new(state, label, self.style, keymap, self.mode, None, viewed);
         next.focus = self.focus;
         next.can_regenerate = self.can_regenerate;
+        next.regenerate = self.regenerate;
         // A refresh asked for while this one was being read still runs, and a change found
         // meanwhile still shows.
         next.refresh = self.refresh;
@@ -600,7 +595,6 @@ impl App {
             &self.folds,
         );
         self.attach_comments(&mut rows, false);
-        self.selection = None;
         // The filter is the file tree's, so typing it ends where the walkthrough opens.
         self.filtering = false;
         let tree = std::mem::replace(&mut self.rows, rows);
@@ -616,16 +610,6 @@ impl App {
         self.visited = vec![false; self.rows.item_starts.len()];
         if let Some(first) = self.visited.first_mut() {
             *first = true;
-        }
-        let stops = narrative::stops(&walkthrough);
-        self.chapter_starts.clear();
-        for (item, (chapter, _)) in stops.iter().enumerate() {
-            if self.chapter_starts.len() <= *chapter {
-                self.chapter_starts.push(item);
-            }
-        }
-        if !walkthrough.support.is_empty() {
-            self.chapter_starts.push(stops.len());
         }
         self.walkthrough = Some(walkthrough);
         self.view = View::Walkthrough;
@@ -927,13 +911,6 @@ impl App {
     fn move_cursor(&mut self, row: usize) {
         self.cursor_away = false;
         let row = self.snap(row, true);
-        // A jump out of the selected hunk lets the selection go.
-        if self
-            .selection
-            .is_some_and(|anchor| !self.one_range(anchor, row))
-        {
-            self.selection = None;
-        }
         self.cursor = row;
         self.reveal_cursor();
         self.follow_cursor();
@@ -941,27 +918,6 @@ impl App {
 
     /// Moves the cursor by `delta` rows, keeping a margin toward the edge it moves to.
     fn step_cursor(&mut self, mut delta: isize) {
-        // A range of lines stays within one hunk of one file, as GitHub takes it, and
-        // steps over the comment cards between its lines.
-        if let Some(anchor) = self.selection {
-            let mut next = self
-                .cursor
-                .saturating_add_signed(delta)
-                .min(self.last_row());
-            while matches!(
-                self.rows.rows.get(next),
-                Some(Row::Comment { .. } | Row::Beside(_))
-            ) && let Some(row) = next
-                .checked_add_signed(delta.signum())
-                .filter(|row| *row <= self.last_row())
-            {
-                next = row;
-            }
-            if !self.one_range(anchor, next) {
-                return;
-            }
-            delta = next as isize - self.cursor as isize;
-        }
         let next = self.snap(
             self.cursor
                 .saturating_add_signed(delta)
@@ -1020,7 +976,7 @@ impl App {
     }
 
     /// Puts `row` at the top of the screen with the cursor on it, as moving to a file,
-    /// stop, chapter, or hunk does.
+    /// stop, or hunk does.
     fn jump_to(&mut self, row: usize) {
         self.scroll = row.min(self.max_scroll());
         self.move_cursor(row);
@@ -1288,24 +1244,6 @@ impl App {
         }
     }
 
-    /// Moves to the next chapter's first stop, or back to this chapter's first stop and
-    /// then the previous chapter's. The support section counts as the last chapter.
-    fn step_chapter(&mut self, forward: bool) {
-        if self.view != View::Walkthrough {
-            return;
-        }
-        let starts = &self.chapter_starts;
-        let target = match forward {
-            true => starts.iter().find(|&&start| start > self.selected),
-            false => starts.iter().rev().find(|&&start| {
-                start < self.selected || (start == self.selected && self.item_scrolled())
-            }),
-        };
-        if let Some(&target) = target {
-            self.select_file(target);
-        }
-    }
-
     /// Whether the cursor is past the first row of the selected item it can rest on.
     fn item_scrolled(&self) -> bool {
         self.rows
@@ -1377,34 +1315,6 @@ impl App {
             Row::Comment { reference, .. } => Some(*reference),
             _ => None,
         }
-    }
-
-    /// Whether rows `a` and `b` are code lines of one hunk, which one comment can span.
-    fn one_range(&self, a: usize, b: usize) -> bool {
-        let hunk = |row: usize| self.rows.hunk_starts.partition_point(|&start| start <= row);
-        let (Some(first), Some(last)) = (
-            self.target_at(a, self.cursor_old),
-            self.target_at(b, self.cursor_old),
-        ) else {
-            return false;
-        };
-        first.path == last.path && first.section == last.section && hunk(a) == hunk(b)
-    }
-
-    /// The lines selected, as the first and the last, or the cursor's line alone.
-    fn selected_lines(&self) -> Option<(Target, Option<Target>)> {
-        let Some(anchor) = self.selection else {
-            return self
-                .target_at(self.cursor, self.cursor_old)
-                .map(|target| (target, None));
-        };
-        if !self.one_range(anchor, self.cursor) {
-            return None;
-        }
-        let (first, last) = (anchor.min(self.cursor), anchor.max(self.cursor));
-        let last = self.target_at(last, self.cursor_old)?;
-        let first = self.target_at(first, self.cursor_old)?;
-        Some((last, Some(first)))
     }
 
     /// Asks which review to submit.
@@ -1620,43 +1530,6 @@ impl App {
         self.rebuild_keeping_lines();
     }
 
-    /// Puts the cursor on the card of the last question asked, in the other view if this
-    /// one doesn't show its line.
-    fn show_last_answer(&mut self) {
-        let Some(id) = self.answers.last().map(|asked| asked.id) else {
-            self.notice = Some("No question asked yet.".to_owned());
-            return;
-        };
-        let card = |rows: &Rows| {
-            rows.rows.iter().position(|row| {
-                row.card_lines().any(|card| {
-                    matches!(card, Row::Comment { reference: CommentRef::Answer(at), .. } if *at == id)
-                })
-            })
-        };
-        if card(&self.rows).is_none()
-            && self
-                .stash
-                .as_ref()
-                .is_some_and(|stash| card(&stash.rows).is_some())
-        {
-            self.toggle_view();
-        }
-        match card(&self.rows) {
-            Some(row) => {
-                self.focus = Focus::Diff;
-                if let Row::Beside(pair) = &self.rows.rows[row] {
-                    self.cursor_old = !matches!(
-                        pair.1,
-                        Row::Comment { reference: CommentRef::Answer(at), .. } if at == id
-                    );
-                }
-                self.move_cursor(row);
-            }
-            None => self.notice = Some("The last question's line is hidden.".to_owned()),
-        }
-    }
-
     pub fn rewrap(&mut self, width: u16) {
         if self.rows.wrap_width == width {
             return;
@@ -1672,6 +1545,9 @@ impl App {
     }
 
     pub fn set_style(&mut self, style: DiffStyle) {
+        if style == self.style {
+            return;
+        }
         self.style = style;
         self.rebuild();
     }
@@ -1810,13 +1686,12 @@ impl App {
     }
 
     /// Rebuilds the rows after only the rows that wrap changed, as when the width changes
-    /// or an answer comes in, keeping the cursor, the view, and a selection on their lines.
+    /// or an answer comes in, keeping the cursor and the view on their lines.
     fn rebuild_keeping_lines(&mut self) {
         let (cursor, scroll) = (
             place(&self.rows, self.cursor),
             place(&self.rows, self.scroll),
         );
-        let selection = self.selection.map(|anchor| place(&self.rows, anchor));
         let stashed = self.stash.as_ref().map(|stash| {
             (
                 place(&stash.rows, stash.cursor),
@@ -1826,7 +1701,6 @@ impl App {
         self.rebuild();
         self.cursor = row_at(&self.rows, cursor);
         self.scroll = row_at(&self.rows, scroll);
-        self.selection = selection.map(|anchor| row_at(&self.rows, anchor));
         if let (Some(stash), Some((cursor, scroll))) = (&mut self.stash, stashed) {
             stash.cursor = row_at(&stash.rows, cursor);
             stash.scroll = row_at(&stash.rows, scroll);
@@ -1835,8 +1709,6 @@ impl App {
 
     /// Rebuilds the rows of both views after the style or the viewed marks change.
     fn rebuild(&mut self) {
-        // The rows a selection began at may move.
-        self.selection = None;
         // An answer stays while its draft does, or while its line keeps its number and code.
         let (files, code, drafts) = (&self.state.files, &self.code, &self.drafts);
         self.answers.retain(|asked| match asked.draft {
@@ -1906,7 +1778,6 @@ impl App {
     /// Switches between the walkthrough and the file tree, each keeping its place.
     pub fn toggle_view(&mut self) {
         let Some(stash) = &mut self.stash else { return };
-        self.selection = None;
         std::mem::swap(&mut self.rows, &mut stash.rows);
         std::mem::swap(&mut self.scroll, &mut stash.scroll);
         std::mem::swap(&mut self.cursor, &mut stash.cursor);
@@ -1960,9 +1831,6 @@ impl App {
             }
             return;
         }
-        if key.code == KeyCode::Esc && self.selection.take().is_some() {
-            return;
-        }
         if self.show_help {
             // The scrolling keys move through a help too tall for the screen; others close it.
             match self.keymap.action(key) {
@@ -2003,18 +1871,14 @@ impl App {
                     Focus::Diff
                 };
             }
-            Action::ToggleDiffStyle => {
-                self.set_style(if self.style == DiffStyle::Split {
-                    DiffStyle::Unified
-                } else {
-                    DiffStyle::Split
-                });
-            }
             Action::ToggleView => self.toggle_view(),
             Action::ToggleViewed => self.toggle_viewed(),
             Action::ToggleCollapse => self.toggle_fold(),
-            Action::Regenerate => self.regenerate = self.may_regenerate(),
-            Action::Refresh => self.refresh = true,
+            Action::Refresh => {
+                self.refresh = true;
+                // An agent's walkthrough is written again too, about the same changes or not.
+                self.regenerate = self.may_regenerate();
+            }
             Action::Ask => {
                 // A draft is asked about as it is, as Codiff's Ask does, unless its line is gone.
                 if self.outdated_at_cursor() {
@@ -2055,31 +1919,11 @@ impl App {
                     None => self.ask_line(target),
                 }
             }
-            Action::Comment => match self.selected_lines() {
-                Some((last, first)) => {
-                    let label = match &first {
-                        Some(first) if first.line != last.line => {
-                            format!("{}:{}-{}", last.path, first.line, last.line)
-                        }
-                        _ => last.label(),
-                    };
-                    self.selection = None;
-                    let title = format!("Comment on {label}");
-                    self.open_composer(Purpose::NewDraft(last, first), title, String::new());
+            Action::Comment => {
+                if let Some(target) = self.target_at(self.cursor, self.cursor_old) {
+                    let title = format!("Comment on {}", target.label());
+                    self.open_composer(Purpose::NewDraft(target, None), title, String::new());
                 }
-                None => {
-                    if self.selection.take().is_some() {
-                        self.notice = Some("A comment's lines stay within one hunk.".to_owned());
-                    }
-                }
-            },
-            Action::SelectRange => {
-                self.selection = match self.selection {
-                    Some(_) => None,
-                    None => self
-                        .target_at(self.cursor, self.cursor_old)
-                        .map(|_| self.cursor),
-                };
             }
             Action::SendComment => match self.draft_at_cursor() {
                 Some(_) if self.state.pull_request.is_none() => {
@@ -2148,7 +1992,6 @@ impl App {
                     self.cursor_old = !self.cursor_old;
                 }
             }
-            Action::ShowAnswer => self.show_last_answer(),
             _ if self.focus == Focus::Files => self.handle_files_action(action),
             Action::MoveDown => self.step_cursor(1),
             Action::MoveUp => self.step_cursor(-1),
@@ -2167,9 +2010,6 @@ impl App {
             Action::PreviousFile => self.step_file(false),
             Action::NextHunk => self.step_hunk(true),
             Action::PreviousHunk => self.step_hunk(false),
-            Action::NextChapter => self.step_chapter(true),
-            Action::PreviousChapter => self.step_chapter(false),
-            Action::Select => {}
         }
     }
 
@@ -2181,9 +2021,6 @@ impl App {
             Action::MoveUp => self.select_first((0..selected).rev()),
             Action::Top => self.select_first(0..items),
             Action::Bottom => self.select_first((0..items).rev()),
-            Action::Select => self.focus = Focus::Diff,
-            Action::NextChapter => self.step_chapter(true),
-            Action::PreviousChapter => self.step_chapter(false),
             _ => {}
         }
     }

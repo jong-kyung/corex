@@ -25,34 +25,27 @@ pub enum Action {
     SearchDiffs,
     NextHunk,
     PreviousHunk,
-    NextChapter,
-    PreviousChapter,
     ToggleView,
     ToggleViewed,
     ToggleCollapse,
-    Regenerate,
     Refresh,
     Ask,
-    ShowAnswer,
     SwitchSide,
     Comment,
     EditComment,
     EditCommentExternally,
     DeleteComment,
-    SelectRange,
     SendComment,
     SubmitReview,
     SendComments,
     OpenSettings,
-    ToggleDiffStyle,
     ToggleFocus,
-    Select,
     Help,
     Quit,
 }
 
 impl Action {
-    pub const ALL: [Action; 40] = [
+    pub const ALL: [Action; 33] = [
         Action::MoveDown,
         Action::MoveUp,
         Action::ScrollLeft,
@@ -69,28 +62,21 @@ impl Action {
         Action::SearchDiffs,
         Action::NextHunk,
         Action::PreviousHunk,
-        Action::NextChapter,
-        Action::PreviousChapter,
         Action::ToggleView,
         Action::ToggleViewed,
         Action::ToggleCollapse,
-        Action::Regenerate,
         Action::Refresh,
         Action::Ask,
-        Action::ShowAnswer,
         Action::SwitchSide,
         Action::Comment,
         Action::EditComment,
         Action::EditCommentExternally,
         Action::DeleteComment,
-        Action::SelectRange,
         Action::SendComment,
         Action::SubmitReview,
         Action::SendComments,
         Action::OpenSettings,
-        Action::ToggleDiffStyle,
         Action::ToggleFocus,
-        Action::Select,
         Action::Help,
         Action::Quit,
     ];
@@ -116,8 +102,12 @@ impl Action {
             Action::PageUp => ("page_up", &["pageup"], "scroll a page up"),
             Action::Top => ("top", &["g", "home"], "jump to the top"),
             Action::Bottom => ("bottom", &["G", "end"], "jump to the bottom"),
-            Action::NextFile => ("next_file", &["n"], "next file or walkthrough stop"),
-            Action::PreviousFile => ("previous_file", &["p"], "previous file or walkthrough stop"),
+            Action::NextFile => ("next_file", &["n"], "next file, or stop in a walkthrough"),
+            Action::PreviousFile => (
+                "previous_file",
+                &["p"],
+                "previous file, or stop in a walkthrough",
+            ),
             Action::FilterFiles => (
                 "filter_files",
                 &["f"],
@@ -126,8 +116,6 @@ impl Action {
             Action::SearchDiffs => ("search_diffs", &["/"], "find text in the diffs"),
             Action::NextHunk => ("next_hunk", &["]"], "next hunk"),
             Action::PreviousHunk => ("previous_hunk", &["["], "previous hunk"),
-            Action::NextChapter => ("next_chapter", &["}"], "next walkthrough chapter"),
-            Action::PreviousChapter => ("previous_chapter", &["{"], "previous walkthrough chapter"),
             Action::ToggleView => ("toggle_view", &["w"], "switch walkthrough and file tree"),
             Action::ToggleViewed => (
                 "toggle_viewed",
@@ -139,11 +127,9 @@ impl Action {
                 &["z"],
                 "collapse or expand the file or card",
             ),
-            Action::Regenerate => ("regenerate", &["R"], "write the walkthrough again"),
             Action::Refresh => ("refresh", &["r"], "read the changes again"),
             Action::Ask => ("ask", &["a"], "ask the agent about the cursor's line"),
-            Action::ShowAnswer => ("show_answer", &["A"], "go to the last answer"),
-            Action::SwitchSide => ("switch_side", &["o"], "move the cursor to the other side"),
+            Action::SwitchSide => ("switch_side", &["s"], "move the cursor to the other side"),
             Action::Comment => ("comment", &["c"], "comment on the cursor's line"),
             Action::EditComment => ("edit_comment", &["e"], "edit the draft under the cursor"),
             Action::EditCommentExternally => (
@@ -152,7 +138,6 @@ impl Action {
                 "edit the draft in $EDITOR",
             ),
             Action::DeleteComment => ("delete_comment", &["d"], "delete the draft or answer"),
-            Action::SelectRange => ("select_range", &["V"], "select lines to comment on"),
             Action::SendComment => ("send_comment", &["P"], "send the draft as a comment now"),
             Action::SubmitReview => (
                 "submit_review",
@@ -161,13 +146,11 @@ impl Action {
             ),
             Action::SendComments => ("send_comments", &["m"], "send the comments to an agent"),
             Action::OpenSettings => ("open_settings", &[","], "change the settings"),
-            Action::ToggleDiffStyle => ("toggle_diff_style", &["s"], "switch split and unified"),
             Action::ToggleFocus => (
                 "toggle_focus",
                 &["tab", "shift+tab"],
                 "move between files and diff",
             ),
-            Action::Select => ("select", &["enter"], "show the selected file"),
             Action::Help => ("help", &["?"], "show this help"),
             Action::Quit => ("quit", &["q"], "quit"),
         }
@@ -493,7 +476,7 @@ mod tests {
         };
         let keymap = Keymap::new(&overrides(&[
             ("next_file", Binding::Many(vec!["x".into(), "é".into()])),
-            ("toggle_diff_style", Binding::One(String::new())),
+            ("switch_side", Binding::One(String::new())),
         ]))
         .unwrap();
         assert_eq!(
@@ -504,7 +487,7 @@ mod tests {
             keymap.action(key(KeyCode::Char('n'), KeyModifiers::NONE)),
             None
         );
-        assert!(keymap.labels(Action::ToggleDiffStyle).is_empty());
+        assert!(keymap.labels(Action::SwitchSide).is_empty());
 
         // The cursor keys are rebound like any other, under the names of what they do.
         let keymap =

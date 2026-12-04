@@ -142,12 +142,12 @@
         },
         "next_file": {
           "$ref": "#/definitions/binding",
-          "description": "Next file or walkthrough stop.",
+          "description": "Next file, or stop in a walkthrough.",
           "default": "n"
         },
         "previous_file": {
           "$ref": "#/definitions/binding",
-          "description": "Previous file or walkthrough stop.",
+          "description": "Previous file, or stop in a walkthrough.",
           "default": "p"
         },
         "filter_files": {
@@ -170,16 +170,6 @@
           "description": "Previous hunk.",
           "default": "["
         },
-        "next_chapter": {
-          "$ref": "#/definitions/binding",
-          "description": "Next walkthrough chapter.",
-          "default": "}"
-        },
-        "previous_chapter": {
-          "$ref": "#/definitions/binding",
-          "description": "Previous walkthrough chapter.",
-          "default": "{"
-        },
         "toggle_view": {
           "$ref": "#/definitions/binding",
           "description": "Switch walkthrough and file tree.",
@@ -195,11 +185,6 @@
           "description": "Collapse or expand the file or card.",
           "default": "z"
         },
-        "regenerate": {
-          "$ref": "#/definitions/binding",
-          "description": "Write the walkthrough again.",
-          "default": "R"
-        },
         "refresh": {
           "$ref": "#/definitions/binding",
           "description": "Read the changes again.",
@@ -210,15 +195,10 @@
           "description": "Ask the agent about the cursor's line.",
           "default": "a"
         },
-        "show_answer": {
-          "$ref": "#/definitions/binding",
-          "description": "Go to the last answer.",
-          "default": "A"
-        },
         "switch_side": {
           "$ref": "#/definitions/binding",
           "description": "Move the cursor to the other side.",
-          "default": "o"
+          "default": "s"
         },
         "comment": {
           "$ref": "#/definitions/binding",
@@ -240,11 +220,6 @@
           "description": "Delete the draft or answer.",
           "default": "d"
         },
-        "select_range": {
-          "$ref": "#/definitions/binding",
-          "description": "Select lines to comment on.",
-          "default": "V"
-        },
         "send_comment": {
           "$ref": "#/definitions/binding",
           "description": "Send the draft as a comment now.",
@@ -265,11 +240,6 @@
           "description": "Change the settings.",
           "default": ","
         },
-        "toggle_diff_style": {
-          "$ref": "#/definitions/binding",
-          "description": "Switch split and unified.",
-          "default": "s"
-        },
         "toggle_focus": {
           "$ref": "#/definitions/binding",
           "description": "Move between files and diff.",
@@ -277,11 +247,6 @@
             "tab",
             "shift+tab"
           ]
-        },
-        "select": {
-          "$ref": "#/definitions/binding",
-          "description": "Show the selected file.",
-          "default": "enter"
         },
         "help": {
           "$ref": "#/definitions/binding",

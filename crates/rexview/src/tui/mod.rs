@@ -265,6 +265,7 @@ impl Session {
             generator.custom_prompt = config.walkthrough_prompt;
         }
         self.settings = settings;
+        app.set_style(config.diff_style);
         if config.show_whitespace != self.options.show_whitespace {
             self.options.show_whitespace = config.show_whitespace;
             app.refresh = true;
@@ -435,6 +436,17 @@ impl Session {
 
     /// Takes the review read again, if it is in, and shows it when it changed, with a
     /// walkthrough for it.
+    /// Writes the walkthrough again for a refresh the reviewer asked for, updating the one
+    /// on screen, when an agent writes it.
+    fn regenerate(&mut self, app: &mut App) {
+        if std::mem::take(&mut app.regenerate)
+            && let Narrative::Agent(generator) = &self.narrative
+        {
+            let previous = app.walkthrough.clone();
+            self.generation = Some(generate(app, generator, previous.as_ref()));
+        }
+    }
+
     async fn take_refreshed(&mut self, app: &mut App) {
         let Some((_, read)) = &mut self.refreshing else {
             return;
@@ -455,6 +467,7 @@ impl Session {
             Ok(state) => state,
             Err(error) => {
                 app.refresh_error = Some(format!("Could not refresh: {error}"));
+                app.regenerate = false;
                 return;
             }
         };
@@ -465,6 +478,7 @@ impl Session {
         app.refresh_error = None;
         if state == app.state {
             self.reread_file(app).await;
+            self.regenerate(app);
             return;
         }
         // A walkthrough is about the files, so when they are the same it stays, and so does
@@ -473,6 +487,7 @@ impl Session {
         if state.files == app.state.files {
             app.reload_keeping_walkthrough(state);
             self.reread_file(app).await;
+            self.regenerate(app);
             return;
         }
         // An agent still writing about the old diff stops.
@@ -480,6 +495,7 @@ impl Session {
         self.generation = None;
         let previous = app.walkthrough.take();
         app.reload(state);
+        app.regenerate = false;
         self.narrate(app, previous).await;
         // The terminal heard the agent start, so it hears that it stopped, unless another
         // took its place.
@@ -647,12 +663,6 @@ async fn review(
             app.refresh = false;
             session.start_refresh(app);
         }
-        if std::mem::take(&mut app.regenerate)
-            && let Narrative::Agent(generator) = &session.narrative
-        {
-            let previous = app.walkthrough.clone();
-            session.generation = Some(generate(app, generator, previous.as_ref()));
-        }
         session.deliver(app);
         // Synchronized output shows each frame at once instead of line by line.
         execute!(stdout(), BeginSynchronizedUpdate)?;
@@ -678,7 +688,6 @@ async fn review(
         drawn?;
         let startable = !app.to_ask.is_empty()
             || refreshable
-            || app.regenerate
             || app.external_edit.is_some()
             || app.open_settings
             || (session.delivering.is_none() && app.to_send.is_some())
