@@ -2517,6 +2517,37 @@ fn closing_a_search_stays_on_the_card_whose_path_matched() {
 }
 
 #[test]
+fn typing_more_of_a_query_stays_in_the_file_of_its_match() {
+    let mut state = review();
+    let mut twin = state.files[2].clone();
+    twin.path = "src/twin.rs".into();
+    for section in &mut twin.sections {
+        section.id = section.id.replace("src/main.rs", "src/twin.rs");
+    }
+    state.files.push(twin);
+    let input = serde_json::json!({ "chapters": [{ "id": "c", "stops": [
+        { "hunkIds": ["src/main.rs:unstaged:h1", "src/twin.rs:unstaged:h1"], "prose": "Two." }
+    ] }] });
+    let walkthrough = rexview_core::walkthrough::normalize(&input, &state.files).unwrap();
+    let mut app = App::new(
+        state,
+        "Local changes".into(),
+        DiffStyle::Unified,
+        Keymap::default(),
+        Mode::Dark,
+        Some(walkthrough),
+        Viewed::in_memory(),
+    );
+    render(&mut app, 110, 40);
+    let file = |app: &App| app.target_at(app.cursor, false).map(|target| target.path);
+    search(&mut app, "hello");
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(file(&app).as_deref(), Some("src/twin.rs"));
+    press(&mut app, KeyCode::Char('"'));
+    assert_eq!(file(&app).as_deref(), Some("src/twin.rs"));
+}
+
+#[test]
 fn typing_more_of_a_query_stays_on_its_match_as_cards_fold_again() {
     let mut app = walkthrough_app();
     render(&mut app, 110, 40);
@@ -2571,14 +2602,19 @@ fn a_match_in_prose_taller_than_the_screen_stays_in_view() {
     let mut app = long_prose_app();
     render(&mut app, 110, 10);
     search(&mut app, "begins");
-    let screen = render(&mut app, 110, 10);
-    assert!(
-        screen
+    let shows = |app: &mut App| {
+        let screen = render(app, 110, 10);
+        let shown = screen
             .lines()
             .filter(|line| !line.contains("Find in diffs"))
-            .any(|line| line.contains("It begins.")),
-        "{screen}"
-    );
+            .any(|line| line.contains("It begins."));
+        (shown, screen)
+    };
+    let (shown, screen) = shows(&mut app);
+    assert!(shown, "{screen}");
+    press(&mut app, KeyCode::Esc);
+    let (shown, screen) = shows(&mut app);
+    assert!(shown, "closing the search leaves it in view:\n{screen}");
 }
 
 #[test]

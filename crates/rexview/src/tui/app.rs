@@ -310,6 +310,20 @@ fn row_at(rows: &Rows, (place, wrapping): (usize, bool)) -> usize {
     row.min(rows.rows.len().saturating_sub(1))
 }
 
+/// The header a file's or card's rows belong to, if `row` is in one.
+fn header_in(rows: &Rows, row: usize) -> Option<usize> {
+    rows.rows
+        .get(..=row)?
+        .iter()
+        .enumerate()
+        .rev()
+        .find_map(|(above, row)| match row {
+            Row::File(_) | Row::Card { .. } => Some(Some(above)),
+            Row::StopTitle(_) | Row::SupportTitle | Row::Prose(_) => Some(None),
+            _ => None,
+        })?
+}
+
 /// Whether two rows show the same thing, a card whether it is folded or not.
 fn same_row(a: &Row, b: &Row) -> bool {
     match (a, b) {
@@ -834,17 +848,7 @@ impl App {
 
     /// The header a file's or card's rows belong to, if `row` is in one.
     pub fn header_of(&self, row: usize) -> Option<usize> {
-        self.rows
-            .rows
-            .get(..=row)?
-            .iter()
-            .enumerate()
-            .rev()
-            .find_map(|(above, row)| match row {
-                Row::File(_) | Row::Card { .. } => Some(Some(above)),
-                Row::StopTitle(_) | Row::SupportTitle | Row::Prose(_) => Some(None),
-                _ => None,
-            })?
+        header_in(&self.rows, row)
     }
 
     /// The header held at the top of the diff while its file or card scrolls under it,
@@ -1084,19 +1088,32 @@ impl App {
             .and_then(|search| search.found.get(search.current))
             .filter(|_| self.view == View::Walkthrough)
             .map(|found| {
-                let shown = self.rows.rows[found.row].clone();
-                (shown, found.old_side, self.file_at(found.row))
+                let shown = |row: usize| self.rows.rows[row].clone();
+                let card = self.header_of(found.row).map(shown);
+                (
+                    shown(found.row),
+                    card,
+                    found.old_side,
+                    self.file_at(found.row),
+                )
             });
         self.rebuild();
         let cursor = self.cursor;
         if let Some(search) = &mut self.search {
             let rows = &self.rows;
-            let again = at_match.and_then(|(shown, old_side, item)| {
+            let again = at_match.and_then(|(shown, card, old_side, item)| {
                 let from = item.and_then(|item| rows.item_starts.get(item)).copied();
+                // A line of code is the same in its own card, as two files may share one.
+                let in_card = |row: usize| match (&card, header_in(rows, row)) {
+                    (Some(card), Some(header)) => same_row(&rows.rows[header], card),
+                    (None, None) => true,
+                    _ => false,
+                };
                 search.found.iter().position(|found| {
                     found.row >= from.unwrap_or(0)
                         && found.old_side == old_side
                         && same_row(&rows.rows[found.row], &shown)
+                        && in_card(found.row)
                 })
             });
             search.current = again.unwrap_or_else(|| {
@@ -1168,6 +1185,8 @@ impl App {
     fn close_search(&mut self) {
         let line = self.target_at(self.cursor, self.cursor_old);
         let shown = self.rows.rows.get(self.cursor).cloned();
+        // A match in prose taller than the screen stays in view, with the cursor below it.
+        let away = self.cursor_away;
         // The file in the tree, or the stop in a walkthrough.
         let item = self.file_at(self.cursor);
         // A folded file or card the search opened stays open while the cursor is on its line.
@@ -1180,7 +1199,7 @@ impl App {
         }
         self.search = None;
         self.rebuild();
-        let Some(item) = item else {
+        let Some(item) = item.filter(|_| !away) else {
             return;
         };
         let starts = &self.rows.item_starts;
