@@ -521,6 +521,12 @@ impl Form {
         }
         match self.apply(&edits) {
             Ok((config, _)) => {
+                // A setting back as saved has nothing for Save to write over the file.
+                edits.retain(|(setting, _)| {
+                    ROWS.iter().any(|row| {
+                        row.setting() == *setting && row.value(&self.saved) != row.value(&config)
+                    })
+                });
                 self.config = config;
                 self.edits = edits;
                 self.notice = None;
@@ -738,6 +744,15 @@ mod tests {
         std::fs::write(&form.path, r#"{"theme": "light"}"#).unwrap();
         form.reread(Ok(()));
         press(&mut form, "^");
+        assert!(file(&form).contains("light"), "{}", file(&form));
+    }
+
+    #[test]
+    fn a_change_undone_leaves_the_setting_as_saved_elsewhere() {
+        let (_home, mut form) = form("{}");
+        press(&mut form, "jjlh");
+        std::fs::write(&form.path, r#"{"theme": "light"}"#).unwrap();
+        press(&mut form, "jjjj⏎x⏎^");
         assert!(file(&form).contains("light"), "{}", file(&form));
     }
 
