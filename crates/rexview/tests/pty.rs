@@ -1530,6 +1530,28 @@ fn start_pull_request_agent(
 const ONE_COMMENT: &str = r#"[[{"id":1,"user":{"login":"me"},"body":"First","path":"src/app.rs","line":1,"side":"RIGHT"}]]"#;
 
 #[test]
+fn a_second_r_while_github_answers_leaves_the_rewrite_it_started() {
+    let (repo, gh, claude, state) = pull_request_agent();
+    let mut session = start_pull_request_agent(&repo, &gh, &claude, &state);
+    session.wait_for("Run 1");
+    let stall = gh.path().join("stall");
+    std::fs::write(&stall, "").unwrap();
+    session.send(b"r");
+    session.wait_for("Refreshing");
+    session.send(b"r");
+    std::fs::remove_file(&stall).unwrap();
+    session.wait_for("Writing a walkthrough");
+    // The second refresh comes in while the agent writes.
+    std::thread::sleep(Duration::from_secs(1));
+    std::fs::write(claude.path().join("go"), "").unwrap();
+    session.wait_for("Run 2");
+    let runs = std::fs::read_to_string(claude.path().join("count")).unwrap();
+    assert_eq!(runs.trim(), "2", "the agent at work wasn't started again");
+    session.send(b"q");
+    assert!(session.wait_exit().success());
+}
+
+#[test]
 fn a_refresh_that_changes_only_comments_lets_the_agent_finish() {
     let (repo, gh, claude, state) = pull_request_agent();
     std::fs::write(claude.path().join("wait"), "").unwrap();

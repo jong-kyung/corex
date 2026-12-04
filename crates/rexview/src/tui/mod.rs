@@ -463,8 +463,11 @@ impl Session {
                 return;
             }
         };
+        // An agent that started meanwhile, for another `r`, writes on.
         let agent = match &self.narrative {
-            Narrative::Agent(generator) if regenerate => Some(generator),
+            Narrative::Agent(generator) if regenerate && self.generation.is_none() => {
+                Some(generator)
+            }
             _ => None,
         };
         self.watcher = watcher;
@@ -497,7 +500,7 @@ impl Session {
         self.generation = None;
         let previous = app.walkthrough.take();
         app.reload(state);
-        self.narrate(app, previous, agent.is_none()).await;
+        self.narrate(app, previous, !regenerate).await;
         // The terminal heard the agent start, so it hears that it stopped, unless another
         // took its place.
         if stopped && self.generation.is_none() {
