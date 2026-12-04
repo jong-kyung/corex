@@ -234,7 +234,7 @@ impl Home {
         let dir = TempDir::new().unwrap();
         for file in [
             "config/rexview/config.jsonc",
-            "state/rexview/drafts.json",
+            "state/rexview/viewed.json",
             "cache/rexview/walkthroughs/w.json",
             "rex/rexview.lua",
             "rex/rexview_open.lua",
@@ -339,7 +339,7 @@ fn implode_asks_first_and_leaves_a_build() {
     let output = home.run(Path::new(env!("CARGO_BIN_EXE_rexview")), &["implode"]);
     assert!(!output.status.success());
     assert!(String::from_utf8_lossy(&output.stderr).contains("rexview implode --yes"));
-    assert!(home.path("state/rexview/drafts.json").exists());
+    assert!(home.path("state/rexview/viewed.json").exists());
 
     let output = home.run(Path::new(env!("CARGO_BIN_EXE_rexview")), &["implode", "-y"]);
     assert!(output.status.success(), "{output:?}");
@@ -373,7 +373,7 @@ fn implode_leaves_homebrews_rexview_to_homebrew() {
 #[test]
 fn implode_takes_xdg_directories_that_are_one() {
     let home = Home::new();
-    for file in ["shared/rexview/config.jsonc", "shared/rexview/drafts.json"] {
+    for file in ["shared/rexview/config.jsonc", "shared/rexview/viewed.json"] {
         std::fs::create_dir_all(home.path(file).parent().unwrap()).unwrap();
         std::fs::write(home.path(file), "").unwrap();
     }

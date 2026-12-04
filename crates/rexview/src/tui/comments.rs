@@ -1,43 +1,34 @@
 //! Review comments of a pull request, the reviewer's drafts, the agent's answers, and the
 //! rows that show them under their lines.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
-use std::path::{Path, PathBuf};
+use std::collections::{HashMap, HashSet};
 
 use rexview_core::hunks::{DiffLine, LineKind};
 use rexview_core::repo::pull_request::{NewComment, ReviewComment};
 use rexview_core::repo::{ChangedFile, SectionKind};
-use serde::{Deserialize, Serialize};
 
 use super::app::{Asked, Purpose};
 use super::markdown::{Shown, SoftBreak, markdown};
 use super::rows::{CardLine, Code, CodeLine, Hunk, Row, Rows, side_cells};
-use super::store;
 use super::text::{break_lines, wrap};
 
 /// What a card's lines start with, under the line they are about.
 pub const CARD_BAR: &str = "  ┃ ";
 
-/// A comment the reviewer is writing, kept until it is sent.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// A comment the reviewer wrote: on a pull request, until GitHub has it, and in a local
+/// review, until rexview quits.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Draft {
     pub id: u64,
     pub path: String,
     pub line: u32,
     pub old_side: bool,
-    /// Where a comment on several lines starts, and whether that line is on the old side.
-    #[serde(default)]
-    pub start_line: Option<u32>,
-    #[serde(default)]
-    pub start_old_side: bool,
     /// The code of the line when the draft was written, which tells whether a later
-    /// version of the pull request still has it there.
-    #[serde(default)]
-    pub text: Option<String>,
+    /// version of the review still has it there.
+    pub text: String,
     pub body: String,
     /// The kind of section a local review's draft is on, since a staged and an unstaged
     /// change may have the same line. A pull request has one section.
-    #[serde(skip)]
     pub section: Option<SectionKind>,
 }
 
@@ -48,40 +39,20 @@ impl Draft {
             path: self.path.clone(),
             line: self.line,
             old_side: self.old_side,
-            start: self.start_line.map(|line| (line, self.start_old_side)),
+            start: None,
             body: self.body.clone(),
         }
     }
 
     pub fn label(&self) -> String {
         let side = if self.old_side { " (old)" } else { "" };
-        match self.start_line {
-            Some(start) => format!("{}:{start}-{}{side}", self.path, self.line),
-            None => format!("{}:{}{side}", self.path, self.line),
-        }
+        format!("{}:{}{side}", self.path, self.line)
     }
 }
 
-/// The drafts of one pull request, saved in `$XDG_STATE_HOME/rexview/drafts.json` by the
-/// pull request's URL so they outlive rexview.
+#[derive(Default)]
 pub struct Drafts {
-    store: Option<PathBuf>,
-    url: String,
     pub drafts: Vec<Draft>,
-    /// Why the drafts couldn't be read or saved, the last time it failed.
-    pub problem: Option<String>,
-    /// Changes not saved yet, which go with the next save that works.
-    pending: Vec<DraftChange>,
-}
-
-/// A change to a pull request's drafts, made to the drafts as the file has them.
-#[derive(Clone)]
-enum DraftChange {
-    /// A draft added or edited.
-    Put(Draft),
-    Remove(u64),
-    /// A draft GitHub has, which goes where it is still as it was sent.
-    Sent(Draft),
 }
 
 impl Drafts {
@@ -92,147 +63,25 @@ impl Drafts {
             .filter(|draft| !draft.body.trim().is_empty())
     }
 
-    /// Drafts kept in memory only.
-    pub fn in_memory() -> Self {
-        Self {
-            store: None,
-            url: String::new(),
-            drafts: Vec::new(),
-            problem: None,
-            pending: Vec::new(),
-        }
-    }
-
-    pub fn load(store: Option<PathBuf>, url: &str) -> Self {
-        let read = store.as_deref().map(store::read::<AllDrafts>).transpose();
-        let (drafts, problem) = match read {
-            Ok(all) => (
-                all.and_then(|mut all| all.remove(url)).unwrap_or_default(),
-                None,
-            ),
-            Err(problem) => (Vec::new(), Some(problem)),
-        };
-        Self {
-            store,
-            url: url.to_owned(),
-            drafts,
-            problem,
-            pending: Vec::new(),
-        }
-    }
-
-    pub fn default_store() -> Option<PathBuf> {
-        let xdg = std::env::var_os("XDG_STATE_HOME")
-            .map(PathBuf::from)
-            .filter(|path| path.is_absolute());
-        let home = std::env::var_os("HOME")
-            .filter(|home| !home.is_empty())
-            .map(|home| Path::new(&home).join(".local/state"));
-        Some(xdg.or(home)?.join("rexview").join("drafts.json"))
-    }
-
     pub fn get(&self, id: u64) -> Option<&Draft> {
         self.drafts.iter().find(|draft| draft.id == id)
     }
 
-    /// Adds `draft`. A draft saved to the file takes a random id, so no other rexview's
-    /// draft has it, even when its saving waits for a later save.
-    pub fn add(&mut self, mut draft: Draft) {
-        draft.id = match self.store {
-            Some(_) => self.unused_id(),
-            None => self.drafts.iter().map(|draft| draft.id).max().unwrap_or(0) + 1,
-        };
-        self.drafts.push(draft.clone());
-        self.change(DraftChange::Put(draft));
+    pub fn add(&mut self, mut draft: Draft) -> u64 {
+        draft.id = self.drafts.iter().map(|draft| draft.id).max().unwrap_or(0) + 1;
+        let id = draft.id;
+        self.drafts.push(draft);
+        id
     }
 
-    fn unused_id(&self) -> u64 {
-        use std::hash::{BuildHasher, RandomState};
-        loop {
-            let id = RandomState::new().hash_one(self.drafts.len());
-            if id != 0 && self.get(id).is_none() {
-                return id;
-            }
-        }
-    }
-
-    pub fn edit(&mut self, id: u64, body: String) {
-        let Some(draft) = self.drafts.iter_mut().find(|draft| draft.id == id) else {
-            return;
-        };
-        draft.body = body;
-        let draft = draft.clone();
-        self.change(DraftChange::Put(draft));
-    }
-
-    /// Lets go of `sent` once GitHub has them, here and in the file with one save, but
-    /// only where they are still as they went out, so an edit made meanwhile, here or in
-    /// another rexview, stays.
-    pub fn sent(&mut self, sent: &[Draft]) {
-        self.drafts.retain(|kept| !sent.contains(kept));
-        if self.store.is_some() {
-            let changes = sent.iter().cloned().map(DraftChange::Sent);
-            self.pending.extend(changes);
-            self.save();
-        }
+    pub fn sent(&mut self, sent: &Draft) {
+        self.drafts.retain(|kept| kept != sent);
     }
 
     pub fn remove(&mut self, id: u64) {
         self.drafts.retain(|draft| draft.id != id);
-        self.change(DraftChange::Remove(id));
-    }
-
-    /// Saves `change`, with any that failed before, to the pull request's drafts as the
-    /// file has them now, so the drafts another rexview saved for it stay. Changes that
-    /// can't be saved stay on screen and wait for the next save.
-    fn change(&mut self, change: DraftChange) {
-        if self.store.is_none() {
-            return;
-        }
-        self.pending.push(change);
-        self.save();
-    }
-
-    pub fn retry_save(&mut self) -> Option<&str> {
-        if !self.pending.is_empty() {
-            self.save();
-        }
-        self.problem.as_deref().filter(|_| !self.pending.is_empty())
-    }
-
-    fn save(&mut self) {
-        let Some(path) = &self.store else { return };
-        let (url, pending) = (&self.url, &self.pending);
-        let saved = store::update(path, |all: &mut AllDrafts| {
-            let drafts = all.entry(url.clone()).or_default();
-            for change in pending {
-                match change {
-                    DraftChange::Put(draft) => {
-                        match drafts.iter_mut().find(|saved| saved.id == draft.id) {
-                            Some(saved) => *saved = draft.clone(),
-                            None => drafts.push(draft.clone()),
-                        }
-                    }
-                    DraftChange::Remove(id) => drafts.retain(|saved| saved.id != *id),
-                    DraftChange::Sent(sent) => drafts.retain(|saved| saved != sent),
-                }
-            }
-            if drafts.is_empty() {
-                all.remove(url);
-            }
-        });
-        match saved {
-            Ok(()) => {
-                self.pending.clear();
-                self.problem = None;
-            }
-            Err(problem) => self.problem = Some(problem),
-        }
     }
 }
-
-/// Every pull request's drafts, by URL, as the file keeps them.
-type AllDrafts = BTreeMap<String, Vec<Draft>>;
 
 /// What a comment row belongs to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -242,10 +91,7 @@ pub enum CommentRef {
     Draft(u64),
     /// A question to the agent and its answer, by the question's id.
     Answer(u64),
-    /// The text being written under its line, or in place of the draft it edits.
-    Input {
-        editing: Option<u64>,
-    },
+    Input,
 }
 
 /// What the cards under the lines show.
@@ -258,6 +104,8 @@ pub struct Cards<'a> {
     pub agent: &'a str,
     pub composing: Option<(&'a Purpose, &'a str)>,
     pub author: &'a str,
+    /// Whether the review is a pull request's, whose drafts are on their way to GitHub.
+    pub pull_request: bool,
 }
 
 /// A review thread: its first comment and the replies to it, by index.
@@ -324,9 +172,16 @@ pub fn card(cards: &Cards, reference: CommentRef, width: usize) -> Vec<(String, 
         CommentRef::Draft(id) => cards
             .drafts
             .get(id)
-            .map(|draft| said(&format!("{} · draft", cards.author), &draft.body).collect())
+            .map(|draft| {
+                let state = if cards.pull_request {
+                    "sending"
+                } else {
+                    "draft"
+                };
+                said(&format!("{} · {state}", cards.author), &draft.body).collect()
+            })
             .unwrap_or_default(),
-        CommentRef::Input { .. } => {
+        CommentRef::Input => {
             let Some((_, typed)) = cards.composing else {
                 return Vec::new();
             };
@@ -431,13 +286,8 @@ pub fn has_line(
 /// Whether `draft` fits a line of the diff of the file at `at`, shown or not: a line with
 /// its number, on its side, with the code it was written on.
 pub fn fits(files: &[ChangedFile], code: &Code, at: usize, draft: &Draft) -> bool {
-    // A range's first line must be in the same hunk too, as GitHub takes it.
-    draft_hunks(files, code, at, draft).any(|hunk| {
-        hunk_has(hunk, draft.old_side, draft.line, draft.text.as_deref())
-            && draft
-                .start_line
-                .is_none_or(|start| hunk_has(hunk, draft.start_old_side, start, None))
-    })
+    draft_hunks(files, code, at, draft)
+        .any(|hunk| hunk_has(hunk, draft.old_side, draft.line, Some(&draft.text)))
 }
 
 /// What heads the comments for an agent unless the settings say otherwise, as in Codiff.
@@ -497,21 +347,8 @@ pub fn review_comments(
 }
 
 fn location(draft: &Draft) -> String {
-    let side = |old: bool| if old { "Old" } else { "New" };
-    match draft.start_line {
-        Some(start) if (start, draft.start_old_side) != (draft.line, draft.old_side) => {
-            match draft.start_old_side == draft.old_side {
-                true => format!("{} lines {start}-{}", side(draft.old_side), draft.line),
-                false => format!(
-                    "{} line {start} to {} line {}",
-                    side(draft.start_old_side),
-                    side(draft.old_side),
-                    draft.line
-                ),
-            }
-        }
-        _ => format!("{} line {}", side(draft.old_side), draft.line),
-    }
+    let side = if draft.old_side { "Old" } else { "New" };
+    format!("{side} line {}", draft.line)
 }
 
 /// The lines of the hunk around a draft's lines, each with its sign and number, under the
@@ -526,25 +363,13 @@ fn excerpt(files: &[ChangedFile], code: &Code, draft: &Draft) -> String {
     {
         let lines = &hunk.lines;
         // A line whose code changed since the comment isn't what it was written on.
-        let Some(end) = lines.iter().position(|code_line| {
-            on_line(code_line, draft.old_side, draft.line)
-                && draft
-                    .text
-                    .as_ref()
-                    .is_none_or(|text| *text == code_line.line.text)
+        let Some(at) = lines.iter().position(|code_line| {
+            on_line(code_line, draft.old_side, draft.line) && draft.text == code_line.line.text
         }) else {
             continue;
         };
-        let start = draft
-            .start_line
-            .and_then(|start| {
-                lines
-                    .iter()
-                    .position(|code_line| on_line(code_line, draft.start_old_side, start))
-            })
-            .unwrap_or(end);
-        let from = start.min(end).saturating_sub(CONTEXT);
-        let to = (start.max(end) + 1 + CONTEXT).min(lines.len());
+        let from = at.saturating_sub(CONTEXT);
+        let to = (at + 1 + CONTEXT).min(lines.len());
         let digits = |number: Option<u32>| number.map_or_else(String::new, |n| n.to_string());
         let shown = lines[from..to].iter().map(|code_line| {
             let line = &code_line.line;
@@ -572,20 +397,6 @@ fn excerpt(files: &[ChangedFile], code: &Code, draft: &Draft) -> String {
         .or_else(|| section.map(|section| section.patch.trim().to_owned()))
         .filter(|text| !text.is_empty())
         .unwrap_or_else(|| "No patch context available.".to_owned())
-}
-
-/// The drafts that fit their lines in the review, which are the ones that can be sent.
-pub fn sendable<'a>(files: &[ChangedFile], code: &Code, drafts: &'a Drafts) -> Vec<&'a Draft> {
-    drafts
-        .drafts
-        .iter()
-        .filter(|draft| {
-            files
-                .iter()
-                .position(|file| file.path == draft.path)
-                .is_some_and(|at| fits(files, code, at, draft))
-        })
-        .collect()
 }
 
 /// The lines a row shows, by side, with their code: both sides of a unified line, and
@@ -683,7 +494,7 @@ pub fn attach(rows: &mut Rows, files: &[ChangedFile], code: &Code, cards: &Cards
         .filter(|draft| fitting.contains(&draft.id))
     {
         let line = (draft.path.as_str(), draft.old_side, draft.line);
-        let card = (CommentRef::Draft(draft.id), draft.text.as_deref());
+        let card = (CommentRef::Draft(draft.id), Some(draft.text.as_str()));
         match draft.section {
             Some(kind) => by_section
                 .entry(line)
@@ -703,10 +514,9 @@ pub fn attach(rows: &mut Rows, files: &[ChangedFile], code: &Code, cards: &Cards
                 asked.section,
             ));
     }
-    let (composing, editing) = match cards.composing {
-        Some((Purpose::Ask(target) | Purpose::NewDraft(target), _)) => (Some(target), None),
-        Some((Purpose::EditDraft(id), _)) => (None, Some(*id)),
-        _ => (None, None),
+    let composing = match cards.composing {
+        Some((Purpose::Ask(target) | Purpose::NewDraft(target), _)) => Some(target),
+        _ => None,
     };
     if let Some(target) = composing
         && let Some(&at) = file_at.get(target.path.as_str())
@@ -715,11 +525,7 @@ pub fn attach(rows: &mut Rows, files: &[ChangedFile], code: &Code, cards: &Cards
         by_section
             .entry((target.path.as_str(), target.old_side, target.line))
             .or_default()
-            .push((
-                CommentRef::Input { editing: None },
-                Some(target.text.as_str()),
-                section.kind,
-            ));
+            .push((CommentRef::Input, Some(target.text.as_str()), section.kind));
     }
 
     // Then where each card goes: under the first row with its line.
@@ -805,15 +611,7 @@ pub fn attach(rows: &mut Rows, files: &[ChangedFile], code: &Code, cards: &Cards
                 old_side,
             });
         }
-        match reference {
-            CommentRef::Draft(id) if editing == Some(id) => push_lines(
-                rows,
-                CommentRef::Input { editing: Some(id) },
-                &None,
-                old_side,
-            ),
-            _ => push_lines(rows, reference, &outdated, old_side),
-        }
+        push_lines(rows, reference, &outdated, old_side);
         if let CommentRef::Draft(id) = reference
             && let Some(asked) = answers.iter().find(|asked| asked.draft == Some(id))
         {
@@ -911,11 +709,12 @@ mod tests {
         let cards = Cards {
             comments: &comments,
             threads: &threads,
-            drafts: &Drafts::in_memory(),
+            drafts: &Drafts::default(),
             answers: &[],
             agent: "codex",
             composing: None,
             author: "",
+            pull_request: true,
         };
         let card: Vec<String> = card(&cards, CommentRef::Thread(0), 80)
             .into_iter()
@@ -927,157 +726,5 @@ mod tests {
                 "user1", "one", "", "two", "three", "four", "", "user2", "agreed", "more"
             ]
         );
-    }
-
-    #[test]
-    fn drafts_persist_per_pull_request() {
-        let directory = tempfile::TempDir::new().unwrap();
-        let store = directory.path().join("drafts.json");
-        let draft = Draft {
-            id: 0,
-            path: "a.rs".into(),
-            line: 3,
-            old_side: false,
-            start_line: None,
-            start_old_side: false,
-            text: None,
-            body: "Why?".into(),
-            section: None,
-        };
-        let mut one = Drafts::load(Some(store.clone()), "https://github.com/o/r/pull/1");
-        one.add(draft.clone());
-        one.add(Draft {
-            body: "And this?".into(),
-            ..draft.clone()
-        });
-        Drafts::load(Some(store.clone()), "https://github.com/o/r/pull/2").add(draft);
-        let mut again = Drafts::load(Some(store.clone()), "https://github.com/o/r/pull/1");
-        let bodies: Vec<&str> = again
-            .drafts
-            .iter()
-            .map(|draft| draft.body.as_str())
-            .collect();
-        assert_eq!(bodies, ["Why?", "And this?"]);
-        let (first, second) = (again.drafts[0].id, again.drafts[1].id);
-        assert_ne!(first, second);
-        again.edit(second, "Changed".into());
-        again.remove(first);
-        let last = Drafts::load(Some(store), "https://github.com/o/r/pull/1");
-        assert_eq!(last.drafts.len(), 1);
-        assert_eq!(last.drafts[0].body, "Changed");
-    }
-
-    fn bare(body: &str) -> Draft {
-        Draft {
-            id: 0,
-            path: "a.rs".into(),
-            line: 3,
-            old_side: false,
-            start_line: None,
-            start_old_side: false,
-            text: None,
-            body: body.into(),
-            section: None,
-        }
-    }
-
-    #[test]
-    fn two_rexview_on_one_pull_request_keep_each_others_drafts() {
-        let directory = tempfile::TempDir::new().unwrap();
-        let store = directory.path().join("drafts.json");
-        let url = "https://github.com/o/r/pull/1";
-        // Both open before either writes.
-        let mut one = Drafts::load(Some(store.clone()), url);
-        let mut two = Drafts::load(Some(store.clone()), url);
-        one.add(bare("One"));
-        two.add(bare("Two"));
-        let saved = |store: &PathBuf| {
-            let mut drafts: Vec<String> = Drafts::load(Some(store.clone()), url)
-                .drafts
-                .into_iter()
-                .map(|draft| draft.body)
-                .collect();
-            drafts.sort();
-            drafts
-        };
-        assert_eq!(saved(&store), ["One", "Two"]);
-        assert_ne!(one.drafts[0].id, two.drafts[0].id);
-
-        one.edit(one.drafts[0].id, "One, edited".into());
-        two.remove(two.drafts[0].id);
-        assert_eq!(saved(&store), ["One, edited"]);
-    }
-
-    #[test]
-    fn a_sent_draft_another_rexview_edited_meanwhile_stays() {
-        let directory = tempfile::TempDir::new().unwrap();
-        let store = directory.path().join("drafts.json");
-        let url = "https://github.com/o/r/pull/1";
-        let mut one = Drafts::load(Some(store.clone()), url);
-        one.add(bare("Sent"));
-        let sent = one.drafts[0].clone();
-        // While it is on its way, another rexview edits the same draft.
-        let mut two = Drafts::load(Some(store.clone()), url);
-        two.edit(sent.id, "Edited, not sent".into());
-        one.sent(std::slice::from_ref(&sent));
-        let saved = Drafts::load(Some(store.clone()), url);
-        assert_eq!(saved.drafts.len(), 1, "the edit stays");
-        assert_eq!(saved.drafts[0].body, "Edited, not sent");
-
-        // A draft sent as it is saved goes.
-        let mut three = Drafts::load(Some(store.clone()), url);
-        let sent = three.drafts[0].clone();
-        three.sent(std::slice::from_ref(&sent));
-        assert!(Drafts::load(Some(store), url).drafts.is_empty());
-    }
-
-    #[test]
-    fn an_unreadable_drafts_file_is_left_alone() {
-        let directory = tempfile::TempDir::new().unwrap();
-        let store = directory.path().join("drafts.json");
-        std::fs::write(&store, "{ not json").unwrap();
-        let mut drafts = Drafts::load(Some(store.clone()), "https://github.com/o/r/pull/1");
-        assert!(drafts.problem.is_some());
-        drafts.add(bare("Kept here"));
-        assert_eq!(drafts.drafts.len(), 1, "the draft stays on screen");
-        assert!(
-            drafts
-                .problem
-                .as_deref()
-                .unwrap()
-                .contains("leaves the file alone")
-        );
-        assert_eq!(std::fs::read_to_string(&store).unwrap(), "{ not json");
-    }
-
-    /// Runs `during` while `directory` can't be written to, as when a disk is full.
-    fn read_only(directory: &Path, during: impl FnOnce()) {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(directory, std::fs::Permissions::from_mode(0o500)).unwrap();
-        during();
-        std::fs::set_permissions(directory, std::fs::Permissions::from_mode(0o700)).unwrap();
-    }
-
-    #[test]
-    fn changes_that_failed_to_save_go_with_the_next_save() {
-        let directory = tempfile::TempDir::new().unwrap();
-        let store = directory.path().join("drafts.json");
-        let url = "https://github.com/o/r/pull/1";
-        let mut drafts = Drafts::load(Some(store.clone()), url);
-        drafts.add(bare("Gone"));
-        let gone = drafts.drafts[0].id;
-        read_only(directory.path(), || {
-            drafts.add(bare("Kept"));
-            drafts.remove(gone);
-            assert!(drafts.problem.is_some());
-        });
-        drafts.add(bare("Later"));
-        assert!(drafts.problem.is_none());
-        let bodies: Vec<String> = Drafts::load(Some(store), url)
-            .drafts
-            .into_iter()
-            .map(|draft| draft.body)
-            .collect();
-        assert_eq!(bodies, ["Kept", "Later"]);
     }
 }

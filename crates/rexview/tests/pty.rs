@@ -884,6 +884,8 @@ case "$*" in
     cat >> "$d/posts"
     echo >> "$d/posts"
     if [ -e "$d/slow" ]; then sleep 1; fi
+    # A line for each post answered, which only a rexview that waited lets happen.
+    echo >> "$d/answered"
     if [ -n "$fail" ]; then
       echo 'gh: Validation Failed (HTTP 422)' >&2
       exit 1
@@ -1119,75 +1121,60 @@ fn open_pull_request(
 }
 
 #[test]
-fn a_comment_typed_in_rexview_outlives_it() {
-    let repo = review();
-    repo.git(&["remote", "add", "origin", "git@github.com:owner/repo.git"]);
-    let gh = fake_gh();
-    std::fs::write(
-        gh.path().join("comments.json"),
-        r#"[[{"id":1,"user":{"login":"alice"},"body":"Why rename?","path":"src/app.rs","line":2,"side":"RIGHT"}]]"#,
-    )
-    .unwrap();
-    let state_home = TempDir::new().unwrap();
-    let mut session = open_pull_request(&repo, &gh, &state_home, &[]);
-    session.wait_for_card("alice", "Why rename?");
-    session.send(b"jc");
-    session.wait_for("Comment on src/app.rs:1");
-    session.send("Keep the café line\r".as_bytes());
-    session.wait_for_draft("Keep the café line");
-    session.send(b"q");
-    assert!(session.wait_exit().success());
-
-    // The draft outlives rexview, and E edits it in the editor.
-    // The editor has the terminal, so it reads nothing from it.
-    let editor_dir = TempDir::new().unwrap();
-    let editor = editor_dir.path().join("editor");
-    std::fs::write(&editor, "#!/bin/sh\nprintf 'Edited outside' > \"$1\"\n").unwrap();
-    std::fs::set_permissions(&editor, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
-    let env = [("EDITOR", editor.to_str().unwrap())];
-    let mut session = open_pull_request(&repo, &gh, &state_home, &env);
-    session.wait_for_draft("Keep the café line");
-    session.send(b"jjE");
-    session.wait_for_draft("Edited outside");
-    session.send(b"q");
-    assert!(session.wait_exit().success());
-}
-
-#[test]
-fn a_review_goes_to_github_with_its_drafts() {
+fn a_review_goes_to_github_with_its_summary() {
     let repo = review();
     repo.git(&["remote", "add", "origin", "git@github.com:owner/repo.git"]);
     let gh = fake_gh();
     let state_home = TempDir::new().unwrap();
     let mut session = open_pull_request(&repo, &gh, &state_home, &[]);
     session.wait_for("fn pr() {}");
-    session.send(b"jc");
-    session.wait_for("Comment on src/app.rs:1");
-    session.send(b"Why?\r");
-    session.wait_for_draft("Why?");
     session.send(b"S");
-    session.wait_for("Submit a review with 1 comment");
+    session.wait_for("Submit a review");
     session.send(b"a");
     session.wait_for("Review summary");
     session.send(b"LGTM\r");
-    session.wait_until("the review sent", |frame| {
-        frame.contains("Review submitted.") && !frame.contains("· draft")
-    });
+    session.wait_for("Review submitted.");
     let posts = std::fs::read_to_string(gh.path().join("posts")).unwrap();
     let review: serde_json::Value = serde_json::from_str(posts.lines().next().unwrap()).unwrap();
-    assert_eq!(
-        review,
-        serde_json::json!({
-            "body": "LGTM", "event": "APPROVE",
-            "comments": [{ "body": "Why?", "line": 1, "path": "src/app.rs", "side": "RIGHT" }]
-        })
-    );
+    assert_eq!(review["body"], "LGTM");
+    assert_eq!(review["event"], "APPROVE");
     session.send(b"q");
     assert!(session.wait_exit().success());
 }
 
 #[test]
-fn quitting_waits_for_a_comment_on_its_way() {
+fn quitting_prints_a_refused_comment_that_waits_for_the_text_being_written() {
+    let repo = review();
+    repo.git(&["remote", "add", "origin", "git@github.com:owner/repo.git"]);
+    let gh = fake_gh();
+    std::fs::write(gh.path().join("slow"), "").unwrap();
+    std::fs::write(gh.path().join("fail"), "").unwrap();
+    let state_home = TempDir::new().unwrap();
+    let mut session = open_pull_request(&repo, &gh, &state_home, &[]);
+    session.wait_for("fn pr() {}");
+    session.send(b"jc");
+    session.wait_for("Comment on src/app.rs:1");
+    session.send(b"Refused one\r");
+    session.wait_for("Sending to GitHub");
+    session.send(b"c");
+    session.wait_for("Comment on src/app.rs:1");
+    session.send(b"Being written");
+    let answered = gh.path().join("answered");
+    session.wait_until("the first refused", |_| answered.exists());
+    std::thread::sleep(Duration::from_millis(300));
+    session.send(b"\x03");
+    assert!(session.wait_exit().success());
+    let output = String::from_utf8_lossy(&session.output_after_exit()).into_owned();
+    let restored = output.rfind("\x1b[?1049l").unwrap();
+    assert!(
+        output[restored..].contains("Refused one"),
+        "{:?}",
+        &output[restored..]
+    );
+}
+
+#[test]
+fn quitting_sends_the_comments_on_their_way_first() {
     let repo = review();
     repo.git(&["remote", "add", "origin", "git@github.com:owner/repo.git"]);
     let gh = fake_gh();
@@ -1198,18 +1185,18 @@ fn quitting_waits_for_a_comment_on_its_way() {
     session.send(b"jc");
     session.wait_for("Comment on src/app.rs:1");
     session.send(b"Why?\r");
-    session.wait_for_draft("Why?");
-    session.send(b"jP");
     session.wait_for("Sending to GitHub");
+    session.send(b"c");
+    session.wait_for("Comment on src/app.rs:1");
+    session.send(b"And this?\r");
     session.send(b"q");
     assert!(session.wait_exit().success());
-    // GitHub took it, so it isn't a draft to send again.
-    let drafts = std::fs::read_to_string(state_home.path().join("rexview/drafts.json")).unwrap();
-    assert!(!drafts.contains("Why?"), "{drafts}");
+    let answered = std::fs::read_to_string(gh.path().join("answered")).unwrap();
+    assert_eq!(answered.lines().count(), 2, "both comments went out");
 }
 
 #[test]
-fn a_comment_github_refuses_for_a_pending_review_stays_a_draft() {
+fn a_comment_github_refuses_for_a_pending_review_comes_back_to_be_written() {
     let repo = review();
     repo.git(&["remote", "add", "origin", "git@github.com:owner/repo.git"]);
     let gh = fake_gh();
@@ -1221,13 +1208,15 @@ fn a_comment_github_refuses_for_a_pending_review_stays_a_draft() {
     session.send(b"jc");
     session.wait_for("Comment on src/app.rs:1");
     session.send(b"Why?\r");
-    session.wait_for_draft("Why?");
-    // The draft is the row under the line.
-    session.send(b"jP");
     let screen = session.wait_for("You already have a pending GitHub review on this pull request.");
-    assert!(screen.contains("┃ Why?"), "{screen}");
+    assert!(
+        screen.contains("Not sent:") && screen.contains("┃ Why?") && !screen.contains("· sending"),
+        "{screen}"
+    );
     let posts = std::fs::read_to_string(gh.path().join("posts")).unwrap();
     assert!(posts.contains(r#""commit_id":"abc123""#), "{posts}");
+    session.send(b"\x1b");
+    session.wait_until("the text set aside", |frame| !frame.contains("┃ Why?"));
     session.send(b"q");
     assert!(session.wait_exit().success());
 }
@@ -1283,19 +1272,19 @@ printf '%s' '{answer}' > "$out""#
 fn implode_goes_ahead_only_on_boom() {
     let repo = review();
     let state_home = TempDir::new().unwrap();
-    let drafts = state_home.path().join("rexview/drafts.json");
-    std::fs::create_dir_all(drafts.parent().unwrap()).unwrap();
-    std::fs::write(&drafts, "{}").unwrap();
+    let marks = state_home.path().join("rexview/viewed.json");
+    std::fs::create_dir_all(marks.parent().unwrap()).unwrap();
+    std::fs::write(&marks, "{}").unwrap();
 
     let mut session = Session::start_with(&repo, &["implode"], Some(""), &state_home, &[]);
     session.wait_for_output("Type boom to remove them");
     session.send(b"yes\r");
     session.wait_for_output("Cancelled. Nothing was removed.");
     assert!(session.wait_exit().success());
-    assert!(drafts.exists());
+    assert!(marks.exists());
 
     let mut session = Session::start_with(&repo, &["implode"], Some(""), &state_home, &[]);
-    session.wait_for_output("pull request drafts not yet sent");
+    session.wait_for_output("viewed marks:");
     session.send(b"boom\r");
     session.wait_for_output("rexview is gone.");
     assert!(session.wait_exit().success());
@@ -1369,18 +1358,19 @@ fn quitting_says_when_a_comment_on_its_way_fails() {
     session.send(b"jc");
     session.wait_for("Comment on src/app.rs:1");
     session.send(b"Why?\r");
-    session.wait_for_draft("Why?");
-    session.send(b"jP");
     session.wait_for("Sending to GitHub");
     session.send(b"q");
     assert!(session.wait_exit().success());
     let output = String::from_utf8_lossy(&session.output_after_exit()).into_owned();
-    // After the terminal is back, not on the review's screen.
+    // After the terminal is back, not on the review's screen, with the comment to keep.
     let restored = output.rfind("\x1b[?1049l").unwrap();
-    let said = output[restored..].contains("Could not send to GitHub");
-    assert!(said, "{:?}", &output[restored..]);
-    let drafts = std::fs::read_to_string(state_home.path().join("rexview/drafts.json")).unwrap();
-    assert!(drafts.contains("Why?"), "the draft stays");
+    let said = &output[restored..];
+    assert!(
+        said.contains("Could not send to GitHub")
+            && said.contains("The comment was:")
+            && said.contains("Why?"),
+        "{said:?}"
+    );
 }
 
 #[test]
@@ -1443,12 +1433,10 @@ fn quitting_says_when_a_retried_comment_fails_again() {
     session.send(b"jc");
     session.wait_for("Comment on src/app.rs:1");
     session.send(b"Why?\r");
-    session.wait_for_draft("Why?");
-    session.send(b"jP");
     session.wait_for("Validation Failed");
     // The retry fails the same way, after the reviewer quit.
     std::fs::write(gh.path().join("slow"), "").unwrap();
-    session.send(b"P");
+    session.send(b"\r");
     session.wait_for("Sending to GitHub");
     session.send(b"q");
     assert!(session.wait_exit().success());
@@ -1470,8 +1458,6 @@ fn a_comment_being_written_outlives_the_refresh_a_sent_one_asks_for() {
     session.send(b"jc");
     session.wait_for("Comment on src/app.rs:1");
     session.send(b"First\r");
-    session.wait_for_draft("First");
-    session.send(b"jP");
     session.wait_for("Sending to GitHub");
     // GitHub has the comment once it is sent, so the refresh sees a changed review.
     std::fs::write(
@@ -1480,13 +1466,16 @@ fn a_comment_being_written_outlives_the_refresh_a_sent_one_asks_for() {
     )
     .unwrap();
     // A second comment, begun while the first is on its way.
-    session.send(b"kc");
+    session.send(b"c");
     session.wait_for("Comment on src/app.rs:1");
     session.send(b"Half written");
     let screen = session.wait_until("the first sent", |frame| frame.contains("Comment sent."));
     assert!(screen.contains("Half written"), "{screen}");
     session.send(b"\r");
-    session.wait_for_draft("Half written");
+    let posts = gh.path().join("posts");
+    session.wait_until("the second sent", |_| {
+        std::fs::read_to_string(&posts).is_ok_and(|posts| posts.contains("Half written"))
+    });
     session.send(b"q");
     assert!(session.wait_exit().success());
 }
@@ -1552,10 +1541,8 @@ fn a_refresh_that_changes_only_comments_lets_the_agent_finish() {
     session.wait_for("Writing a walkthrough");
     session.send(b"jc");
     session.wait_for("Comment on src/app.rs:1");
-    session.send(b"First\r");
-    session.wait_for_draft("First");
     std::fs::write(gh.path().join("comments.json"), ONE_COMMENT).unwrap();
-    session.send(b"jP");
+    session.send(b"First\r");
     // The refresh after sending shows the comment GitHub has now, and the diff is the same.
     session.wait_for_card("me", "First");
     std::fs::write(claude.path().join("go"), "").unwrap();
@@ -1788,35 +1775,6 @@ fn a_pull_request_whose_comments_cant_be_read_fails_at_once() {
 }
 
 #[test]
-fn keys_typed_in_the_editor_reach_the_editor() {
-    let repo = review();
-    repo.git(&["remote", "add", "origin", "git@github.com:owner/repo.git"]);
-    let gh = fake_gh();
-    let state_home = TempDir::new().unwrap();
-    let editor_dir = TempDir::new().unwrap();
-    let editor = editor_dir.path().join("editor");
-    std::fs::write(
-        &editor,
-        "#!/bin/sh\nstty sane < /dev/tty\necho 'Type the comment:' > /dev/tty\nread line < /dev/tty\nprintf '%s' \"$line\" > \"$1\"\n",
-    )
-    .unwrap();
-    std::fs::set_permissions(&editor, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
-    let env = [("EDITOR", editor.to_str().unwrap())];
-    let mut session = open_pull_request(&repo, &gh, &state_home, &env);
-    session.wait_for("fn pr() {}");
-    session.send(b"jc");
-    session.wait_for("Comment on src/app.rs:1");
-    session.send(b"First\r");
-    session.wait_for_draft("First");
-    session.send(b"jE");
-    session.wait_for_output("Type the comment:");
-    session.send(b"Typed in the editor\r");
-    session.wait_for_draft("Typed in the editor");
-    session.send(b"q");
-    assert!(session.wait_exit().success());
-}
-
-#[test]
 fn a_change_made_while_the_review_is_read_again_shows_without_a_key() {
     let repo = review();
     // A git that reads diffs slowly while `slow` exists, longer than the watcher's look.
@@ -1909,35 +1867,6 @@ fn an_agent_that_leaves_something_running_is_done_once_it_answers() {
     assert!(session.wait_exit().success());
 }
 
-#[test]
-fn quitting_says_when_a_sent_draft_couldnt_be_cleared() {
-    let repo = review();
-    repo.git(&["remote", "add", "origin", "git@github.com:owner/repo.git"]);
-    let gh = fake_gh();
-    std::fs::write(gh.path().join("slow"), "").unwrap();
-    let state_home = TempDir::new().unwrap();
-    let mut session = open_pull_request(&repo, &gh, &state_home, &[]);
-    session.wait_for("fn pr() {}");
-    session.send(b"jc");
-    session.wait_for("Comment on src/app.rs:1");
-    session.send(b"Why?\r");
-    session.wait_for_draft("Why?");
-    session.send(b"jP");
-    session.wait_for("Sending to GitHub");
-    let state = state_home.path().join("rexview");
-    let set_mode = |mode| {
-        std::fs::set_permissions(&state, std::os::unix::fs::PermissionsExt::from_mode(mode))
-            .unwrap()
-    };
-    let (lock_state, unlock_state) = (|| set_mode(0o555), || set_mode(0o755));
-    lock_state();
-    session.send(b"q");
-    let exited = session.wait_exit();
-    unlock_state();
-    assert!(exited.success());
-    session.wait_for_output("drafts couldn't be saved");
-}
-
 /// `text` as a terminal sends a paste once rexview asks for pastes to be marked.
 fn paste(text: &[u8]) -> Vec<u8> {
     [b"\x1b[200~", text, b"\x1b[201~"].concat()
@@ -1946,13 +1875,10 @@ fn paste(text: &[u8]) -> Vec<u8> {
 #[test]
 fn pasted_lines_go_into_the_text_box() {
     let repo = review();
-    repo.git(&["remote", "add", "origin", "git@github.com:owner/repo.git"]);
-    let gh = fake_gh();
-    let state_home = TempDir::new().unwrap();
-    let mut session = open_pull_request(&repo, &gh, &state_home, &[]);
-    session.wait_for("fn pr() {}");
+    let mut session = Session::start(&repo, &[], None);
+    session.wait_for("fn top() {}");
     session.send(b"jc");
-    session.wait_for("Comment on src/app.rs:1");
+    session.wait_for("Comment on src/app.rs:");
     session.send(&paste(b"First line\r\nq"));
     session.wait_for("First line");
     session.send(b"\r");

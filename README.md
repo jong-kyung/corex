@@ -110,27 +110,20 @@ While you review local changes, alone or on a branch, rexview checks the reposit
 
 `rexview pr 75` reads a pull request with the GitHub CLI, `gh`, which must be installed and logged in. A number refers to the GitHub repository of a remote, picked as the GitHub CLI picks it: `upstream`, then `github`, then `origin`, then any other. So in a fork's clone, whose `origin` is the fork and whose `upstream` is the repository it was forked from, `rexview pr 75` reads the upstream's pull request 75. A URL must name a repository that one of the remotes points at, so the fork's own pull requests open by their URL. GitLab merge requests aren't supported.
 
-A pull request shows the review comments under the lines they are on, leaving out resolved threads and threads on lines that are gone. Each comment and reply shows whole as its own card, under who wrote it, with its markdown and its line breaks. A link shows its text underlined, and a click opens it when its address starts with `https://`. A link to anything else, such as a file or an app, shows only its text, since its address is out of sight. Your drafts show under your name, marked as drafts, and an agent's answer shows under the agent's name, right after what it answers. rexview starts from the files you have marked viewed on GitHub, and marking or unmarking a whole file in rexview saves it to GitHub too.
-
-You can write comments as drafts, which rexview keeps until you send them:
+A pull request shows the review comments under the lines they are on, leaving out resolved threads and threads on lines that are gone. Each comment and reply shows whole as its own card, under who wrote it, with its markdown and its line breaks. A link shows its text underlined, and a click opens it when its address starts with `https://`. A link to anything else, such as a file or an app, shows only its text, since its address is out of sight. A comment on its way to GitHub shows under your name, marked as sending, and an agent's answer shows under the agent's name, right after what it answers. rexview starts from the files you have marked viewed on GitHub, and marking or unmarking a whole file in rexview saves it to GitHub too.
 
 | Key | What it does |
 | --- | --- |
-| `c` | Write a draft on the cursor's line |
-| `e` | Edit the draft under the cursor |
-| `E` | Edit the draft in `$VISUAL` or `$EDITOR` |
-| `d` | Delete the draft under the cursor |
-| `a` | Ask the agent about the draft, whose answer shows under it |
-| `P` | Send the draft under the cursor as a comment now |
-| `S` | Submit a review with every draft |
+| `c` | Write a comment on the cursor's line, which Enter sends to GitHub at once |
+| `S` | Submit a review that comments, approves, or requests changes |
 
-A comment is written under its line, in split style in that line's half, and an edited draft is written in its place, as on GitHub. The text is headed by your name as git knows it, `user.name` or else `user.email`. Enter adds the comment, Shift+Enter starts a new line, and Esc cancels. Where the terminal can't tell Shift+Enter from Enter, Alt+Enter starts a new line too. A review's summary is written in a box at the bottom of the screen.
+A comment is written under its line, in split style in that line's half, as on GitHub. The text is headed by your name as git knows it, `user.name` or else `user.email`. Enter adds the comment, Shift+Enter starts a new line, and Esc cancels. Where the terminal can't tell Shift+Enter from Enter, Alt+Enter starts a new line too. A review's summary is written in a box at the bottom of the screen.
 
-`S` asks whether the review comments, approves, or requests changes, and then for a summary, which may be empty. Every draft that still fits its line goes with the review. A draft whose line is gone from the pull request shows under its file as outdated, and it stays behind until you edit or delete it. Once GitHub has the comments, rexview clears their drafts and reads the pull request again to show them.
+Once GitHub has a comment, rexview reads the pull request again to show it. A comment GitHub refuses comes back to be written under its line, with the reason beside it, so Enter sends it again and Esc lets it go. `S` asks whether the review comments, approves, or requests changes, and then for a summary, which may be empty.
 
 ### Comments for an agent
 
-Any review takes comments too, not only a pull request's. Write them with the keys above, and press `m` to send them all as markdown to the agent that made the change. Each comes with where it is and the diff around it:
+A local review takes comments too, which stay in rexview until it quits. Write them with `c`, delete one with `d` on it, ask the agent about one with `a`, and press `m` to send them all as markdown to the agent that made the change. Each comes with where it is and the diff around it:
 
 ````markdown
 # Address these Review Comments
@@ -147,7 +140,7 @@ Any review takes comments too, not only a pull request's. Write them with the ke
    This unwrap panics on bad input. Handle it.
 ````
 
-`m` pastes the comments into the agent's terminal in Rex, where you can add to them and send them with Enter. The agent is the one rexview was opened from, such as by the agent's skill or with shift+cmd+r over its terminal. Otherwise it is a Codex, Claude Code, or Pi that runs in the repository in the same Rex session, and rexview asks which one when there are several. When no agent takes them, rexview says why and keeps the comments, so you can start the agent and press `m` again. A review's own comments stay only until rexview quits, so send them first. On a pull request, `m` sends the drafts as well, and `P` and `S` still send them to GitHub. The `review_comments_prefix` setting changes the heading, and an empty one leaves it out.
+`m` pastes the comments into the agent's terminal in Rex, where you can add to them and send them with Enter. The agent is the one rexview was opened from, such as by the agent's skill or with shift+cmd+r over its terminal. Otherwise it is a Codex, Claude Code, or Pi that runs in the repository in the same Rex session, and rexview asks which one when there are several. When no agent takes them, rexview says why and keeps the comments, so you can start the agent and press `m` again. A review's own comments stay only until rexview quits, so send them first. The `review_comments_prefix` setting changes the heading, and an empty one leaves it out.
 
 ## Opening rexview in Rex
 
@@ -178,7 +171,7 @@ Running either again writes rexview's skill anew without asking, and leaves a sk
 
 - The action in Rex, as `rexview uninstall` does, and the agent skill
 - The settings in `~/.config/rexview`
-- The viewed marks and the pull request drafts not yet sent, in `~/.local/state/rexview`
+- The viewed marks, in `~/.local/state/rexview`
 - The walkthroughs in `~/.cache/rexview`
 - rexview itself, with the link you ran it by
 
@@ -235,7 +228,6 @@ rexview keeps these files:
 
 - Walkthroughs in `$XDG_CACHE_HOME/rexview/walkthroughs`, or `~/.cache/rexview/walkthroughs`, and the last look for a release in `upgrade.json` beside them
 - Viewed marks in `$XDG_STATE_HOME/rexview/viewed.json`, or `~/.local/state/rexview/viewed.json`
-- Pull request drafts in `$XDG_STATE_HOME/rexview/drafts.json`, or `~/.local/state/rexview/drafts.json`
 
 These variables point rexview at other programs: `REXVIEW_CODEX_PATH` for `codex`, `REXVIEW_CLAUDE_PATH` for `claude`, `REXVIEW_PI_PATH` for `pi`, and `REXVIEW_GH_PATH` for `gh`.
 

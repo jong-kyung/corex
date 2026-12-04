@@ -534,7 +534,7 @@ pub fn implode(yes: bool) -> Result<()> {
     let directories: Vec<(String, PathBuf)> = [
         ("settings", directory(crate::config::location())),
         (
-            "viewed marks and pull request drafts not yet sent",
+            "viewed marks",
             directory(crate::tui::viewed::Viewed::default_store()),
         ),
         (

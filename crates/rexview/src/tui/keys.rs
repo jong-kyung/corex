@@ -30,10 +30,7 @@ pub enum Action {
     Ask,
     SwitchSide,
     Comment,
-    EditComment,
-    EditCommentExternally,
     DeleteComment,
-    SendComment,
     SubmitReview,
     SendComments,
     OpenSettings,
@@ -43,7 +40,7 @@ pub enum Action {
 }
 
 impl Action {
-    pub const ALL: [Action; 31] = [
+    pub const ALL: [Action; 28] = [
         Action::MoveDown,
         Action::MoveUp,
         Action::ScrollLeft,
@@ -65,10 +62,7 @@ impl Action {
         Action::Ask,
         Action::SwitchSide,
         Action::Comment,
-        Action::EditComment,
-        Action::EditCommentExternally,
         Action::DeleteComment,
-        Action::SendComment,
         Action::SubmitReview,
         Action::SendComments,
         Action::OpenSettings,
@@ -121,14 +115,7 @@ impl Action {
             Action::Ask => ("ask", &["a"], "ask the agent about the cursor's line"),
             Action::SwitchSide => ("switch_side", &["s"], "move the cursor to the other side"),
             Action::Comment => ("comment", &["c"], "comment on the cursor's line"),
-            Action::EditComment => ("edit_comment", &["e"], "edit the draft under the cursor"),
-            Action::EditCommentExternally => (
-                "edit_comment_externally",
-                &["E"],
-                "edit the draft in $EDITOR",
-            ),
             Action::DeleteComment => ("delete_comment", &["d"], "delete the draft or answer"),
-            Action::SendComment => ("send_comment", &["P"], "send the draft as a comment now"),
             Action::SubmitReview => (
                 "submit_review",
                 &["S"],
