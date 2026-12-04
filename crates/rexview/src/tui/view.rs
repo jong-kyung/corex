@@ -656,31 +656,6 @@ fn card_half(row: &Row, cells: usize) -> Vec<Span<'static>> {
 /// Marks the cursor's row: the line numbers on its side are reversed, and a row without
 /// them shows a bar in its first cell, or reverses that cell when it holds text.
 fn draw_cursor(frame: &mut Frame, app: &App, area: Rect) {
-    // The rows of a range being selected show like the cursor's.
-    if let Some(anchor) = app.selection {
-        let numbers = app.rows.number_width as u16;
-        let (first, last) = (anchor.min(app.cursor), anchor.max(app.cursor));
-        let top = app.scroll + usize::from(app.sticky().is_some());
-        for row in first.max(top)..=last {
-            let Some(offset) = row
-                .checked_sub(app.scroll)
-                .filter(|offset| *offset < usize::from(area.height))
-            else {
-                break;
-            };
-            let y = area.y + offset as u16;
-            let (from, cells) = match app.rows.rows.get(row) {
-                Some(Row::Line(_)) => (area.x, 2 * numbers + 1),
-                Some(Row::Pair(..)) if app.cursor_old => (area.x, numbers),
-                Some(Row::Pair(..)) => (area.x + area.width.saturating_sub(1) / 2 + 1, numbers),
-                _ => continue,
-            };
-            let buffer = frame.buffer_mut();
-            for x in from..from.saturating_add(cells).min(area.right()) {
-                buffer[(x, y)].modifier.insert(Modifier::REVERSED);
-            }
-        }
-    }
     let Some(offset) = app
         .cursor
         .checked_sub(app.scroll)
@@ -1167,7 +1142,6 @@ fn draw_hints(frame: &mut Frame, app: &App, area: Rect) {
         (Focus::Diff, View::Walkthrough) => &[
             (&[Action::MoveDown, Action::MoveUp], "move"),
             (&[Action::NextFile, Action::PreviousFile], "stop"),
-            (&[Action::NextChapter, Action::PreviousChapter], "chapter"),
             (&[Action::NextHunk, Action::PreviousHunk], "hunk"),
             (&[Action::ToggleView], "tree"),
             (&[Action::ToggleFocus], "stops"),
@@ -1188,15 +1162,13 @@ fn draw_hints(frame: &mut Frame, app: &App, area: Rect) {
             (&[Action::ScrollLeft, Action::ScrollRight], "pan"),
             (&[Action::NextFile, Action::PreviousFile], "file"),
             (&[Action::NextHunk, Action::PreviousHunk], "hunk"),
-            (&[Action::ToggleDiffStyle], "split"),
+            (&[Action::SwitchSide], "side"),
             (&[Action::ToggleFocus], "files"),
             (&[Action::Help], "help"),
             (&[Action::Quit], "quit"),
         ],
         (Focus::Files, _) => &[
             (&[Action::MoveDown, Action::MoveUp], "select"),
-            (&[Action::Select], "diff"),
-            (&[Action::ToggleDiffStyle], "split"),
             (&[Action::ToggleFocus], "diff"),
             (&[Action::Help], "help"),
             (&[Action::Quit], "quit"),
@@ -1286,15 +1258,9 @@ fn draw_hints(frame: &mut Frame, app: &App, area: Rect) {
     }
     // Each hint shows the first key of its actions, and drops out when one is unbound.
     let mut text = String::new();
-    // Writing the walkthrough again goes before help, while no agent is at work.
-    let regenerate: &[(&[Action], &str)] = &[
-        (&[Action::Ask], "ask"),
-        (&[Action::Regenerate], "regenerate"),
-    ];
-    let regenerate = match (app.focus == Focus::Diff, app.may_regenerate()) {
-        (true, true) => regenerate,
-        (true, false) => &regenerate[..1],
-        (false, _) => &[],
+    let ask: &[(&[Action], &str)] = match app.focus {
+        Focus::Diff => &[(&[Action::Ask], "ask")],
+        Focus::Files => &[],
     };
     let send: &[(&[Action], &str)] = &[(&[Action::SendComments], "send comments")];
     let send = match app.focus == Focus::Diff && app.drafts.written().next().is_some() {
@@ -1302,7 +1268,10 @@ fn draw_hints(frame: &mut Frame, app: &App, area: Rect) {
         false => &[],
     };
     let (before, after) = hints.split_at(hints.len().saturating_sub(2));
-    for (actions, name) in before.iter().chain(send).chain(regenerate).chain(after) {
+    for (actions, name) in before.iter().chain(send).chain(ask).chain(after) {
+        if actions.contains(&Action::SwitchSide) && app.style != DiffStyle::Split {
+            continue;
+        }
         let keys: Option<Vec<&str>> = actions
             .iter()
             .map(|action| app.keymap.labels(*action).first().map(String::as_str))

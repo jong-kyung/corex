@@ -60,17 +60,14 @@ A cursor marks one row of the diff, and the view follows it with a few rows to s
 | `ctrl+d`, `ctrl+u` | Move half a page down or up |
 | `pagedown`, `pageup` | Move a page down or up |
 | `g`, `G` | Jump to the top or the bottom |
-| `n`, `p` | Go to the next or previous file, or walkthrough stop |
+| `n`, `p` | Go to the next or previous file. In a walkthrough, go to the next or previous stop, which goes on into the next chapter |
 | `f` | Show only the files whose path has the typed letters in order, ignoring case. Enter keeps the filter and Esc clears it |
 | `/` | Find text in the paths and the changed lines, ignoring case. Only the files with matches show, folded ones open, and the bottom bar counts the lines with matches, such as `3/12`. Enter goes to the next line with matches, Shift+Enter or Alt+Enter to the previous one, and Esc closes the search with the cursor on the last one |
 | `]`, `[` | Go to the next or previous hunk |
-| `}`, `{` | Go to the next or previous walkthrough chapter |
 | `h`, `l` | Scroll long lines left or right |
-| `o` | Move the cursor to the other side of a split diff |
-| `s` | Switch between the split and unified diff |
+| `s` | Move the cursor to the other side of a split diff |
 | `w` | Switch between the walkthrough and the file tree |
 | `tab` | Move the focus between the tree and the diff |
-| `enter` | Show the file selected in the tree |
 | `,` | Change the [settings](#settings) |
 | `?` | Show every key |
 | `q` | Quit |
@@ -89,13 +86,13 @@ The agent is the one the settings choose, Codex, Claude Code, or `pi`. When they
 | `--model <name>` | Choose the agent's model |
 | `--effort <level>` | Set the reasoning effort of Codex or Claude, or pi's thinking level |
 
-rexview keeps every walkthrough it receives, so the same review with the same settings opens at once the next time. Press `R` to have the agent write it again, starting from the walkthrough on screen. While the agent works, rexview tells Rex how it is going, so a tab in the background shows when the walkthrough is ready or has failed.
+rexview keeps every walkthrough it receives, so the same review with the same settings opens at once the next time. Press `r` to read the changes again and have the agent write the walkthrough again, starting from the one on screen, even when the changes are the same. While the agent works, rexview tells Rex how it is going, so a tab in the background shows when the walkthrough is ready or has failed.
 
 `rexview --walkthrough-file <path>` opens a walkthrough that already exists, such as one written for Codiff. Adding `--check` only says whether its hunk ids resolve in the diff, and why not when they don't. `rexview --walkthrough-guide` prints how to write one, with its JSON schema, for an agent that writes walkthroughs itself.
 
 ### Asking the agent
 
-Press `a` to ask the agent about the line under the cursor, or click a line of code. Type the question under the line and press Enter. The agent answers from the file's changes and the list of changed files, and the question and its answer show under the line, with the answer's markdown shown: code, bold and italic text, headings, lists, quotes, and code blocks. Each line keeps its last question until rexview quits, `d` on the answer deletes it, or the line's number or code changes, and asking about the line again replaces it once the answer is in. Questions about different lines can wait at once. `A` goes to the last answer.
+Press `a` to ask the agent about the line under the cursor, or click a line of code. Type the question under the line and press Enter. The agent answers from the file's changes and the list of changed files, and the question and its answer show under the line, with the answer's markdown shown: code, bold and italic text, headings, lists, quotes, and code blocks. Each line keeps its last question until rexview quits, `d` on the answer deletes it, or the line's number or code changes, and asking about the line again replaces it once the answer is in. Questions about different lines can wait at once.
 
 ### Marking files viewed
 
@@ -122,7 +119,6 @@ You can write comments as drafts, which rexview keeps until you send them:
 | Key | What it does |
 | --- | --- |
 | `c` | Write a draft on the cursor's line |
-| `V` | Select lines of one hunk, and then `c` writes a draft on all of them, while Esc lets the selection go |
 | `e` | Edit the draft under the cursor |
 | `E` | Edit the draft in `$VISUAL` or `$EDITOR` |
 | `d` | Delete the draft under the cursor |
@@ -194,7 +190,7 @@ It lists what it will remove and goes ahead once you type `boom`, and `rexview i
 
 rexview reads settings from `config.jsonc` in `$XDG_CONFIG_HOME/rexview`, or in `~/.config/rexview` when `XDG_CONFIG_HOME` is unset. The file is JSON that may hold comments and trailing commas. `rexview install` and `rexview skill` write it when there is none, with every setting at its default and commented out.
 
-`,` in rexview, or `rexview settings`, changes them on a screen of their own, which opens over the window in Rex and in place of the review elsewhere. Each change goes into the file at once, beside the comments already there, and the review takes it as soon as the file is saved, whoever saves it. Theme and keys show at once, the agent's settings and the comments heading apply to the next question, walkthrough, or `m`, `show_whitespace` reads the diff again, and `diff_style` waits for the next start. The model list is the one each agent's CLI gives, with the agent's own default first, and Enter on it types any other model. Keys are changed in the file itself, which Enter on the Keys line opens in `$VISUAL` or `$EDITOR`.
+`,` in rexview, or `rexview settings`, changes them on a screen of their own, which opens over the window in Rex and in place of the review elsewhere. Each change goes into the file at once, beside the comments already there, and the review takes it as soon as the file is saved, whoever saves it. Theme and keys show at once, the agent's settings and the comments heading apply to the next question, walkthrough, or `m`, `diff_style` shows at once, and `show_whitespace` reads the diff again. The model list is the one each agent's CLI gives, with the agent's own default first, and Enter on it types any other model. Keys are changed in the file itself, which Enter on the Keys line opens in `$VISUAL` or `$EDITOR`.
 
 Every setting is optional, and these are the defaults:
 
@@ -227,7 +223,7 @@ Key bindings go in the `keys` object of the same file. The format follows [herdr
     "move_down": ["j", "down"], // the defaults for the cursor
     "move_up": ["k", "up"],
     "next_file": ["n", "x"],
-    "toggle_diff_style": "ctrl+s",
+    "switch_side": "ctrl+s",
     "help": "",
   },
 }

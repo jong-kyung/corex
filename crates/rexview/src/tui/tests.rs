@@ -187,12 +187,6 @@ fn keys_move_between_files_and_hunks() {
         app.rows.hunk_starts[0],
         "the file's header held at the top leaves the hunk in view"
     );
-    press(&mut app, KeyCode::Char('s'));
-    assert_eq!(
-        (app.style, app.selected),
-        (DiffStyle::Split, 1),
-        "switching style keeps the file"
-    );
 
     press(&mut app, KeyCode::Char('G'));
     let bottom = app.scroll;
@@ -544,7 +538,7 @@ fn walkthrough_view() {
 }
 
 #[test]
-fn walkthrough_keys_move_by_stop_and_chapter_and_switch_views() {
+fn walkthrough_keys_move_by_stop_and_switch_views() {
     let mut app = walkthrough_app();
     render(&mut app, 110, 12);
     assert_eq!(
@@ -554,18 +548,15 @@ fn walkthrough_keys_move_by_stop_and_chapter_and_switch_views() {
 
     press(&mut app, KeyCode::Char('n'));
     assert_eq!(app.selected, 1);
-    press(&mut app, KeyCode::Char('}'));
-    assert_eq!(app.selected, 2, "the next chapter starts at the third stop");
-    press(&mut app, KeyCode::Char('}'));
+    press(&mut app, KeyCode::Char('n'));
+    assert_eq!(app.selected, 2, "the next stop is the next chapter's first");
+    press(&mut app, KeyCode::Char('n'));
     assert_eq!(app.selected, 3, "support comes last");
     assert_eq!(app.visited, vec![true, true, true, true]);
-    press(&mut app, KeyCode::Char('{'));
-    assert_eq!(app.selected, 2);
-    press(&mut app, KeyCode::Char('{'));
-    assert_eq!(
-        app.selected, 0,
-        "the previous chapter starts at the first stop"
-    );
+    for _ in 0..3 {
+        press(&mut app, KeyCode::Char('p'));
+    }
+    assert_eq!(app.selected, 0);
 
     press(&mut app, KeyCode::Char('n'));
     press(&mut app, KeyCode::Char('w'));
@@ -862,27 +853,6 @@ fn status_reports_follow_the_program_status_protocol() {
 }
 
 #[test]
-fn regenerating_waits_for_the_agent_at_work() {
-    let mut app = app(DiffStyle::Unified);
-    press(&mut app, KeyCode::Char('R'));
-    assert!(!app.regenerate, "nothing to regenerate without an agent");
-    app.can_regenerate = true;
-    let screen = render(&mut app, 120, 20);
-    assert!(screen.contains("R regenerate"));
-    press(&mut app, KeyCode::Char('R'));
-    assert!(app.regenerate);
-    app.regenerate = false;
-    app.status = Some(super::app::Status::Generating {
-        agent: "claude".into(),
-        progress: crate::agent::Progress::Waiting,
-        started: std::time::Instant::now(),
-    });
-    press(&mut app, KeyCode::Char('R'));
-    assert!(!app.regenerate, "an agent at work isn't started again");
-    assert!(!render(&mut app, 120, 20).contains("R regenerate"));
-}
-
-#[test]
 fn reloading_keeps_the_style_focus_and_selected_file() {
     let mut app = app(DiffStyle::Unified);
     render(&mut app, 110, 30);
@@ -1019,17 +989,18 @@ fn asking_about_the_line_under_the_cursor() {
     );
     assert!(!render(&mut app, 110, 30).contains("Asking claude"));
 
-    press(&mut app, KeyCode::Char('G'));
-    press(&mut app, KeyCode::Char('A'));
-    assert!(matches!(
-        app.rows.rows[app.cursor],
-        Row::Comment { reference: super::comments::CommentRef::Answer(at), .. } if at == id
-    ));
+    let card = app
+        .rows
+        .rows
+        .iter()
+        .position(|row| {
+            matches!(row, Row::Comment { reference: super::comments::CommentRef::Answer(at), .. } if *at == id)
+        })
+        .unwrap();
+    move_to(&mut app, card);
     press(&mut app, KeyCode::Char('d'));
     assert!(app.answers.is_empty());
     assert!(!render(&mut app, 110, 30).contains("◆ claude"));
-    press(&mut app, KeyCode::Char('A'));
-    assert_eq!(app.notice.as_deref(), Some("No question asked yet."));
 }
 
 #[test]
@@ -1190,7 +1161,7 @@ fn the_sidebar_follows_the_cursor_to_the_last_file() {
 }
 
 #[test]
-fn o_moves_the_cursor_between_sides_of_a_split_diff() {
+fn s_moves_the_cursor_between_sides_of_a_split_diff() {
     let mut app = app(DiffStyle::Split);
     render(&mut app, 120, 30);
     press(&mut app, KeyCode::Char('n'));
@@ -1203,7 +1174,7 @@ fn o_moves_the_cursor_between_sides_of_a_split_diff() {
         "src/lib.rs:1",
         "new by default"
     );
-    press(&mut app, KeyCode::Char('o'));
+    press(&mut app, KeyCode::Char('s'));
     press(&mut app, KeyCode::Char('a'));
     assert_eq!(
         app.composer.take().unwrap().target().unwrap().label(),
@@ -1669,59 +1640,6 @@ fn the_draft_file_follows_no_link_made_first() {
 }
 
 #[test]
-fn a_range_of_lines_takes_one_comment_within_its_hunk() {
-    let mut app = pull_request_app(Vec::new());
-    render(&mut app, 110, 40);
-    let hello = app
-        .rows
-        .rows
-        .iter()
-        .position(
-            |row| matches!(row, super::rows::Row::Line(code) if code.line.text.contains("hello")),
-        )
-        .unwrap();
-    move_to(&mut app, hello);
-    press(&mut app, KeyCode::Char('V'));
-    press(&mut app, KeyCode::Char('j'));
-    press(&mut app, KeyCode::Char('c'));
-    assert_eq!(
-        app.composer.as_ref().unwrap().title,
-        "Comment on src/main.rs:2-3"
-    );
-    assert!(
-        app.selection.is_none(),
-        "writing the comment ends the selection"
-    );
-    for character in "Both lines".chars() {
-        press(&mut app, KeyCode::Char(character));
-    }
-    press(&mut app, KeyCode::Enter);
-    let draft = &app.drafts.drafts[0];
-    assert_eq!((draft.start_line, draft.line), (Some(2), 3));
-    assert_eq!(draft.label(), "src/main.rs:2-3");
-
-    // The selection stops at the hunk's last line, and Esc lets it go.
-    move_to(&mut app, hello);
-    press(&mut app, KeyCode::Char('V'));
-    for _ in 0..20 {
-        press(&mut app, KeyCode::Char('j'));
-    }
-    let last = app.cursor;
-    assert!(
-        matches!(app.rows.rows[last], super::rows::Row::Line(_)),
-        "on code"
-    );
-    assert!(
-        app.rows
-            .hunk_starts
-            .iter()
-            .all(|&start| start <= hello || start > last)
-    );
-    press(&mut app, KeyCode::Esc);
-    assert!(app.selection.is_none());
-}
-
-#[test]
 fn a_review_is_chosen_and_sends_the_drafts_that_fit() {
     use rexview_core::repo::pull_request::ReviewEvent;
     let mut app = pull_request_app(Vec::new());
@@ -1834,28 +1752,6 @@ fn a_draft_changed_while_it_is_sent_stays() {
 }
 
 #[test]
-fn a_selection_goes_when_the_cursor_jumps_out_of_its_hunk() {
-    let mut app = pull_request_app(Vec::new());
-    render(&mut app, 110, 40);
-    let hello = app
-        .rows
-        .rows
-        .iter()
-        .position(
-            |row| matches!(row, super::rows::Row::Line(code) if code.line.text.contains("hello")),
-        )
-        .unwrap();
-    move_to(&mut app, hello);
-    press(&mut app, KeyCode::Char('V'));
-    press(&mut app, KeyCode::Char(']'));
-    assert!(app.selection.is_none());
-    press(&mut app, KeyCode::Char('j'));
-    press(&mut app, KeyCode::Char('c'));
-    let title = &app.composer.as_ref().unwrap().title;
-    assert!(!title.contains('-'), "{title}");
-}
-
-#[test]
 fn a_range_whose_first_line_left_its_hunk_is_not_sent() {
     let mut app = pull_request_app(Vec::new());
     let mut drafts = super::comments::Drafts::in_memory();
@@ -1902,37 +1798,6 @@ fn a_review_github_refused_keeps_its_summary() {
 }
 
 #[test]
-fn a_selection_steps_over_comment_cards() {
-    let mut app = pull_request_app(Vec::new());
-    let mut drafts = super::comments::Drafts::in_memory();
-    drafts.add(draft(
-        "src/main.rs",
-        2,
-        Some("    println!(\"hello\");"),
-        "Noted",
-    ));
-    app.set_drafts(drafts);
-    render(&mut app, 110, 40);
-    let line = |app: &App, text: &str| {
-        app.rows
-            .rows
-            .iter()
-            .position(
-                |row| matches!(row, super::rows::Row::Line(code) if code.line.text.contains(text)),
-            )
-            .unwrap()
-    };
-    let (hello, run) = (line(&app, "hello"), line(&app, "run();"));
-    assert!(run > hello + 1, "a card sits between them");
-    move_to(&mut app, hello);
-    press(&mut app, KeyCode::Char('V'));
-    press(&mut app, KeyCode::Char('j'));
-    assert_eq!(app.cursor, run);
-    press(&mut app, KeyCode::Char('k'));
-    assert_eq!(app.cursor, hello);
-}
-
-#[test]
 fn a_range_across_the_sides_of_one_line_number_fits() {
     let mut app = pull_request_app(Vec::new());
     let mut drafts = super::comments::Drafts::in_memory();
@@ -1950,32 +1815,6 @@ fn a_range_across_the_sides_of_one_line_number_fits() {
         screen.contains("Submit a review with 1 comment"),
         "{screen}"
     );
-}
-
-#[test]
-fn a_selection_keeps_its_line_through_a_rewrap_and_goes_with_the_view() {
-    let mut app = walkthrough_app();
-    render(&mut app, 110, 34);
-    let hello = |app: &App| {
-        app.rows
-            .rows
-            .iter()
-            .position(|row| matches!(row, super::rows::Row::Line(code) if code.line.text.contains("hello")))
-            .unwrap()
-    };
-    let at = hello(&app);
-    move_to(&mut app, at);
-    press(&mut app, KeyCode::Char('V'));
-    render(&mut app, 60, 34);
-    assert_eq!(app.selection, Some(hello(&app)));
-    press(&mut app, KeyCode::Esc);
-
-    // Switching to the file tree shows other rows.
-    let at = hello(&app);
-    move_to(&mut app, at);
-    press(&mut app, KeyCode::Char('V'));
-    press(&mut app, KeyCode::Char('w'));
-    assert!(app.selection.is_none());
 }
 
 #[test]
@@ -2167,20 +2006,14 @@ fn an_answer_coming_in_above_the_cursor_leaves_it_on_its_line() {
         press(&mut app, KeyCode::Char(character));
     }
     press(&mut app, KeyCode::Enter);
-    // Further down the same file, lines are being selected when the answer comes in.
-    let row = row_of(&app, "pub mod c;");
+    let row = row_of(&app, "pub mod b;");
     move_to(&mut app, row);
-    press(&mut app, KeyCode::Char('V'));
-    press(&mut app, KeyCode::Char('k'));
-    let (cursor, anchor) = (app.cursor, app.selection.unwrap());
+    let cursor = app.cursor;
     let id = app.answers[0].id;
     app.answer(id, Ok("one\n\ntwo\n\nthree".into()));
-    let grown = 4;
-    assert_eq!(app.cursor, cursor + grown);
-    assert_eq!(app.selection, Some(anchor + grown), "the selection stays");
+    assert_eq!(app.cursor, cursor + 4);
     let text = |app: &App, row: usize| app.target_at(row, false).map(|target| target.text);
     assert_eq!(text(&app, app.cursor).as_deref(), Some("pub mod b;"));
-    assert_eq!(text(&app, anchor + grown).as_deref(), Some("pub mod c;"));
 }
 
 fn move_on(app: &mut App, kind: SectionKind, text: &str) {
@@ -2331,29 +2164,6 @@ fn an_answer_coming_in_behind_the_walkthrough_leaves_the_trees_cursor_on_its_lin
     press(&mut app, KeyCode::Char('w'));
     let text = app.target_at(app.cursor, false).map(|target| target.text);
     assert_eq!(text.as_deref(), Some("pub mod c;"));
-}
-
-#[test]
-fn a_goes_to_the_answer_in_the_walkthrough_or_in_the_tree_when_a_fold_hides_it() {
-    let mut app = walkthrough_app();
-    app.agent = "claude".into();
-    render(&mut app, 110, 40);
-    ask_on(&mut app, SectionKind::Staged, "pub mod a;", "why");
-    let id = app.answers[0].id;
-    app.answer(id, Ok("because".into()));
-    let on_answer = |app: &App| {
-        matches!(
-            app.rows.rows[app.cursor],
-            Row::Comment { reference: super::comments::CommentRef::Answer(at), .. } if at == id
-        )
-    };
-    press(&mut app, KeyCode::Char('g'));
-    press(&mut app, KeyCode::Char('A'));
-    assert!(app.view == super::app::View::Walkthrough && on_answer(&app));
-    press(&mut app, KeyCode::Char('z'));
-    press(&mut app, KeyCode::Char('g'));
-    press(&mut app, KeyCode::Char('A'));
-    assert!(app.view == super::app::View::Tree && on_answer(&app));
 }
 
 #[test]
@@ -2704,7 +2514,7 @@ fn a_card_in_split_style_shows_in_its_lines_half() {
         .find(|line| line.contains("· draft"))
         .unwrap();
     assert_eq!(column(both, '▌'), divider + 1, "{screen}");
-    press(&mut app, KeyCode::Char('o'));
+    press(&mut app, KeyCode::Char('s'));
     press(&mut app, KeyCode::Char('d'));
     let screen = render(&mut app, width, 40);
     assert!(

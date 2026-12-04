@@ -166,7 +166,7 @@ pub async fn run(
                 config_path,
                 overrides,
             };
-            session.narrate(&mut app, None).await;
+            session.narrate(&mut app, None, true).await;
             event_loop(&mut terminal, app, session).await
         }
         Err(error) => Err(error.into()),
@@ -204,7 +204,7 @@ struct Session {
     sending: Option<(app::Send, Vec<Draft>, oneshot::Receiver<Sent>)>,
     /// The review being read again, with how many viewed marks had gone to GitHub when it
     /// started, and the watcher started before the reading.
-    refreshing: Option<(u64, oneshot::Receiver<Reread>)>,
+    refreshing: Option<(u64, bool, oneshot::Receiver<Reread>)>,
     /// How many viewed marks have gone to GitHub.
     marks_sent: u64,
 }
@@ -265,6 +265,7 @@ impl Session {
             generator.custom_prompt = config.walkthrough_prompt;
         }
         self.settings = settings;
+        app.set_style(config.diff_style);
         if config.show_whitespace != self.options.show_whitespace {
             self.options.show_whitespace = config.show_whitespace;
             app.refresh = true;
@@ -305,8 +306,9 @@ impl Session {
 
     /// Gives the review on screen its walkthrough. An agent gets the one it replaces.
     /// A walkthrough file is checked even against an empty diff, so the reader learns
-    /// where its changes went, which Codiff only says at startup.
-    async fn narrate(&mut self, app: &mut App, previous: Option<Walkthrough>) {
+    /// where its changes went, which Codiff only says at startup. An agent's comes from
+    /// the cache unless `cached` is off.
+    async fn narrate(&mut self, app: &mut App, previous: Option<Walkthrough>, cached: bool) {
         match &self.narrative {
             Narrative::None => {}
             Narrative::File(path) => match read_walkthrough_file(path, &app.state).await {
@@ -315,7 +317,7 @@ impl Session {
             },
             // An agent has nothing to write about an empty diff.
             Narrative::Agent(_) if app.state.files.is_empty() => {}
-            Narrative::Agent(generator) => match generator.cached(&app.state) {
+            Narrative::Agent(generator) => match generator.cached(&app.state).filter(|_| cached) {
                 Some(walkthrough) => app.open_walkthrough(walkthrough),
                 None => self.generation = Some(generate(app, generator, previous.as_ref())),
             },
@@ -430,25 +432,28 @@ impl Session {
             WAKE.notify_one();
         });
         app.refreshing = true;
-        self.refreshing = Some((self.marks_sent, read));
+        // The walkthrough is written again about what this reading finds.
+        let regenerate = std::mem::take(&mut app.regenerate);
+        self.refreshing = Some((self.marks_sent, regenerate, read));
     }
 
     /// Takes the review read again, if it is in, and shows it when it changed, with a
     /// walkthrough for it.
     async fn take_refreshed(&mut self, app: &mut App) {
-        let Some((_, read)) = &mut self.refreshing else {
+        let Some((_, _, read)) = &mut self.refreshing else {
             return;
         };
         let (watcher, read) = match read.try_recv() {
             Err(oneshot::error::TryRecvError::Empty) => return,
             answer => answer.unwrap_or_else(|_| (None, Err("reading stopped".to_owned()))),
         };
-        let (marks_sent, _) = self.refreshing.take().expect("refreshing");
+        let (marks_sent, regenerate, _) = self.refreshing.take().expect("refreshing");
         app.refreshing = false;
         // A mark made meanwhile may be missing from what GitHub said it had viewed, so the
         // reading is dropped for another once the marks are in, as Codiff drops a stale one.
         if marks_sent != self.marks_sent {
             app.refresh = true;
+            app.regenerate |= regenerate;
             return;
         }
         let state = match read {
@@ -458,6 +463,13 @@ impl Session {
                 return;
             }
         };
+        // An agent that started meanwhile, for another `r`, writes on.
+        let agent = match &self.narrative {
+            Narrative::Agent(generator) if regenerate && self.generation.is_none() => {
+                Some(generator)
+            }
+            _ => None,
+        };
         self.watcher = watcher;
         // A change the new watcher found while the review was read has woken the loop
         // already, so it shows now.
@@ -465,6 +477,10 @@ impl Session {
         app.refresh_error = None;
         if state == app.state {
             self.reread_file(app).await;
+            if let Some(generator) = agent {
+                let previous = app.walkthrough.clone();
+                self.generation = Some(generate(app, generator, previous.as_ref()));
+            }
             return;
         }
         // A walkthrough is about the files, so when they are the same it stays, and so does
@@ -473,6 +489,10 @@ impl Session {
         if state.files == app.state.files {
             app.reload_keeping_walkthrough(state);
             self.reread_file(app).await;
+            if let Some(generator) = agent {
+                let previous = app.walkthrough.clone();
+                self.generation = Some(generate(app, generator, previous.as_ref()));
+            }
             return;
         }
         // An agent still writing about the old diff stops.
@@ -480,7 +500,7 @@ impl Session {
         self.generation = None;
         let previous = app.walkthrough.take();
         app.reload(state);
-        self.narrate(app, previous).await;
+        self.narrate(app, previous, !regenerate).await;
         // The terminal heard the agent start, so it hears that it stopped, unless another
         // took its place.
         if stopped && self.generation.is_none() {
@@ -647,12 +667,6 @@ async fn review(
             app.refresh = false;
             session.start_refresh(app);
         }
-        if std::mem::take(&mut app.regenerate)
-            && let Narrative::Agent(generator) = &session.narrative
-        {
-            let previous = app.walkthrough.clone();
-            session.generation = Some(generate(app, generator, previous.as_ref()));
-        }
         session.deliver(app);
         // Synchronized output shows each frame at once instead of line by line.
         execute!(stdout(), BeginSynchronizedUpdate)?;
@@ -678,7 +692,6 @@ async fn review(
         drawn?;
         let startable = !app.to_ask.is_empty()
             || refreshable
-            || app.regenerate
             || app.external_edit.is_some()
             || app.open_settings
             || (session.delivering.is_none() && app.to_send.is_some())

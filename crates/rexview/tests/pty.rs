@@ -583,7 +583,7 @@ fn quitting_stops_an_agent_that_closed_its_output() {
 }
 
 #[test]
-fn walkthroughs_come_from_the_cache_until_regenerated() {
+fn walkthroughs_come_from_the_cache_until_a_refresh() {
     let repo = review();
     let cache = TempDir::new().unwrap();
     // Each run answers with its number in the stop title.
@@ -613,7 +613,7 @@ echo "{\"type\":\"result\",\"is_error\":false,\"result\":\"\",\"structured_outpu
     let mut session = start();
     session.wait_for("Version 1");
     assert_eq!(runs().trim(), "1", "the second run reads the cache");
-    session.send(b"R");
+    session.send(b"r");
     session.wait_for("Version 2");
     let prompt = std::fs::read_to_string(claude.path().join("prompt-2")).unwrap();
     assert!(prompt.contains("Previous walkthrough to update:") && prompt.contains("Version 1"));
@@ -625,7 +625,7 @@ echo "{\"type\":\"result\",\"is_error\":false,\"result\":\"\",\"structured_outpu
     assert_eq!(
         runs().trim(),
         "2",
-        "regenerating replaced the cached walkthrough"
+        "the refresh replaced the cached walkthrough"
     );
     session.send(b"q");
     assert!(session.wait_exit().success());
@@ -1530,6 +1530,28 @@ fn start_pull_request_agent(
 const ONE_COMMENT: &str = r#"[[{"id":1,"user":{"login":"me"},"body":"First","path":"src/app.rs","line":1,"side":"RIGHT"}]]"#;
 
 #[test]
+fn a_second_r_while_github_answers_leaves_the_rewrite_it_started() {
+    let (repo, gh, claude, state) = pull_request_agent();
+    let mut session = start_pull_request_agent(&repo, &gh, &claude, &state);
+    session.wait_for("Run 1");
+    let stall = gh.path().join("stall");
+    std::fs::write(&stall, "").unwrap();
+    session.send(b"r");
+    session.wait_for("Refreshing");
+    session.send(b"r");
+    std::fs::remove_file(&stall).unwrap();
+    session.wait_for("Writing a walkthrough");
+    // The second refresh comes in while the agent writes.
+    std::thread::sleep(Duration::from_secs(1));
+    std::fs::write(claude.path().join("go"), "").unwrap();
+    session.wait_for("Run 2");
+    let runs = std::fs::read_to_string(claude.path().join("count")).unwrap();
+    assert_eq!(runs.trim(), "2", "the agent at work wasn't started again");
+    session.send(b"q");
+    assert!(session.wait_exit().success());
+}
+
+#[test]
 fn a_refresh_that_changes_only_comments_lets_the_agent_finish() {
     let (repo, gh, claude, state) = pull_request_agent();
     std::fs::write(claude.path().join("wait"), "").unwrap();
@@ -1556,7 +1578,7 @@ fn a_refresh_keeps_an_agent_rewriting_the_walkthrough_on_screen() {
     let (repo, gh, claude, state) = pull_request_agent();
     let mut session = start_pull_request_agent(&repo, &gh, &claude, &state);
     session.wait_for("Run 1");
-    session.send(b"R");
+    session.send(b"r");
     session.wait_for("Writing a walkthrough");
     std::fs::write(gh.path().join("comments.json"), ONE_COMMENT).unwrap();
     session.send(b"r");
@@ -1567,29 +1589,6 @@ fn a_refresh_keeps_an_agent_rewriting_the_walkthrough_on_screen() {
     );
     std::fs::write(claude.path().join("go"), "").unwrap();
     session.wait_for("Run 2");
-    session.send(b"q");
-    assert!(session.wait_exit().success());
-}
-
-#[test]
-fn a_refresh_that_changes_the_pull_requests_title_keeps_the_walkthrough() {
-    let (repo, gh, claude, state) = pull_request_agent();
-    let mut session = start_pull_request_agent(&repo, &gh, &claude, &state);
-    session.wait_for("Run 1");
-    // The files are the same, so the walkthrough about them stays, as in Codiff.
-    let pull = std::fs::read_to_string(gh.path().join("pull.json")).unwrap();
-    std::fs::write(
-        gh.path().join("pull.json"),
-        pull.replace("Renames it.", "Renames the top function."),
-    )
-    .unwrap();
-    std::fs::write(gh.path().join("comments.json"), ONE_COMMENT).unwrap();
-    std::fs::write(claude.path().join("go"), "").unwrap();
-    session.send(b"r");
-    let screen = session.wait_for_card("me", "First");
-    assert!(screen.contains("Run 1"), "{screen}");
-    let runs = std::fs::read_to_string(claude.path().join("count")).unwrap();
-    assert_eq!(runs.trim(), "1", "the agent wasn't started again");
     session.send(b"q");
     assert!(session.wait_exit().success());
 }
@@ -2198,8 +2197,13 @@ fn settings_open_over_rex_and_apply_as_they_are_saved() {
     std::fs::create_dir_all(session.config_file().parent().unwrap()).unwrap();
     std::fs::write(session.config_file(), r#"{"agnet": "pi"}"#).unwrap();
     session.wait_for("Settings not applied");
-    std::fs::write(session.config_file(), r#"{"keys": {"quit": "x"}}"#).unwrap();
+    std::fs::write(
+        session.config_file(),
+        r#"{"keys": {"quit": "x"}, "diff_style": "unified"}"#,
+    )
+    .unwrap();
     session.wait_for("Settings applied.");
+    session.wait_for("unified");
     session.send(b"x");
     assert!(session.wait_exit().success());
 }
