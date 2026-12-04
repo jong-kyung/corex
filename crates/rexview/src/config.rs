@@ -25,6 +25,7 @@ pub struct Config {
     /// the hunk ids a walkthrough refers to.
     pub show_whitespace: bool,
     pub theme: Theme,
+    pub walkthrough: Option<bool>,
     pub agent: Option<Agent>,
     pub model: Option<String>,
     pub effort: Option<String>,
@@ -68,6 +69,10 @@ impl Theme {
 const CODEX_MODEL: &str = "gpt-6.1-terra";
 
 impl Config {
+    pub fn walkthrough(&self) -> bool {
+        self.walkthrough.unwrap_or(true)
+    }
+
     /// The agent settings, with the command line's choices over the config's. Codex uses
     /// its default model at medium effort, and Claude uses Sonnet, unless told otherwise.
     pub fn agent_settings(

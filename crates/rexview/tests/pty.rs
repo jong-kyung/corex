@@ -474,6 +474,8 @@ fn written_pid(path: &std::path::Path) -> String {
     }
 }
 
+const RENAME: &str = r#"{"version":4,"kind":"narrative","title":"Rename","focus":"Names.","chapters":[{"id":"c1","title":"Core","icon":"path","blurb":"Names.","stops":[{"id":"s1","title":"Name the top","importance":"critical","prose":"Renames the top function.","hunkIds":["h1"]}]}]}"#;
+
 /// Whether the process `pid` is gone within the test's time.
 fn stops(pid: &str) -> bool {
     let started = Instant::now();
@@ -497,9 +499,41 @@ fn start_generating(repo: &Repo, claude: &TempDir, config: Option<&str>) -> Sess
 }
 
 #[test]
+fn rexs_toggle_has_the_agent_write_a_walkthrough_unless_the_setting_is_off() {
+    let repo = review();
+    let answer = RENAME;
+    let claude = fake_claude(&format!(
+        "echo '{{\"type\":\"result\",\"is_error\":false,\"result\":\"\",\"structured_output\":{answer}}}'"
+    ));
+    let program = claude.path().join("claude");
+    let env = [("REXVIEW_CLAUDE_PATH", program.to_str().unwrap())];
+    let start = |config| {
+        Session::start_with(
+            &repo,
+            &["--by-setting"],
+            config,
+            &TempDir::new().unwrap(),
+            &env,
+        )
+    };
+
+    let mut session = start(None);
+    session.wait_for("Renames the top function.");
+    session.send(b"q");
+    assert!(session.wait_exit().success());
+
+    std::fs::remove_file(claude.path().join("args")).unwrap();
+    let mut session = start(Some(r#""walkthrough": false"#));
+    session.wait_for("fn top() {}");
+    session.send(b"q");
+    assert!(session.wait_exit().success());
+    assert!(!claude.path().join("args").exists());
+}
+
+#[test]
 fn an_agent_writes_the_walkthrough_while_the_diff_shows() {
     let repo = review();
-    let answer = r#"{"version":4,"kind":"narrative","title":"Rename","focus":"Names.","chapters":[{"id":"c1","title":"Core","icon":"path","blurb":"Names.","stops":[{"id":"s1","title":"Name the top","importance":"critical","prose":"Renames the top function.","hunkIds":["h1"]}]}]}"#;
+    let answer = RENAME;
     let claude = fake_claude(&format!(
         "echo '{}'\nwhile [ ! -e \"$(dirname \"$0\")/go\" ]; do sleep 0.05; done\necho '{{\"type\":\"result\",\"is_error\":false,\"result\":\"\",\"structured_output\":{answer}}}'",
         r#"{"type":"stream_event","event":{"type":"content_block_start","content_block":{"type":"thinking"}}}"#
@@ -1224,7 +1258,7 @@ fn a_comment_github_refuses_for_a_pending_review_comes_back_to_be_written() {
 #[test]
 fn codex_writes_the_walkthrough_by_default() {
     let repo = review();
-    let answer = r#"{"version":4,"kind":"narrative","title":"Rename","focus":"Names.","chapters":[{"id":"c1","title":"Core","icon":"path","blurb":"Names.","stops":[{"id":"s1","title":"Name the top","importance":"critical","prose":"Renames the top function.","hunkIds":["h1"]}]}]}"#;
+    let answer = RENAME;
     // Codex reads the schema and writes its answer to the files its arguments name. The
     // stand-in's file is named claude, but REXVIEW_CODEX_PATH runs it as Codex.
     let codex = fake_claude(&format!(
@@ -1856,7 +1890,7 @@ sleep 30 & echo $! > "$d/worker-$n"; wait"#,
 #[test]
 fn an_agent_that_leaves_something_running_is_done_once_it_answers() {
     let repo = review();
-    let answer = r#"{"version":4,"kind":"narrative","title":"Rename","focus":"Names.","chapters":[{"id":"c1","title":"Core","icon":"path","blurb":"Names.","stops":[{"id":"s1","title":"Name the top","importance":"critical","prose":"Renames the top function.","hunkIds":["h1"]}]}]}"#;
+    let answer = RENAME;
     // The process left behind holds the agent's output open.
     let claude = fake_claude(&format!(
         "sleep 30 &\necho '{{\"type\":\"result\",\"is_error\":false,\"result\":\"\",\"structured_output\":{answer}}}'"

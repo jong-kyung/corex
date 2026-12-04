@@ -29,6 +29,7 @@ enum Row {
     DiffStyle,
     Whitespace,
     Theme,
+    Walkthrough,
     Agent,
     Model,
     Effort,
@@ -37,10 +38,11 @@ enum Row {
     Keys,
 }
 
-const ROWS: [Row; 9] = [
+const ROWS: [Row; 10] = [
     Row::DiffStyle,
     Row::Whitespace,
     Row::Theme,
+    Row::Walkthrough,
     Row::Agent,
     Row::Model,
     Row::Effort,
@@ -74,6 +76,7 @@ impl Row {
             Row::DiffStyle => "Diff style",
             Row::Whitespace => "Show whitespace",
             Row::Theme => "Theme",
+            Row::Walkthrough => "Walkthrough",
             Row::Agent => "Agent",
             Row::Model => "Model",
             Row::Effort => "Effort",
@@ -88,6 +91,7 @@ impl Row {
             Row::DiffStyle => "diff_style",
             Row::Whitespace => "show_whitespace",
             Row::Theme => "theme",
+            Row::Walkthrough => "walkthrough",
             Row::Agent => "agent",
             Row::Model => "model",
             Row::Effort => "effort",
@@ -108,6 +112,7 @@ impl Row {
             Row::Whitespace => config.show_whitespace.then_some(Value::Flag(true)),
             Row::Theme => (config.theme != Theme::default())
                 .then(|| Value::Text(config.theme.name().to_owned())),
+            Row::Walkthrough => (!config.walkthrough()).then_some(Value::Flag(false)),
             Row::Agent => config.agent.and_then(|agent| text(agent.name())),
             Row::Model => config.model.as_deref().and_then(text),
             Row::Effort => config.effort.as_deref().and_then(text),
@@ -153,6 +158,7 @@ struct Form {
     edits: Vec<(&'static str, Option<Value>)>,
     confirming_discard: bool,
     row: usize,
+    agent_available: bool,
     input: Option<String>,
     models: HashMap<Agent, Vec<String>>,
     fallback: Agent,
@@ -168,6 +174,7 @@ pub fn run(path: Option<PathBuf>) -> Result<()> {
     };
     config::write_template(&path)?;
     let mut form = Form::open(path, Agent::first_available(agent::available));
+    form.agent_available = Agent::any_available(agent::available);
     let models = list_models();
     let mut terminal = init()?;
     let shown = show(&mut terminal, &mut form, &models);
@@ -258,6 +265,7 @@ impl Form {
             edits: Vec::new(),
             confirming_discard: false,
             row: 0,
+            agent_available: true,
             input: None,
             models: HashMap::new(),
             fallback,
@@ -317,6 +325,13 @@ impl Form {
             Row::Theme => with_default(
                 Theme::Auto.name().to_owned(),
                 named(&[Theme::Dark.name(), Theme::Light.name()]),
+            ),
+            Row::Walkthrough => with_default(
+                match self.agent_available {
+                    true => "on".to_owned(),
+                    false => "on · no agent found".to_owned(),
+                },
+                vec![("off".to_owned(), Some(Value::Flag(false)))],
             ),
             Row::Agent => with_default(
                 format!("auto, {}", self.fallback.label()),
@@ -619,6 +634,7 @@ fn draw(frame: &mut Frame, form: &Form) {
     });
     let hints = match (&form.input, ROWS.get(form.row)) {
         (Some(_), _) => "⏎ done  esc cancel  empty for the default",
+        (None, Some(Row::Walkthrough)) => "j/k move  ←/→ change for the reviews Rex's key opens",
         (None, Some(Row::Model)) => "j/k move  ←/→ change  ⏎ type a model",
         (None, Some(Row::Prompt | Row::Heading)) => "j/k move  ⏎ type",
         (None, Some(Row::Keys)) => "j/k move  ⏎ edit config.jsonc",
@@ -737,7 +753,7 @@ mod tests {
         // Dark and then back to auto leaves nothing to save.
         press(&mut form, "jjlh");
         assert_eq!(form.changes(), 0);
-        press(&mut form, &"j".repeat(6));
+        press(&mut form, &"j".repeat(7));
         press(&mut form, "⏎");
         assert!(form.edit_file);
         form.edit_file = false;
@@ -752,15 +768,31 @@ mod tests {
         let (_home, mut form) = form("{}");
         press(&mut form, "jjlh");
         std::fs::write(&form.path, r#"{"theme": "light"}"#).unwrap();
-        press(&mut form, "jjjj⏎x⏎^");
+        press(&mut form, "jjjjj⏎x⏎^");
         assert!(file(&form).contains("light"), "{}", file(&form));
+    }
+
+    #[test]
+    fn walkthroughs_turn_off_and_say_when_no_agent_writes_them() {
+        let (_home, mut form) = form("{}");
+        form.agent_available = false;
+        press(&mut form, "jjj");
+        assert_eq!(
+            form.shown(Row::Walkthrough, &form.choices(Row::Walkthrough)),
+            "on · no agent found"
+        );
+        press(&mut form, "l^");
+        assert_eq!(
+            config::parse(&file(&form)).unwrap().walkthrough,
+            Some(false)
+        );
     }
 
     #[test]
     fn a_click_while_typing_leaves_the_text_where_it_is_typed() {
         let (_home, mut form) = form("{}");
-        press(&mut form, "jjjjjj⏎x");
-        form.click(4, 6);
+        press(&mut form, "jjjjjjj⏎x");
+        form.click(4, 7);
         press(&mut form, "⏎^");
         let config = config::parse(&file(&form)).unwrap();
         assert_eq!(
@@ -775,7 +807,7 @@ mod tests {
     #[test]
     fn another_agent_drops_the_model_and_effort() {
         let (_home, mut form) = form(r#"{"agent": "codex", "model": "gpt-5.5", "effort": "high"}"#);
-        press(&mut form, "jjjl^");
+        press(&mut form, "jjjjl^");
         let config = config::parse(&file(&form)).unwrap();
         assert_eq!(config.agent, Some(Agent::Claude));
         assert_eq!((config.model, config.effort), (None, None));
@@ -784,11 +816,11 @@ mod tests {
     #[test]
     fn a_typed_prompt_goes_in_and_an_empty_one_leaves() {
         let (_home, mut form) = form("{}");
-        press(&mut form, "jjjjjj⏎Write in Korean.⏎^");
+        press(&mut form, "jjjjjjj⏎Write in Korean.⏎^");
         let prompt = |form: &Form| config::parse(&file(form)).unwrap().walkthrough_prompt;
         assert_eq!(prompt(&form), Some("Write in Korean.".into()));
         let mut form = Form::open(form.path.clone(), Agent::Codex);
-        press(&mut form, "jjjjjj⏎");
+        press(&mut form, "jjjjjjj⏎");
         press(&mut form, &"⌫".repeat(16));
         press(&mut form, "⏎^");
         assert_eq!(prompt(&form), None);
@@ -811,7 +843,7 @@ mod tests {
             .chain(["gpt-5.5"])
             .collect();
         assert_eq!(labels, expected);
-        press(&mut form, "jjjjh^");
+        press(&mut form, "jjjjjh^");
         assert_eq!(config::parse(&file(&form)).unwrap().model, None);
     }
 
@@ -841,9 +873,9 @@ mod tests {
     fn draws_every_setting() {
         let (_home, mut form) = form("{}");
         form.path = PathBuf::from("/home/me/.config/rexview/config.jsonc");
-        press(&mut form, "jjljj");
+        press(&mut form, "jjljjj");
         let mut terminal =
-            ratatui::Terminal::new(ratatui::backend::TestBackend::new(70, 16)).unwrap();
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(70, 17)).unwrap();
         terminal.draw(|frame| draw(frame, &form)).unwrap();
         insta::assert_snapshot!(terminal.backend());
     }

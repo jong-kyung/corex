@@ -25,6 +25,10 @@ impl Agent {
 
     /// The first agent installed, or Codex when none is, so an error names its missing
     /// program.
+    pub fn any_available(available: impl Fn(Agent) -> bool) -> bool {
+        Agent::PREFERRED.into_iter().any(available)
+    }
+
     pub fn first_available(available: impl Fn(Agent) -> bool) -> Agent {
         Agent::PREFERRED
             .into_iter()

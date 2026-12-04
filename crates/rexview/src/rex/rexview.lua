@@ -7,7 +7,7 @@ local settings = {
   -- key = "shift+cmd+r",    -- the key that opens and closes rexview, or false for none
   -- placement = "zoomed",   -- zoomed, split, overlay, or tab
   -- direction = "right",    -- of a split: right or down
-  -- args = { "-w" },        -- arguments rexview always starts with
+  -- args = { "--agent", "pi" }, -- arguments rexview always starts with
 }
 
 -- rexview_open.lua has the action. If it fails to load, the rest of Rex's

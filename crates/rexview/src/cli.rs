@@ -3,6 +3,7 @@ use std::path::PathBuf;
 use clap::Parser;
 
 use crate::agent::Agent;
+use crate::config::Config;
 
 /// Review Git changes with narrative LLM walkthroughs inside Rex.
 #[derive(Debug, Parser)]
@@ -33,6 +34,10 @@ pub struct Cli {
     /// Start an LLM walkthrough; use HEAD when there are no local changes.
     #[arg(short, long)]
     pub walkthrough: bool,
+
+    /// Start an LLM walkthrough when the walkthrough setting is on. Rex's toggle passes it.
+    #[arg(long, hide = true)]
+    pub by_setting: bool,
 
     /// Open a pre-authored narrative walkthrough JSON file.
     #[arg(long, value_name = "PATH", conflicts_with = "walkthrough")]
@@ -68,6 +73,20 @@ pub struct Cli {
     pub effort: Option<String>,
 }
 
+impl Cli {
+    pub fn writes_walkthrough(
+        &self,
+        config: &Config,
+        agent_available: impl FnOnce() -> bool,
+    ) -> bool {
+        self.walkthrough
+            || (self.by_setting
+                && self.walkthrough_file.is_none()
+                && config.walkthrough()
+                && agent_available())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use clap::{CommandFactory, Parser};
@@ -97,6 +116,29 @@ mod tests {
         assert_eq!(cli.target, ["pr", "75"]);
         assert!(cli.walkthrough);
         assert_eq!(cli.agent, Some(Agent::Pi));
+    }
+
+    #[test]
+    fn the_setting_writes_a_walkthrough_only_for_rexs_toggle() {
+        let writes = |args: &[&str], config: &str, agent_available: bool| {
+            parse(args)
+                .unwrap()
+                .writes_walkthrough(&crate::config::parse(config).unwrap(), || agent_available)
+        };
+        assert!(!writes(&[], "{}", true));
+        assert!(writes(&["-w"], r#"{"walkthrough": false}"#, false));
+        assert!(writes(&["--by-setting"], "{}", true));
+        assert!(!writes(&["--by-setting"], "{}", false));
+        assert!(!writes(
+            &["--by-setting"],
+            r#"{"walkthrough": false}"#,
+            true
+        ));
+        assert!(!writes(
+            &["--by-setting", "--walkthrough-file", "w.json"],
+            "{}",
+            true
+        ));
     }
 
     #[test]

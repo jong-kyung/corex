@@ -23,6 +23,11 @@
       "default": false,
       "description": "Whether diffs show whitespace-only changes, which also changes walkthrough hunk ids."
     },
+    "walkthrough": {
+      "type": "boolean",
+      "default": true,
+      "description": "Whether the agent writes a walkthrough for a review Rex's key or Toggle rexview opens. -w asks for one anywhere."
+    },
     "theme": {
       "enum": [
         "auto",
