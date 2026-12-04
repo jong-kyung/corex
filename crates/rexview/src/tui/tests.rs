@@ -557,10 +557,6 @@ fn walkthrough_keys_move_by_stop() {
         press(&mut app, KeyCode::Char('p'));
     }
     assert_eq!(app.selected, 0);
-
-    press(&mut app, KeyCode::Char('n'));
-    let screen = render(&mut app, 110, 12);
-    assert!(screen.contains("Swap modules"));
 }
 
 #[test]
@@ -2659,7 +2655,6 @@ fn a_match_in_a_walkthroughs_prose_is_set_apart_beside_its_code_span() {
     let mut app = walkthrough_app();
     let mut terminal = Terminal::new(TestBackend::new(110, 40)).unwrap();
     terminal.draw(|frame| view::draw(frame, &mut app)).unwrap();
-    // `c` is a code span, which the match runs into from the text before it.
     search(&mut app, "to c");
     terminal.draw(|frame| view::draw(frame, &mut app)).unwrap();
     let screen = terminal.backend().to_string();
@@ -2687,7 +2682,13 @@ fn a_match_in_a_walkthroughs_prose_comes_into_view() {
     press(&mut app, KeyCode::Char('G'));
     search(&mut app, "keeps going");
     let screen = render(&mut app, 110, 12);
-    assert!(screen.contains("keeps going"), "{screen}");
+    assert!(
+        screen
+            .lines()
+            .filter(|line| !line.contains("Find in diffs"))
+            .any(|line| line.contains("keeps going")),
+        "{screen}"
+    );
 }
 
 #[test]

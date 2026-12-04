@@ -283,13 +283,8 @@ fn draw_top_bar(frame: &mut Frame, app: &App, area: Rect) {
     if app.scroll_x > 0 {
         style.push_str(&format!(" →{}", app.scroll_x));
     }
-    if app.walkthrough.is_some() {
-        let view = if app.view == View::Walkthrough {
-            "walkthrough"
-        } else {
-            "tree"
-        };
-        style = format!("{view} · {style}");
+    if app.view == View::Walkthrough {
+        style = format!("walkthrough · {style}");
     }
     // The label shows in full when it can, and a long path gives up its start first. A
     // label too long even then, such as a pull request's title, ends in an ellipsis.
@@ -730,7 +725,10 @@ fn prose(text: &str, found: &[(Range<usize>, bool)]) -> Line<'static> {
                 )
             })
             .collect();
-        spans.extend(set_apart(span, &within));
+        match within.is_empty() {
+            true => spans.push(span),
+            false => spans.extend(set_apart(span, &within)),
+        }
         start = end;
     }
     Line::from(spans)

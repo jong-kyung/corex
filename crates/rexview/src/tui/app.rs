@@ -171,7 +171,6 @@ pub struct App {
     pub code: Code,
     pub walkthrough: Option<Walkthrough>,
     pub view: View,
-    /// The other view's state, when there is a walkthrough to switch to.
     /// The rows of the view that is showing.
     pub rows: Rows,
     /// The walkthrough sidebar and the width its text wraps to.
@@ -549,11 +548,9 @@ impl App {
         *self = next;
     }
 
-    /// Shows `walkthrough`, keeping the tree's place for switching back to it.
+    /// Shows `walkthrough` in place of the file tree.
     pub fn open_walkthrough(&mut self, walkthrough: Walkthrough) {
-        if self.search.take().is_some() {
-            self.rebuild();
-        }
+        self.search = None;
         self.first_files = narrative::first_files(&self.state.files, &walkthrough);
         // A guess before the first frame, which rewraps for the real width.
         let width = if self.diff_area.width > 0 {
@@ -561,22 +558,12 @@ impl App {
         } else {
             80
         };
-        let mut rows = narrative::build(
-            &self.state.files,
-            &self.code,
-            &walkthrough,
-            self.style,
-            width,
-            &self.marks,
-            &self.folds,
-        );
-        self.attach_comments(&mut rows, false);
-        self.rows = rows;
+        self.walkthrough = Some(walkthrough);
+        self.rows = self.build_walkthrough_rows(width).unwrap_or_default();
         self.visited = vec![false; self.rows.item_starts.len()];
         if let Some(first) = self.visited.first_mut() {
             *first = true;
         }
-        self.walkthrough = Some(walkthrough);
         self.view = View::Walkthrough;
         self.outline_width = 0;
         (self.scroll, self.scroll_x, self.selected, self.tree_scroll) = (0, 0, 0, 0);
@@ -610,7 +597,6 @@ impl App {
     /// and line breaks, as typing gives it. Pasted anywhere else, it does nothing, so its
     /// letters can't act as keys.
     pub fn paste(&mut self, text: &str) {
-        // The search is one line.
         let line: String = text
             .chars()
             .map(|character| match character {
@@ -784,17 +770,22 @@ impl App {
             self.scroll = self.scroll.min(self.max_scroll());
             return;
         }
-        if self.cursor < self.scroll {
-            self.scroll = self.cursor;
-        }
-        if self.cursor >= self.scroll + self.page() {
-            self.scroll = self.cursor + 1 - self.page();
-        }
-        self.scroll = self.scroll.min(self.max_scroll());
+        self.reveal_row(self.cursor);
         // The header held at the top covers the first row.
         if self.cursor == self.scroll && self.sticky().is_some() {
             self.scroll -= 1;
         }
+    }
+
+    /// Scrolls just enough to show `row`.
+    fn reveal_row(&mut self, row: usize) {
+        if row < self.scroll {
+            self.scroll = row;
+        }
+        if row >= self.scroll + self.page() {
+            self.scroll = row + 1 - self.page();
+        }
+        self.scroll = self.scroll.min(self.max_scroll());
     }
 
     /// The header a file's or card's rows belong to, if `row` is in one.
@@ -1001,11 +992,7 @@ impl App {
 
     /// Whether the search finds each file of the tree, or nothing when it shows them all.
     fn shown(&self) -> Vec<bool> {
-        let Some(needle) = self
-            .searching()
-            .map(Search::needle)
-            .filter(|_| self.view == View::Tree)
-        else {
+        let Some(needle) = self.searching().map(Search::needle) else {
             return Vec::new();
         };
         self.state
@@ -1052,7 +1039,11 @@ impl App {
             .and_then(|search| search.found.get(search.current))
             .map(|found| found.row)
             .filter(|_| self.view == View::Walkthrough);
-        self.rebuild();
+        // A walkthrough shows the same rows with the search or without it.
+        match (&mut self.search, self.view) {
+            (Some(search), View::Walkthrough) => search.find_in(&self.rows, &self.state.files),
+            _ => self.rebuild(),
+        }
         let cursor = at_match.unwrap_or(self.cursor);
         if let Some(search) = &mut self.search {
             search.current = search
@@ -1092,12 +1083,7 @@ impl App {
         self.cursor_old = self.style == DiffStyle::Split && found.old_side;
         self.move_cursor(found.row);
         // A match in a walkthrough's prose, which the cursor can't rest on, shows too.
-        let page = self.page();
-        if found.row < self.scroll {
-            self.scroll = found.row;
-        } else if found.row >= self.scroll + page {
-            self.scroll = (found.row + 1).saturating_sub(page).min(self.max_scroll());
-        }
+        self.reveal_row(found.row);
         self.scroll_to_found(&found);
     }
 
@@ -1123,7 +1109,6 @@ impl App {
     }
 
     fn close_search(&mut self) {
-        // A walkthrough shows the same rows with the search or without it.
         if self.view == View::Walkthrough {
             self.search = None;
             return;
@@ -1647,7 +1632,7 @@ impl App {
         self.scroll = row_at(&self.rows, scroll);
     }
 
-    /// Rebuilds the rows of both views after the style or the viewed marks change.
+    /// Rebuilds the rows of the view that shows after the style or the viewed marks change.
     fn rebuild(&mut self) {
         // An answer stays while its draft does, or while its line keeps its number and code.
         let (files, code, drafts) = (&self.state.files, &self.code, &self.drafts);
@@ -1667,10 +1652,10 @@ impl App {
                 })
             }
         });
-        let shown = self.shown();
-        self.tree = tree::build(&self.state.files, &shown);
         let active = match self.view {
             View::Tree => {
+                let shown = self.shown();
+                self.tree = tree::build(&self.state.files, &shown);
                 // A file with matches opens, as in Codiff.
                 let unfold = self.searching().is_some();
                 let mut tree = rows::build(

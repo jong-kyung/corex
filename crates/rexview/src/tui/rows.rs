@@ -263,7 +263,6 @@ pub fn file_title(file: &ChangedFile) -> String {
     }
 }
 
-/// The title of a file's card in a walkthrough, naming its section when it has more.
 pub fn card_title(file: &ChangedFile, section: usize) -> String {
     let mut title = file.path.clone();
     if file.sections.len() > 1 {
