@@ -99,9 +99,8 @@ async fn run(cli: Cli) -> Result<()> {
     let options = Options {
         show_whitespace: config.show_whitespace,
     };
-    let walkthrough = cli.writes_walkthrough(&config, || {
-        agent::Agent::PREFERRED.into_iter().any(agent::available)
-    });
+    let walkthrough =
+        cli.writes_walkthrough(&config, || agent::Agent::any_available(agent::available));
     let (state, source) = if walkthrough {
         read_walkthrough_state(&target.repo, target.source.as_ref(), options).await?
     } else {
@@ -125,7 +124,6 @@ async fn run(cli: Cli) -> Result<()> {
         true => Some(watcher::Watcher::start(state.root.clone()).await),
         false => None,
     };
-    // The agent writes walkthroughs and answers questions either way.
     let settings = config
         .agent_settings(
             cli.agent,

@@ -158,8 +158,7 @@ struct Form {
     edits: Vec<(&'static str, Option<Value>)>,
     confirming_discard: bool,
     row: usize,
-    /// Whether any agent is installed to write walkthroughs.
-    agent_found: bool,
+    agent_available: bool,
     input: Option<String>,
     models: HashMap<Agent, Vec<String>>,
     fallback: Agent,
@@ -175,7 +174,7 @@ pub fn run(path: Option<PathBuf>) -> Result<()> {
     };
     config::write_template(&path)?;
     let mut form = Form::open(path, Agent::first_available(agent::available));
-    form.agent_found = Agent::PREFERRED.into_iter().any(agent::available);
+    form.agent_available = Agent::any_available(agent::available);
     let models = list_models();
     let mut terminal = init()?;
     let shown = show(&mut terminal, &mut form, &models);
@@ -266,7 +265,7 @@ impl Form {
             edits: Vec::new(),
             confirming_discard: false,
             row: 0,
-            agent_found: true,
+            agent_available: true,
             input: None,
             models: HashMap::new(),
             fallback,
@@ -328,7 +327,7 @@ impl Form {
                 named(&[Theme::Dark.name(), Theme::Light.name()]),
             ),
             Row::Walkthrough => with_default(
-                match self.agent_found {
+                match self.agent_available {
                     true => "on".to_owned(),
                     false => "on · no agent found".to_owned(),
                 },
@@ -776,7 +775,7 @@ mod tests {
     #[test]
     fn walkthroughs_turn_off_and_say_when_no_agent_writes_them() {
         let (_home, mut form) = form("{}");
-        form.agent_found = false;
+        form.agent_available = false;
         press(&mut form, "jjj");
         assert_eq!(
             form.shown(Row::Walkthrough, &form.choices(Row::Walkthrough)),

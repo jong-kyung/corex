@@ -75,15 +75,16 @@ pub struct Cli {
 }
 
 impl Cli {
-    /// Whether the agent writes a walkthrough: when asked with -w, or by the setting when
-    /// no walkthrough file is given and an agent is installed to write it, since the
-    /// setting is on unless turned off.
-    pub fn writes_walkthrough(&self, config: &Config, any_agent: impl FnOnce() -> bool) -> bool {
+    pub fn writes_walkthrough(
+        &self,
+        config: &Config,
+        agent_available: impl FnOnce() -> bool,
+    ) -> bool {
         self.walkthrough
             || (!self.no_walkthrough
                 && self.walkthrough_file.is_none()
                 && config.walkthrough()
-                && any_agent())
+                && agent_available())
     }
 }
 
@@ -120,10 +121,10 @@ mod tests {
 
     #[test]
     fn the_setting_writes_a_walkthrough_unless_told_otherwise() {
-        let writes = |args: &[&str], config: &str, any_agent: bool| {
+        let writes = |args: &[&str], config: &str, agent_available: bool| {
             parse(args)
                 .unwrap()
-                .writes_walkthrough(&crate::config::parse(config).unwrap(), || any_agent)
+                .writes_walkthrough(&crate::config::parse(config).unwrap(), || agent_available)
         };
         assert!(writes(&[], "{}", true));
         assert!(!writes(&[], "{}", false));

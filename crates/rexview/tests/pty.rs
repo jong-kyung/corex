@@ -65,19 +65,7 @@ impl Session {
         env: &[(&str, &str)],
     ) -> Self {
         let config_home = TempDir::new().unwrap();
-        // An agent on the machine writes a review's walkthrough only when the test asks.
-        let review = !matches!(
-            args.first(),
-            Some(&("install" | "uninstall" | "skill" | "settings" | "upgrade" | "implode"))
-        );
-        let asked = args
-            .iter()
-            .any(|arg| *arg == "-w" || arg.contains("walkthrough"))
-            || config.is_some_and(|config| config.contains("\"walkthrough\""));
-        let args = match review && !asked {
-            true => [args, &["--no-walkthrough"]].concat(),
-            false => args.to_vec(),
-        };
+        let args = no_walkthrough_unless_asked(args, config);
         // A test that stands in for Claude Code has it write, unless it picks an agent.
         let claude = env.iter().any(|(name, _)| *name == "REXVIEW_CLAUDE_PATH");
         // The settings are given without their braces, so the agent can go first.
@@ -487,6 +475,23 @@ fn written_pid(path: &std::path::Path) -> String {
     }
 }
 
+const RENAME: &str = r#"{"version":4,"kind":"narrative","title":"Rename","focus":"Names.","chapters":[{"id":"c1","title":"Core","icon":"path","blurb":"Names.","stops":[{"id":"s1","title":"Name the top","importance":"critical","prose":"Renames the top function.","hunkIds":["h1"]}]}]}"#;
+
+fn no_walkthrough_unless_asked<'a>(args: &[&'a str], config: Option<&str>) -> Vec<&'a str> {
+    let review = !matches!(
+        args.first(),
+        Some(&("install" | "uninstall" | "skill" | "settings" | "upgrade" | "implode"))
+    );
+    let asked = args
+        .iter()
+        .any(|arg| *arg == "-w" || arg.contains("walkthrough"))
+        || config.is_some_and(|config| config.contains("\"walkthrough\""));
+    match review && !asked {
+        true => [args, &["--no-walkthrough"]].concat(),
+        false => args.to_vec(),
+    }
+}
+
 /// Whether the process `pid` is gone within the test's time.
 fn stops(pid: &str) -> bool {
     let started = Instant::now();
@@ -512,7 +517,7 @@ fn start_generating(repo: &Repo, claude: &TempDir, config: Option<&str>) -> Sess
 #[test]
 fn the_agent_writes_a_walkthrough_unasked_unless_told_not_to() {
     let repo = review();
-    let answer = r#"{"version":4,"kind":"narrative","title":"Rename","focus":"Names.","chapters":[{"id":"c1","title":"Core","icon":"path","blurb":"Names.","stops":[{"id":"s1","title":"Name the top","importance":"critical","prose":"Renames the top function.","hunkIds":["h1"]}]}]}"#;
+    let answer = RENAME;
     let claude = fake_claude(&format!(
         "echo '{{\"type\":\"result\",\"is_error\":false,\"result\":\"\",\"structured_output\":{answer}}}'"
     ));
@@ -538,7 +543,7 @@ fn the_agent_writes_a_walkthrough_unasked_unless_told_not_to() {
 #[test]
 fn an_agent_writes_the_walkthrough_while_the_diff_shows() {
     let repo = review();
-    let answer = r#"{"version":4,"kind":"narrative","title":"Rename","focus":"Names.","chapters":[{"id":"c1","title":"Core","icon":"path","blurb":"Names.","stops":[{"id":"s1","title":"Name the top","importance":"critical","prose":"Renames the top function.","hunkIds":["h1"]}]}]}"#;
+    let answer = RENAME;
     let claude = fake_claude(&format!(
         "echo '{}'\nwhile [ ! -e \"$(dirname \"$0\")/go\" ]; do sleep 0.05; done\necho '{{\"type\":\"result\",\"is_error\":false,\"result\":\"\",\"structured_output\":{answer}}}'",
         r#"{"type":"stream_event","event":{"type":"content_block_start","content_block":{"type":"thinking"}}}"#
@@ -1263,7 +1268,7 @@ fn a_comment_github_refuses_for_a_pending_review_comes_back_to_be_written() {
 #[test]
 fn codex_writes_the_walkthrough_by_default() {
     let repo = review();
-    let answer = r#"{"version":4,"kind":"narrative","title":"Rename","focus":"Names.","chapters":[{"id":"c1","title":"Core","icon":"path","blurb":"Names.","stops":[{"id":"s1","title":"Name the top","importance":"critical","prose":"Renames the top function.","hunkIds":["h1"]}]}]}"#;
+    let answer = RENAME;
     // Codex reads the schema and writes its answer to the files its arguments name. The
     // stand-in's file is named claude, but REXVIEW_CODEX_PATH runs it as Codex.
     let codex = fake_claude(&format!(
@@ -1895,7 +1900,7 @@ sleep 30 & echo $! > "$d/worker-$n"; wait"#,
 #[test]
 fn an_agent_that_leaves_something_running_is_done_once_it_answers() {
     let repo = review();
-    let answer = r#"{"version":4,"kind":"narrative","title":"Rename","focus":"Names.","chapters":[{"id":"c1","title":"Core","icon":"path","blurb":"Names.","stops":[{"id":"s1","title":"Name the top","importance":"critical","prose":"Renames the top function.","hunkIds":["h1"]}]}]}"#;
+    let answer = RENAME;
     // The process left behind holds the agent's output open.
     let claude = fake_claude(&format!(
         "sleep 30 &\necho '{{\"type\":\"result\",\"is_error\":false,\"result\":\"\",\"structured_output\":{answer}}}'"
