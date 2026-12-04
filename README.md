@@ -144,20 +144,22 @@ A local review takes comments too, which stay in rexview until it quits. Write t
 
 ## Opening rexview in Rex
 
-`rexview install` adds an action to Rex that opens rexview over the current window with shift+cmd+r and closes it again with the same key. It asks what to review in the command palette, where nothing means the local changes and the words are read as a shell reads them, so `"/tmp/my repo"` stays one path, and starts in the directory of the focused terminal. When the palette can't ask, it opens the local changes. A rexview that fails within a minute, such as outside a repository, keeps its terminal open so the error can be read.
+`rexview install` adds an action to Rex that opens rexview in a pane split from the focused one and zoomed to fill the window, with shift+cmd+r, and closes it again with the same key. It asks what to review in the command palette, where nothing means the local changes and the words are read as a shell reads them, so `"/tmp/my repo"` stays one path, and starts in the directory of the focused terminal. When the palette can't ask, it opens the local changes. A rexview that fails within a minute, such as outside a repository, keeps its terminal open so the error can be read.
 
 The install writes `rexview.lua` and `rexview_open.lua` beside Rex's `init.lua`, adds `require("rexview")` to `init.lua`, and reloads Rex's configuration. `rexview.lua` holds the settings, which a second install keeps:
 
 ```lua
 local settings = {
   -- key = "shift+cmd+r",    -- the key that opens and closes rexview, or false for none
-  -- placement = "overlay",  -- overlay, tab, split, or zoomed
+  -- placement = "zoomed",   -- zoomed, split, overlay, or tab
   -- direction = "right",    -- of a split: right or down
   -- args = { "-w" },        -- arguments rexview always starts with
 }
 ```
 
 Run `rex config reload` after changing them. `rexview_open.lua` holds the actions and the path of rexview, so run `rexview install` again after moving rexview. `rex do rexview_toggle target="pr 12" placement=tab` opens a review without asking, and `rex do rexview_open target="pr 12"` opens it in place of a review rexview already shows, rather than closing that one. `rexview uninstall` removes all of it.
+
+Run `rexview` in a terminal of Rex, with any target, such as `rexview -w pr 10`, and it opens the same way, in a pane of its own that starts in that terminal's directory, which stays free. `--here` opens rexview in the terminal itself, as it does outside Rex or when Rex can't open the pane.
 
 ### The agent skill
 

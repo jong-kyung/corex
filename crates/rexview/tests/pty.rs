@@ -2092,6 +2092,47 @@ fn settings_wait_for_the_text_being_written() {
 }
 
 #[test]
+fn rexview_run_in_rex_opens_in_a_pane_of_its_own() {
+    let repo = review();
+    let (rex, program) = fake_program("rex", "");
+    let opened = std::process::Command::new(env!("CARGO_BIN_EXE_rexview"))
+        .args(["-w", "pr", "it's mine"])
+        .current_dir(repo.path())
+        .env("REX_BLOCK", "block:shell")
+        .env("REXVIEW_REX_PATH", &program)
+        .output()
+        .unwrap();
+    assert!(opened.status.success(), "{opened:?}");
+    let args = std::fs::read_to_string(rex.path().join("args")).unwrap();
+    let args: Vec<&str> = args.lines().collect();
+    assert_eq!(args[..2], ["do", "rexview_open"]);
+    assert!(args.contains(&"target=-w pr 'it'\\''s mine'"), "{args:?}");
+    let cwd = format!("cwd={}", repo.path().canonicalize().unwrap().display());
+    assert!(args.contains(&cwd.as_str()), "{args:?}");
+}
+
+#[test]
+fn rexview_opens_here_when_asked_or_when_rex_cant_open_it() {
+    let repo = review();
+    let (rex, program) = fake_program("rex", "exit 1");
+    let env = [
+        ("REXVIEW_REX_PATH", program.as_str()),
+        ("REX_BLOCK", "block:shell"),
+    ];
+    let mut session = Session::start_with(&repo, &[], None, &TempDir::new().unwrap(), &env);
+    session.wait_for("fn top() {}");
+    session.send(b"q");
+    assert!(session.wait_exit().success());
+    std::fs::remove_file(rex.path().join("args")).unwrap();
+
+    let mut session = Session::start_with(&repo, &["--here"], None, &TempDir::new().unwrap(), &env);
+    session.wait_for("fn top() {}");
+    session.send(b"q");
+    assert!(session.wait_exit().success());
+    assert!(!rex.path().join("args").exists(), "Rex wasn't asked");
+}
+
+#[test]
 fn settings_open_over_rex_and_apply_as_they_are_saved() {
     let repo = review();
     let body = "dir=\"$(dirname \"$0\")\"; case \"$*\" in *rexview_settings*) cp \"$dir/input\" \"$dir/asked\"; echo '{\"block\":\"block:settings\",\"opened\":false}';; esac";
@@ -2100,7 +2141,7 @@ fn settings_open_over_rex_and_apply_as_they_are_saved() {
         ("REXVIEW_REX_PATH", program.as_str()),
         ("REX_BLOCK", "block:own"),
     ];
-    let mut session = Session::start_with(&repo, &[], None, &TempDir::new().unwrap(), &env);
+    let mut session = Session::start_with(&repo, &["--here"], None, &TempDir::new().unwrap(), &env);
     session.wait_for("fn top() {}");
     session.send(b",");
     let args = rex.path().join("args");

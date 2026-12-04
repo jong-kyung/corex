@@ -80,23 +80,28 @@ local function check_placement(placement)
   end
 end
 
--- The arguments to start with, less -w when the words give a walkthrough file, which
--- rexview takes in place of writing one.
+-- The arguments to start with, less those the words give already, which rexview takes
+-- once, and less -w when the words give a walkthrough file, which rexview takes in place
+-- of writing one.
 local function without_walkthrough_flag(args, words)
-  local file = false
+  local file, given = false, {}
   for _, word in ipairs(words) do
     if word == "--walkthrough-file" or word:sub(1, 19) == "--walkthrough-file=" then file = true end
+    given[word] = true
   end
+  if given["-w"] then given["--walkthrough"] = true end
+  if given["--walkthrough"] then given["-w"] = true end
   local kept = {}
   for _, arg in ipairs(args) do
-    if not (file and (arg == "-w" or arg == "--walkthrough")) then table.insert(kept, arg) end
+    local walkthrough = arg == "-w" or arg == "--walkthrough"
+    if not given[arg] and not (file and walkthrough) then table.insert(kept, arg) end
   end
   return kept
 end
 
 local function open(ctx, opts, words)
-  local cwd
-  if ctx.block_id ~= nil then
+  local cwd = opts.cwd
+  if cwd == nil and ctx.block_id ~= nil then
     local p = process(ctx.block_id)
     cwd = (p.foreground or {}).cwd or (p.child or {}).cwd
   end
@@ -152,7 +157,7 @@ return function(settings)
   local key = settings.key
   if key == nil then key = "shift+cmd+r" end
   local opts = {
-    placement = settings.placement or "overlay",
+    placement = settings.placement or "zoomed",
     direction = settings.direction or "right",
     args = settings.args or {},
   }
@@ -173,7 +178,7 @@ return function(settings)
   local function opts_for(args)
     local placement = args.placement or opts.placement
     check_placement(placement)
-    return { placement = placement, direction = opts.direction, args = opts.args }
+    return { placement = placement, direction = opts.direction, args = opts.args, cwd = args.cwd }
   end
 
   rex.action{
@@ -207,7 +212,7 @@ return function(settings)
     description = "Review changes, in place of a review rexview already shows",
     category = "rexview",
     keywords = "diff review git pull request walkthrough agent",
-    args = { placement = "string?", target = "string?" },
+    args = { placement = "string?", target = "string?", cwd = "string?" },
     run = function(ctx, args)
       local options = opts_for(args)
       local target = words(args.target or "")

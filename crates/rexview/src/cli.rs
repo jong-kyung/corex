@@ -39,6 +39,10 @@ pub struct Cli {
     #[arg(long, requires = "walkthrough_file")]
     pub check: bool,
 
+    /// Open in this terminal, rather than in a pane of its own when run in Rex.
+    #[arg(long)]
+    pub here: bool,
+
     /// The Rex block rexview was opened from, which takes its comments when an agent runs
     /// there. Rex's actions pass it.
     #[arg(long, value_name = "BLOCK", hide = true)]

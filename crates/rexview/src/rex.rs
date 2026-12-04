@@ -43,6 +43,40 @@ pub fn send(to: &AgentTerminal, text: &str) -> Result<()> {
     Ok(())
 }
 
+/// Has Rex's action open rexview, with the arguments this one was given, in a pane of
+/// its own that starts in `cwd`.
+pub fn open_review(cwd: &Path) -> Result<()> {
+    let args: Option<Vec<String>> = std::env::args_os()
+        .skip(1)
+        .map(|arg| arg.into_string().ok())
+        .collect();
+    let Some(args) = args else {
+        bail!("an argument isn't UTF-8");
+    };
+    let target: Vec<String> = args.iter().map(|arg| shell_word(arg)).collect();
+    let status = Command::new(program())
+        .args(["do", "rexview_open", "--timeout", "10s"])
+        .arg(format!("target={}", target.join(" ")))
+        .arg(format!("cwd={}", cwd.display()))
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()?;
+    if !status.success() {
+        bail!("Rex couldn't open rexview");
+    }
+    Ok(())
+}
+
+/// `word` as the action's target reads it, as a shell would: quoted unless it is plain.
+fn shell_word(word: &str) -> String {
+    let plain = |c: char| c.is_ascii_alphanumeric() || "-_./:=@%+,#".contains(c);
+    match !word.is_empty() && word.chars().all(plain) {
+        true => word.to_owned(),
+        false => format!("'{}'", word.replace('\'', "'\\''")),
+    }
+}
+
 pub fn open_settings(path: &Path) -> Result<()> {
     #[derive(Deserialize)]
     struct Shown {
