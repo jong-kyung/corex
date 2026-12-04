@@ -155,7 +155,6 @@ type Key = (KeyCode, KeyModifiers);
 #[derive(Debug, Clone)]
 pub struct Keymap {
     actions: HashMap<Key, Action>,
-    /// Each action's keys as written, for hints and help.
     labels: HashMap<Action, Vec<String>>,
     left_off: Vec<String>,
 }
@@ -167,10 +166,6 @@ impl Default for Keymap {
 }
 
 impl Keymap {
-    /// Builds the keymap from `keys` overrides. Listing an action replaces all of its
-    /// default keys, and a key the reader gives takes it from the default that has it,
-    /// as in herdr. A key two listed actions share stays with the first, and a key that
-    /// doesn't parse is left off.
     pub fn new(overrides: &HashMap<String, Binding>) -> Result<Self> {
         if let Some(name) = overrides
             .keys()
@@ -189,10 +184,10 @@ impl Keymap {
         };
         for listed in [true, false] {
             for action in Action::ALL {
-                let keys = match overrides.get(action.name()) {
-                    Some(Binding::One(key)) if listed => std::slice::from_ref(key).to_vec(),
-                    Some(Binding::Many(keys)) if listed => keys.clone(),
-                    None if !listed => action
+                let keys = match (listed, overrides.get(action.name())) {
+                    (true, Some(Binding::One(key))) => vec![key.clone()],
+                    (true, Some(Binding::Many(keys))) => keys.clone(),
+                    (false, None) => action
                         .spec()
                         .1
                         .iter()
@@ -217,7 +212,6 @@ impl Keymap {
                     };
                     match keymap.actions.get(&key) {
                         Some(other) if *other != action => {
-                            // A default gives way without a word.
                             if listed {
                                 keymap.left_off.push(format!(
                                     "keys.{} {label:?}, which keys.{} has",
@@ -238,8 +232,7 @@ impl Keymap {
         Ok(keymap)
     }
 
-    /// What `keys` gives that the keymap leaves off, for the reader to see.
-    pub fn problems(&self) -> Option<String> {
+    pub fn left_off(&self) -> Option<String> {
         (!self.left_off.is_empty()).then(|| format!("Keys left off: {}", self.left_off.join("; ")))
     }
 
@@ -462,14 +455,15 @@ mod tests {
         );
     }
 
+    fn overrides(entries: &[(&str, Binding)]) -> HashMap<String, Binding> {
+        entries
+            .iter()
+            .map(|(name, binding)| ((*name).to_owned(), binding.clone()))
+            .collect()
+    }
+
     #[test]
     fn overrides_replace_defaults_and_report_mistakes() {
-        let overrides = |entries: &[(&str, Binding)]| -> HashMap<String, Binding> {
-            entries
-                .iter()
-                .map(|(name, binding)| ((*name).to_owned(), binding.clone()))
-                .collect()
-        };
         let keymap = Keymap::new(&overrides(&[
             ("next_file", Binding::Many(vec!["x".into(), "é".into()])),
             ("switch_side", Binding::One(String::new())),
@@ -507,26 +501,20 @@ mod tests {
 
     #[test]
     fn a_readers_key_takes_a_default_and_clashing_or_broken_keys_are_left_off() {
-        let overrides = |entries: &[(&str, &[&str])]| -> HashMap<String, Binding> {
-            entries
-                .iter()
-                .map(|(name, keys)| {
-                    let keys = keys.iter().map(|key| (*key).to_owned()).collect();
-                    ((*name).to_owned(), Binding::Many(keys))
-                })
-                .collect()
-        };
-        let keymap = Keymap::new(&overrides(&[("next_file", &["j"])])).unwrap();
+        let keymap = Keymap::new(&overrides(&[("next_file", Binding::One("j".into()))])).unwrap();
         assert_eq!(
             keymap.action(key(KeyCode::Char('j'), KeyModifiers::NONE)),
             Some(Action::NextFile)
         );
         assert_eq!(keymap.labels(Action::MoveDown), ["down"]);
-        assert_eq!(keymap.problems(), None);
+        assert_eq!(keymap.left_off(), None);
 
         let keymap = Keymap::new(&overrides(&[
-            ("next_file", &["x"]),
-            ("quit", &["x", "prefix+q", "Q"]),
+            ("next_file", Binding::One("x".into())),
+            (
+                "quit",
+                Binding::Many(vec!["x".into(), "prefix+q".into(), "Q".into()]),
+            ),
         ]))
         .unwrap();
         assert_eq!(
@@ -535,7 +523,7 @@ mod tests {
         );
         assert_eq!(keymap.labels(Action::Quit), ["Q"]);
         assert_eq!(
-            keymap.problems().as_deref(),
+            keymap.left_off().as_deref(),
             Some(
                 "Keys left off: keys.quit \"x\", which keys.next_file has; keys.quit: \"prefix+q\" uses a prefix key, which rexview doesn't support"
             )
@@ -545,10 +533,7 @@ mod tests {
     #[test]
     fn defaults_use_each_key_once() {
         let keymap = Keymap::default();
-        let labels: usize = Action::ALL
-            .iter()
-            .map(|action| keymap.labels(*action).len())
-            .sum();
+        let labels: usize = Action::ALL.iter().map(|action| action.spec().1.len()).sum();
         assert_eq!(keymap.actions.len(), labels);
     }
 }
