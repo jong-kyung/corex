@@ -884,6 +884,8 @@ case "$*" in
     cat >> "$d/posts"
     echo >> "$d/posts"
     if [ -e "$d/slow" ]; then sleep 1; fi
+    # A line for each post answered, which only a rexview that waited lets happen.
+    echo >> "$d/answered"
     if [ -n "$fail" ]; then
       echo 'gh: Validation Failed (HTTP 422)' >&2
       exit 1
@@ -1141,7 +1143,7 @@ fn a_review_goes_to_github_with_its_summary() {
 }
 
 #[test]
-fn quitting_waits_for_a_comment_on_its_way() {
+fn quitting_sends_the_comments_on_their_way_first() {
     let repo = review();
     repo.git(&["remote", "add", "origin", "git@github.com:owner/repo.git"]);
     let gh = fake_gh();
@@ -1153,10 +1155,13 @@ fn quitting_waits_for_a_comment_on_its_way() {
     session.wait_for("Comment on src/app.rs:1");
     session.send(b"Why?\r");
     session.wait_for("Sending to GitHub");
+    session.send(b"c");
+    session.wait_for("Comment on src/app.rs:1");
+    session.send(b"And this?\r");
     session.send(b"q");
     assert!(session.wait_exit().success());
-    let posts = std::fs::read_to_string(gh.path().join("posts")).unwrap();
-    assert!(posts.contains("Why?"), "{posts}");
+    let answered = std::fs::read_to_string(gh.path().join("answered")).unwrap();
+    assert_eq!(answered.lines().count(), 2, "both comments went out");
 }
 
 #[test]
@@ -1173,7 +1178,6 @@ fn a_comment_github_refuses_for_a_pending_review_comes_back_to_be_written() {
     session.wait_for("Comment on src/app.rs:1");
     session.send(b"Why?\r");
     let screen = session.wait_for("You already have a pending GitHub review on this pull request.");
-    // The comment is being written again under its line, no longer on its way.
     assert!(
         screen.contains("Not sent:") && screen.contains("┃ Why?") && !screen.contains("· sending"),
         "{screen}"

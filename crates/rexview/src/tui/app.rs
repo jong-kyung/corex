@@ -239,7 +239,6 @@ pub struct App {
     /// The pull request's review threads, and the reviewer's drafts.
     pub threads: Vec<Thread>,
     pub drafts: Drafts,
-    /// A draft to edit in `$EDITOR`, which the event loop opens.
     pub open_settings: bool,
     pub notice: Option<String>,
     /// That a newer rexview is out, and how to get it.
@@ -248,6 +247,9 @@ pub struct App {
     /// What to send to GitHub in turn, whether something is on its way, and why the last
     /// sending failed.
     pub send: VecDeque<Send>,
+    /// Comments GitHub refused, with why, waiting for the text being written to finish
+    /// before they are written again.
+    refused: VecDeque<(Draft, String)>,
     pub sending: bool,
     pub send_error: Option<String>,
     /// The summary of a review GitHub refused, to start the next try with.
@@ -441,6 +443,7 @@ impl App {
             upgrade: None,
             chooser: None,
             send: VecDeque::new(),
+            refused: VecDeque::new(),
             sending: false,
             send_error: None,
             review_summary: String::new(),
@@ -505,6 +508,7 @@ impl App {
         next.upgrade = self.upgrade.take();
         next.sending = self.sending;
         next.send = std::mem::take(&mut self.send);
+        next.refused = std::mem::take(&mut self.refused);
         next.review_summary = std::mem::take(&mut self.review_summary);
         // A message such as "Review submitted." outlives the refresh it asked for.
         next.notice = self.notice.take();
@@ -653,6 +657,9 @@ impl App {
             _ => return,
         }
         self.rebuild_if_inline(inline);
+        if self.composer.is_none() {
+            self.write_refused();
+        }
     }
 
     /// Takes the answer to question `id`, unless a newer question replaced it or its card
@@ -1263,9 +1270,11 @@ impl App {
     }
 
     /// Takes what GitHub accepted: the comment it has shows once a refresh reads it.
-    pub fn sent(&mut self, send: Send, drafts: &[Draft]) {
+    pub fn sent(&mut self, send: Send, draft: Option<&Draft>) {
         self.send_error = None;
-        self.drafts.sent(drafts);
+        if let Some(draft) = draft {
+            self.drafts.sent(draft);
+        }
         self.notice = Some(match send {
             Send::Comment(_) => "Comment sent.".to_owned(),
             Send::Review { .. } => "Review submitted.".to_owned(),
@@ -1277,22 +1286,33 @@ impl App {
 
     /// Takes what GitHub refused: a review's summary stays for the next try, and a
     /// comment goes back to being written under its line, to send again with Enter.
-    pub fn send_failed(&mut self, send: Send, drafts: &[Draft], error: String) {
-        match send {
-            Send::Review { body, .. } => self.review_summary = body,
-            Send::Comment(_) => {
-                for draft in drafts {
-                    self.drafts.remove(draft.id);
-                    let target = self.draft_target(draft);
-                    let title = format!("Comment on {}", target.label());
-                    self.open_composer(Purpose::NewDraft(target), title, draft.body.clone());
+    pub fn send_failed(&mut self, send: Send, draft: Option<&Draft>, error: String) {
+        match (send, draft) {
+            (Send::Review { body, .. }, _) => self.review_summary = body,
+            (Send::Comment(_), Some(draft)) => {
+                self.drafts.remove(draft.id);
+                self.refused.push_back((draft.clone(), error.clone()));
+                // Text being written stays, and the comment comes back once it is done.
+                match self.composer {
+                    Some(_) => self.rebuild_keeping_lines(),
+                    None => self.write_refused(),
                 }
-                self.rebuild();
-                // The text being written hides the bottom line's error, so it shows beside it.
-                self.notice = Some(format!("Not sent: {error}"));
             }
+            (Send::Comment(_), None) => {}
         }
         self.send_error = Some(error);
+    }
+
+    /// Writes the next comment GitHub refused under its line again, to send with Enter.
+    fn write_refused(&mut self) {
+        let Some((draft, error)) = self.refused.pop_front() else {
+            return;
+        };
+        let target = self.draft_target(&draft);
+        let title = format!("Comment on {}", target.label());
+        self.open_composer(Purpose::NewDraft(target), title, draft.body);
+        // The text being written hides the bottom line's error, so it shows beside it.
+        self.notice = Some(format!("Not sent: {error}"));
     }
 
     /// The line `draft` is on, as the cursor would have it.
@@ -1313,7 +1333,7 @@ impl App {
             section,
             line: draft.line,
             old_side: draft.old_side,
-            text: draft.text.clone().unwrap_or_default(),
+            text: draft.text.clone(),
         }
     }
 
@@ -1355,6 +1375,16 @@ impl App {
         ));
     }
 
+    /// Whether the cursor is on a pull request's comment on its way to GitHub, which
+    /// stays as it went, and says so.
+    fn on_its_way(&mut self) -> bool {
+        let on_its_way = self.state.pull_request.is_some() && self.draft_at_cursor().is_some();
+        if on_its_way {
+            self.notice = Some("This comment is on its way to GitHub.".to_owned());
+        }
+        on_its_way
+    }
+
     fn outdated_at_cursor(&self) -> bool {
         matches!(
             self.card_at_cursor(),
@@ -1392,13 +1422,10 @@ impl App {
                     path: target.path,
                     line: target.line,
                     old_side: target.old_side,
-                    start_line: None,
-                    start_old_side: false,
-                    text: Some(target.text),
+                    text: target.text,
                     body: text,
                     section,
                 });
-                // A pull request's comment goes to GitHub at once.
                 if self.state.pull_request.is_some() {
                     self.send.push_back(Send::Comment(id));
                 }
@@ -1765,6 +1792,9 @@ impl App {
                 self.regenerate = self.may_regenerate();
             }
             Action::Ask => {
+                if self.on_its_way() {
+                    return;
+                }
                 // A draft is asked about as it is, as Codiff's Ask does, unless its line is gone.
                 if self.outdated_at_cursor() {
                     self.notice = Some("This draft's line is gone; delete it.".to_owned());
@@ -1799,6 +1829,10 @@ impl App {
                 Some(_) => self.choose_review(),
             },
             Action::SendComments => {
+                if self.state.pull_request.is_some() {
+                    self.notice = Some("Comments on a pull request go to GitHub.".to_owned());
+                    return;
+                }
                 if self.in_rex.is_none() {
                     self.notice = Some("Comments go to an agent in Rex.".to_owned());
                     return;
@@ -1822,6 +1856,7 @@ impl App {
             }
             Action::OpenSettings => self.open_settings = true,
             Action::DeleteComment => match self.comment_at_cursor() {
+                Some(CommentRef::Draft(_)) if self.on_its_way() => {}
                 Some(CommentRef::Draft(id)) => {
                     self.drafts.remove(id);
                     self.rebuild();

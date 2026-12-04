@@ -35,7 +35,7 @@ use ratatui::crossterm::terminal::{
     self, BeginSynchronizedUpdate, EndSynchronizedUpdate, EnterAlternateScreen,
     LeaveAlternateScreen,
 };
-use rexview_core::repo::pull_request::{NewComment, send_comment, submit_review};
+use rexview_core::repo::pull_request::{send_comment, submit_review};
 use rexview_core::repo::{Options, ReviewState, read_state};
 use rexview_core::source::Source;
 use rexview_core::walkthrough::{self, Walkthrough};
@@ -197,7 +197,7 @@ struct Session {
     settings_watcher: Option<FileWatcher>,
     overrides: Overrides,
     /// What is on its way to GitHub, with the drafts as they went.
-    sending: Option<(app::Send, Vec<Draft>, oneshot::Receiver<Sent>)>,
+    sending: Option<(app::Send, Option<Draft>, oneshot::Receiver<Sent>)>,
     /// The review being read again, with how many viewed marks had gone to GitHub when it
     /// started, and the watcher started before the reading.
     refreshing: Option<(u64, bool, oneshot::Receiver<Reread>)>,
@@ -388,7 +388,7 @@ impl Session {
 
     /// Takes GitHub's answer to what was sent, waiting for it when `wait` is set.
     /// Returns why it failed, when it did, which a failure before may have said too.
-    async fn take_sent(&mut self, app: &mut App, wait: bool) -> Option<String> {
+    async fn take_sent(&mut self, app: &mut App, wait: bool) -> Option<(String, Option<Draft>)> {
         let (_, _, sent) = self.sending.as_mut()?;
         let result = match wait {
             true => sent.await.ok(),
@@ -398,18 +398,55 @@ impl Session {
             },
         };
         let result = result.unwrap_or_else(|| Err("Sending stopped.".to_owned()));
-        let (send, drafts, _) = self.sending.take().expect("sending");
+        let (send, draft, _) = self.sending.take().expect("sending");
         app.sending = false;
         match result {
             Ok(()) => {
-                app.sent(send, &drafts);
+                app.sent(send, draft.as_ref());
                 None
             }
             Err(error) => {
-                app.send_failed(send, &drafts, error.clone());
-                Some(error)
+                app.send_failed(send, draft.as_ref(), error.clone());
+                Some((error, draft))
             }
         }
+    }
+
+    /// Sends the next thing waiting for GitHub, unless something is on its way, and says
+    /// whether it did.
+    fn start_send(&mut self, app: &mut App) -> bool {
+        let Some(pull_request) = app.state.pull_request.clone() else {
+            return false;
+        };
+        if self.sending.is_some() {
+            return false;
+        }
+        let Some(send) = app.send.pop_front() else {
+            return false;
+        };
+        let draft = match &send {
+            app::Send::Comment(id) => app.drafts.get(*id).cloned(),
+            app::Send::Review { .. } => None,
+        };
+        let root = app.state.root.clone();
+        let (job, comment) = (send.clone(), draft.as_ref().map(Draft::comment));
+        let (sender, result) = oneshot::channel();
+        tokio::spawn(async move {
+            let sent = match (&job, &comment) {
+                (app::Send::Comment(_), Some(comment)) => {
+                    send_comment(&root, &pull_request, comment).await
+                }
+                (app::Send::Comment(_), None) => Ok(()),
+                (app::Send::Review { event, body }, _) => {
+                    submit_review(&root, &pull_request, *event, body, &[]).await
+                }
+            };
+            let _ = sender.send(sent.map_err(|error| format!("{error:#}")));
+            WAKE.notify_one();
+        });
+        app.sending = true;
+        self.sending = Some((send, draft, result));
+        true
     }
 
     /// Starts reading the review again while the reviewer goes on, as in Codiff.
@@ -516,16 +553,21 @@ async fn event_loop(
     let reviewed = review(terminal, &mut app, &mut session).await;
     // A mark GitHub refuses after the reviewer quit is still undone, so it isn't saved.
     let mut failed = session.settle_viewed(&mut app).await;
-    // A comment still on its way is waited for, and one GitHub refuses is printed, as
-    // it would be gone otherwise.
-    if let Some(error) = session.take_sent(&mut app, true).await {
-        failed.push(match &app.composer {
-            Some(composer) if matches!(composer.purpose, app::Purpose::NewDraft(_)) => format!(
-                "Could not send to GitHub: {error}. The comment was:\n{}",
-                composer.text
-            ),
-            _ => format!("Could not send to GitHub: {error}."),
-        });
+    // What waits for GitHub still goes, one at a time, and a comment GitHub refuses is
+    // printed, as it would be gone otherwise.
+    loop {
+        if let Some((error, draft)) = session.take_sent(&mut app, true).await {
+            failed.push(match draft {
+                Some(draft) => format!(
+                    "Could not send to GitHub: {error}. The comment was:\n{}",
+                    draft.body
+                ),
+                None => format!("Could not send to GitHub: {error}."),
+            });
+        }
+        if !session.start_send(&mut app) {
+            break;
+        }
     }
     // A review's own comments are gone once rexview quits, so the reviewer learns whether
     // those on their way got to the agent.
@@ -560,34 +602,7 @@ async fn review(
             }
             app.update(update);
         }
-        if session.sending.is_none()
-            && let Some(send) = app.send.pop_front()
-            && let Some(pull_request) = app.state.pull_request.clone()
-        {
-            let root = app.state.root.clone();
-            let drafts: Vec<Draft> = match &send {
-                app::Send::Comment(id) => app.drafts.get(*id).cloned().into_iter().collect(),
-                app::Send::Review { .. } => Vec::new(),
-            };
-            let comments: Vec<NewComment> = drafts.iter().map(Draft::comment).collect();
-            let job = send.clone();
-            let (sender, result) = oneshot::channel();
-            tokio::spawn(async move {
-                let sent = match (&job, comments.first()) {
-                    (app::Send::Comment(_), Some(comment)) => {
-                        send_comment(&root, &pull_request, comment).await
-                    }
-                    (app::Send::Comment(_), None) => Ok(()),
-                    (app::Send::Review { event, body, .. }, _) => {
-                        submit_review(&root, &pull_request, *event, body, &comments).await
-                    }
-                };
-                let _ = sender.send(sent.map_err(|error| format!("{error:#}")));
-                WAKE.notify_one();
-            });
-            app.sending = true;
-            session.sending = Some((send, drafts, result));
-        }
+        session.start_send(app);
         session.take_sent(app, false).await;
         // A question replaced or deleted stops its agent, so an answer that just came in
         // for it is dropped with it.

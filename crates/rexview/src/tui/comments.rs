@@ -23,12 +23,9 @@ pub struct Draft {
     pub path: String,
     pub line: u32,
     pub old_side: bool,
-    /// Where a comment on several lines starts, and whether that line is on the old side.
-    pub start_line: Option<u32>,
-    pub start_old_side: bool,
     /// The code of the line when the draft was written, which tells whether a later
     /// version of the review still has it there.
-    pub text: Option<String>,
+    pub text: String,
     pub body: String,
     /// The kind of section a local review's draft is on, since a staged and an unstaged
     /// change may have the same line. A pull request has one section.
@@ -42,17 +39,14 @@ impl Draft {
             path: self.path.clone(),
             line: self.line,
             old_side: self.old_side,
-            start: self.start_line.map(|line| (line, self.start_old_side)),
+            start: None,
             body: self.body.clone(),
         }
     }
 
     pub fn label(&self) -> String {
         let side = if self.old_side { " (old)" } else { "" };
-        match self.start_line {
-            Some(start) => format!("{}:{start}-{}{side}", self.path, self.line),
-            None => format!("{}:{}{side}", self.path, self.line),
-        }
+        format!("{}:{}{side}", self.path, self.line)
     }
 }
 
@@ -73,7 +67,6 @@ impl Drafts {
         self.drafts.iter().find(|draft| draft.id == id)
     }
 
-    /// Adds `draft`, and returns the id it takes.
     pub fn add(&mut self, mut draft: Draft) -> u64 {
         draft.id = self.drafts.iter().map(|draft| draft.id).max().unwrap_or(0) + 1;
         let id = draft.id;
@@ -81,9 +74,8 @@ impl Drafts {
         id
     }
 
-    /// Lets go of `sent` once GitHub has them.
-    pub fn sent(&mut self, sent: &[Draft]) {
-        self.drafts.retain(|kept| !sent.contains(kept));
+    pub fn sent(&mut self, sent: &Draft) {
+        self.drafts.retain(|kept| kept != sent);
     }
 
     pub fn remove(&mut self, id: u64) {
@@ -99,7 +91,6 @@ pub enum CommentRef {
     Draft(u64),
     /// A question to the agent and its answer, by the question's id.
     Answer(u64),
-    /// The text being written under its line.
     Input,
 }
 
@@ -295,13 +286,8 @@ pub fn has_line(
 /// Whether `draft` fits a line of the diff of the file at `at`, shown or not: a line with
 /// its number, on its side, with the code it was written on.
 pub fn fits(files: &[ChangedFile], code: &Code, at: usize, draft: &Draft) -> bool {
-    // A range's first line must be in the same hunk too, as GitHub takes it.
-    draft_hunks(files, code, at, draft).any(|hunk| {
-        hunk_has(hunk, draft.old_side, draft.line, draft.text.as_deref())
-            && draft
-                .start_line
-                .is_none_or(|start| hunk_has(hunk, draft.start_old_side, start, None))
-    })
+    draft_hunks(files, code, at, draft)
+        .any(|hunk| hunk_has(hunk, draft.old_side, draft.line, Some(&draft.text)))
 }
 
 /// What heads the comments for an agent unless the settings say otherwise, as in Codiff.
@@ -361,21 +347,8 @@ pub fn review_comments(
 }
 
 fn location(draft: &Draft) -> String {
-    let side = |old: bool| if old { "Old" } else { "New" };
-    match draft.start_line {
-        Some(start) if (start, draft.start_old_side) != (draft.line, draft.old_side) => {
-            match draft.start_old_side == draft.old_side {
-                true => format!("{} lines {start}-{}", side(draft.old_side), draft.line),
-                false => format!(
-                    "{} line {start} to {} line {}",
-                    side(draft.start_old_side),
-                    side(draft.old_side),
-                    draft.line
-                ),
-            }
-        }
-        _ => format!("{} line {}", side(draft.old_side), draft.line),
-    }
+    let side = if draft.old_side { "Old" } else { "New" };
+    format!("{side} line {}", draft.line)
 }
 
 /// The lines of the hunk around a draft's lines, each with its sign and number, under the
@@ -390,25 +363,13 @@ fn excerpt(files: &[ChangedFile], code: &Code, draft: &Draft) -> String {
     {
         let lines = &hunk.lines;
         // A line whose code changed since the comment isn't what it was written on.
-        let Some(end) = lines.iter().position(|code_line| {
-            on_line(code_line, draft.old_side, draft.line)
-                && draft
-                    .text
-                    .as_ref()
-                    .is_none_or(|text| *text == code_line.line.text)
+        let Some(at) = lines.iter().position(|code_line| {
+            on_line(code_line, draft.old_side, draft.line) && draft.text == code_line.line.text
         }) else {
             continue;
         };
-        let start = draft
-            .start_line
-            .and_then(|start| {
-                lines
-                    .iter()
-                    .position(|code_line| on_line(code_line, draft.start_old_side, start))
-            })
-            .unwrap_or(end);
-        let from = start.min(end).saturating_sub(CONTEXT);
-        let to = (start.max(end) + 1 + CONTEXT).min(lines.len());
+        let from = at.saturating_sub(CONTEXT);
+        let to = (at + 1 + CONTEXT).min(lines.len());
         let digits = |number: Option<u32>| number.map_or_else(String::new, |n| n.to_string());
         let shown = lines[from..to].iter().map(|code_line| {
             let line = &code_line.line;
@@ -533,7 +494,7 @@ pub fn attach(rows: &mut Rows, files: &[ChangedFile], code: &Code, cards: &Cards
         .filter(|draft| fitting.contains(&draft.id))
     {
         let line = (draft.path.as_str(), draft.old_side, draft.line);
-        let card = (CommentRef::Draft(draft.id), draft.text.as_deref());
+        let card = (CommentRef::Draft(draft.id), Some(draft.text.as_str()));
         match draft.section {
             Some(kind) => by_section
                 .entry(line)

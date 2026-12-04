@@ -1401,34 +1401,78 @@ fn a_pull_requests_comment_goes_to_github_on_enter_and_comes_back_when_refused()
         screen.contains("┃ Git user · sending") && screen.contains("┃ Why louder?"),
         "{screen}"
     );
-    // One written meanwhile goes after it.
+    let send = app.send.pop_front().unwrap();
+    let went = app.drafts.get(1).unwrap().clone();
     move_to(&mut app, hello);
     press(&mut app, KeyCode::Char('c'));
     press(&mut app, KeyCode::Char('x'));
     press(&mut app, KeyCode::Enter);
-    assert_eq!(
-        app.send,
-        [super::app::Send::Comment(1), super::app::Send::Comment(2)]
-    );
-    app.send.pop_back();
-    app.drafts.remove(2);
+    assert_eq!(app.send, [super::app::Send::Comment(2)]);
 
-    // GitHub refuses, so the text is written under its line again, to send once more.
-    let send = app.send.pop_front().unwrap();
-    let went = app.drafts.drafts.clone();
-    app.send_failed(send, &went, "HTTP 502".into());
-    assert!(app.drafts.drafts.is_empty());
+    // GitHub refuses the first, whose text is written under its line again, and the
+    // second still waits.
+    app.send_failed(send, Some(&went), "HTTP 502".into());
+    assert_eq!(app.send, [super::app::Send::Comment(2)]);
+    assert_eq!(app.drafts.drafts.len(), 1);
     let composer = app.composer.as_ref().unwrap();
     assert_eq!(
         (composer.title.as_str(), composer.text.as_str()),
         ("Comment on src/main.rs:2", "Why louder?")
     );
     press(&mut app, KeyCode::Enter);
+    assert_eq!(app.send.len(), 2);
     let send = app.send.pop_front().unwrap();
-    let went = app.drafts.drafts.clone();
-    app.sent(send, &went);
-    assert!(app.drafts.drafts.is_empty() && app.refresh);
+    let went = app.drafts.get(2).unwrap().clone();
+    app.sent(send, Some(&went));
+    assert_eq!(app.drafts.drafts.len(), 1);
+    assert!(app.refresh);
     assert_eq!(app.notice.as_deref(), Some("Comment sent."));
+}
+
+#[test]
+fn a_refused_comment_waits_for_the_one_being_written() {
+    let mut app = pull_request_app(Vec::new());
+    render(&mut app, 110, 40);
+    let comment = |app: &mut App, text: &str| {
+        move_on_text(app, "hello");
+        press(app, KeyCode::Char('c'));
+        for character in text.chars() {
+            press(app, KeyCode::Char(character));
+        }
+    };
+    comment(&mut app, "First");
+    press(&mut app, KeyCode::Enter);
+    let send = app.send.pop_front().unwrap();
+    let went = app.drafts.drafts[0].clone();
+    comment(&mut app, "Second");
+    app.send_failed(send, Some(&went), "HTTP 502".into());
+    assert_eq!(app.composer.as_ref().unwrap().text, "Second");
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(app.composer.as_ref().unwrap().text, "First");
+}
+
+#[test]
+fn a_comment_on_its_way_to_github_stays_on_its_way() {
+    let mut app = in_rex(pull_request_app(Vec::new()));
+    app.agent = "claude".into();
+    render(&mut app, 110, 40);
+    move_on_text(&mut app, "hello");
+    press(&mut app, KeyCode::Char('c'));
+    press(&mut app, KeyCode::Char('x'));
+    press(&mut app, KeyCode::Enter);
+    let card = app
+        .rows
+        .rows
+        .iter()
+        .position(|row| matches!(row, Row::Comment { .. }))
+        .unwrap();
+    move_to(&mut app, card);
+    for key in ['d', 'a', 'm'] {
+        press(&mut app, KeyCode::Char(key));
+        assert_eq!(app.drafts.drafts.len(), 1, "{key}");
+        assert!(app.to_ask.is_empty() && app.to_send.is_none(), "{key}");
+    }
+    assert!(!render(&mut app, 110, 40).contains("send comments"));
 }
 
 #[test]
@@ -1538,7 +1582,7 @@ fn a_review_is_chosen_and_sent_with_its_summary() {
         }]
     );
     let send = app.send.pop_front().unwrap();
-    app.sent(send, &[]);
+    app.sent(send, None);
     assert!(app.refresh);
     assert_eq!(app.notice.as_deref(), Some("Review submitted."));
 }
@@ -1554,7 +1598,7 @@ fn a_review_github_refused_keeps_its_summary() {
     }
     press(&mut app, KeyCode::Enter);
     let send = app.send.pop_front().unwrap();
-    app.send_failed(send, &[], "HTTP 502".into());
+    app.send_failed(send, None, "HTTP 502".into());
     press(&mut app, KeyCode::Char('S'));
     press(&mut app, KeyCode::Char('c'));
     assert_eq!(app.composer.as_ref().unwrap().text, "Looks off");
@@ -1685,6 +1729,16 @@ fn an_answer_coming_in_above_the_cursor_leaves_it_on_its_line() {
     assert_eq!(app.cursor, cursor + 4);
     let text = |app: &App, row: usize| app.target_at(row, false).map(|target| target.text);
     assert_eq!(text(&app, app.cursor).as_deref(), Some("pub mod b;"));
+}
+
+fn move_on_text(app: &mut App, text: &str) {
+    let row = app
+        .rows
+        .rows
+        .iter()
+        .position(|row| matches!(row, Row::Line(code) if code.line.text.contains(text)))
+        .unwrap();
+    move_to(app, row);
 }
 
 fn move_on(app: &mut App, kind: SectionKind, text: &str) {

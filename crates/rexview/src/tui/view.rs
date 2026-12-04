@@ -1224,7 +1224,10 @@ fn draw_hints(frame: &mut Frame, app: &App, area: Rect) {
         Focus::Files => &[],
     };
     let send: &[(&[Action], &str)] = &[(&[Action::SendComments], "send comments")];
-    let send = match app.focus == Focus::Diff && app.drafts.written().next().is_some() {
+    let send = match app.focus == Focus::Diff
+        && app.state.pull_request.is_none()
+        && app.drafts.written().next().is_some()
+    {
         true => send,
         false => &[],
     };
