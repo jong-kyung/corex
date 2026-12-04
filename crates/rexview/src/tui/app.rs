@@ -1303,12 +1303,33 @@ impl App {
         self.send_error = Some(error);
     }
 
+    /// The pull request's comments GitHub refused that haven't gone again, with one being
+    /// written, which rexview prints on quitting since they are gone otherwise.
+    pub fn unsent(&self) -> Vec<String> {
+        let writing = self
+            .composer
+            .as_ref()
+            .filter(|composer| matches!(composer.purpose, Purpose::NewDraft(_)))
+            .filter(|_| self.state.pull_request.is_some())
+            .map(|composer| composer.text.trim().to_owned())
+            .filter(|text| !text.is_empty());
+        let refused = self.refused.iter().map(|(draft, _)| draft.body.clone());
+        writing.into_iter().chain(refused).collect()
+    }
+
     /// Writes the next comment GitHub refused under its line again, to send with Enter.
     fn write_refused(&mut self) {
         let Some((draft, error)) = self.refused.pop_front() else {
             return;
         };
         let target = self.draft_target(&draft);
+        // Its line comes into view, as it is written under it.
+        let line = (0..self.rows.rows.len())
+            .find(|&row| self.target_at(row, target.old_side).as_ref() == Some(&target));
+        if let Some(row) = line {
+            self.cursor_old = self.style == DiffStyle::Split && target.old_side;
+            self.move_cursor(row);
+        }
         let title = format!("Comment on {}", target.label());
         self.open_composer(Purpose::NewDraft(target), title, draft.body);
         // The text being written hides the bottom line's error, so it shows beside it.

@@ -1452,6 +1452,24 @@ fn a_refused_comment_waits_for_the_one_being_written() {
 }
 
 #[test]
+fn a_refused_comment_comes_back_into_view() {
+    let mut app = pull_request_app(Vec::new());
+    render(&mut app, 110, 12);
+    move_on_text(&mut app, "hello");
+    let hello = app.cursor;
+    press(&mut app, KeyCode::Char('c'));
+    press(&mut app, KeyCode::Char('x'));
+    press(&mut app, KeyCode::Enter);
+    let send = app.send.pop_front().unwrap();
+    let went = app.drafts.drafts[0].clone();
+    press(&mut app, KeyCode::Char('G'));
+    app.send_failed(send, Some(&went), "HTTP 502".into());
+    render(&mut app, 110, 12);
+    assert_eq!(app.cursor, hello);
+    assert!(app.scroll <= hello, "the line shows");
+}
+
+#[test]
 fn a_comment_on_its_way_to_github_stays_on_its_way() {
     let mut app = in_rex(pull_request_app(Vec::new()));
     app.agent = "claude".into();

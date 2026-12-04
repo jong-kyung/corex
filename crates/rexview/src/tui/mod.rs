@@ -569,6 +569,9 @@ async fn event_loop(
             break;
         }
     }
+    for text in app.unsent() {
+        failed.push(format!("A comment wasn't sent to GitHub:\n{text}"));
+    }
     // A review's own comments are gone once rexview quits, so the reviewer learns whether
     // those on their way got to the agent.
     failed.extend(session.settle_delivery(&mut app));

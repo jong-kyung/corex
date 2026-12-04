@@ -1143,6 +1143,37 @@ fn a_review_goes_to_github_with_its_summary() {
 }
 
 #[test]
+fn quitting_prints_a_refused_comment_that_waits_for_the_text_being_written() {
+    let repo = review();
+    repo.git(&["remote", "add", "origin", "git@github.com:owner/repo.git"]);
+    let gh = fake_gh();
+    std::fs::write(gh.path().join("slow"), "").unwrap();
+    std::fs::write(gh.path().join("fail"), "").unwrap();
+    let state_home = TempDir::new().unwrap();
+    let mut session = open_pull_request(&repo, &gh, &state_home, &[]);
+    session.wait_for("fn pr() {}");
+    session.send(b"jc");
+    session.wait_for("Comment on src/app.rs:1");
+    session.send(b"Refused one\r");
+    session.wait_for("Sending to GitHub");
+    session.send(b"c");
+    session.wait_for("Comment on src/app.rs:1");
+    session.send(b"Being written");
+    let answered = gh.path().join("answered");
+    session.wait_until("the first refused", |_| answered.exists());
+    std::thread::sleep(Duration::from_millis(300));
+    session.send(b"\x03");
+    assert!(session.wait_exit().success());
+    let output = String::from_utf8_lossy(&session.output_after_exit()).into_owned();
+    let restored = output.rfind("\x1b[?1049l").unwrap();
+    assert!(
+        output[restored..].contains("Refused one"),
+        "{:?}",
+        &output[restored..]
+    );
+}
+
+#[test]
 fn quitting_sends_the_comments_on_their_way_first() {
     let repo = review();
     repo.git(&["remote", "add", "origin", "git@github.com:owner/repo.git"]);
