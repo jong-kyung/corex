@@ -2470,12 +2470,11 @@ fn a_search_in_a_walkthrough_finds_its_prose_paths_and_code() {
 fn a_search_in_a_walkthrough_opens_folded_cards_with_matches() {
     let mut app = walkthrough_app();
     render(&mut app, 110, 40);
-    // The first stop's card, src/main.rs, is viewed, which folds it.
     let card = app
         .rows
         .rows
         .iter()
-        .position(|row| matches!(row, Row::Card { file: 2, .. }))
+        .position(|row| matches!(row, Row::Card { file, .. } if app.state.files[*file].path == "src/main.rs"))
         .unwrap();
     move_to(&mut app, card);
     press(&mut app, KeyCode::Char('v'));
@@ -2489,7 +2488,6 @@ fn a_search_in_a_walkthrough_opens_folded_cards_with_matches() {
     );
     let found = app.cursor;
 
-    // Closing the search leaves the card with the cursor open, on the match.
     press(&mut app, KeyCode::Esc);
     let screen = render(&mut app, 110, 40);
     assert!(screen.contains("println!(\"hello\")"), "{screen}");

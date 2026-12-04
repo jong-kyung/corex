@@ -310,6 +310,26 @@ fn row_at(rows: &Rows, (place, wrapping): (usize, bool)) -> usize {
     row.min(rows.rows.len().saturating_sub(1))
 }
 
+/// What folds the file or card whose header is at `header`: its path, its hunks, and
+/// whether it is viewed.
+fn fold_key<'a>(
+    rows: &'a Rows,
+    files: &'a [rexview_core::repo::ChangedFile],
+    marks: &Marks,
+    header: usize,
+) -> Option<(&'a str, &'a [String], bool)> {
+    match rows.rows.get(header)? {
+        Row::File(file) => Some((&files[*file].path, &[], marks.files[*file])),
+        Row::Card {
+            file,
+            hunks,
+            viewed,
+            ..
+        } => Some((&files[*file].path, hunks, *viewed)),
+        _ => None,
+    }
+}
+
 /// Moves a scroll position from `old` rows to `new` ones, keeping its offset within the
 /// selected item and staying inside that item.
 fn rebase(old: &Rows, new: &Rows, scroll: usize, selected: usize) -> usize {
@@ -1114,15 +1134,18 @@ impl App {
         // The file in the tree, or the stop in a walkthrough.
         let item = self.file_at(self.cursor);
         // A folded file or card the search opened stays open while the cursor is on its line.
-        if line.is_some() {
-            self.keep_open(self.cursor);
+        let header = self.header_of(self.cursor).filter(|_| line.is_some());
+        if let Some((path, hunks, viewed)) =
+            header.and_then(|at| fold_key(&self.rows, &self.state.files, &self.marks, at))
+            && self.folds.folded(path, hunks, viewed)
+        {
+            self.folds.open(path, hunks);
         }
         self.search = None;
         self.rebuild();
         let Some(item) = item else {
             return;
         };
-        // The line is among its item's rows, which are all that need looking through.
         let starts = &self.rows.item_starts;
         let rows = starts.get(item).copied().unwrap_or(0)
             ..starts
@@ -1136,25 +1159,6 @@ impl App {
         match row {
             Some(row) => self.move_cursor(row),
             None => self.select_file(item),
-        }
-    }
-
-    /// Keeps open the file or card `row` is in, which the search may have opened.
-    fn keep_open(&mut self, row: usize) {
-        let header = self.header_of(row).and_then(|at| self.rows.rows.get(at));
-        let (file, hunks, viewed) = match header {
-            Some(Row::File(file)) => (*file, Vec::new(), self.marks.files[*file]),
-            Some(Row::Card {
-                file,
-                hunks,
-                viewed,
-                ..
-            }) => (*file, hunks.clone(), *viewed),
-            _ => return,
-        };
-        let path = &self.state.files[file].path;
-        if self.folds.folded(path, &hunks, viewed) {
-            self.folds.open(path, &hunks);
         }
     }
 
@@ -1201,30 +1205,20 @@ impl App {
 
     fn build_walkthrough_rows(&self, width: u16) -> Option<Rows> {
         let walkthrough = self.walkthrough.as_ref()?;
-        let build = |folds: &Folds| {
-            let (files, code) = (&self.state.files, &self.code);
-            narrative::build(
-                files,
-                code,
-                walkthrough,
-                self.style,
-                width,
-                &self.marks,
-                folds,
-            )
+        let search = self.searching().map(Search::needle);
+        let folding = narrative::Folding {
+            folds: &self.folds,
+            search: search.as_deref(),
         };
-        let mut rows = build(&self.folds);
-        // A folded card with matches opens while searching, as a file in the tree does.
-        if let Some(needle) = self.searching().map(Search::needle) {
-            let opened = narrative::folded_with(&self.state.files, &self.code, &rows, &needle);
-            if !opened.is_empty() {
-                let mut folds = self.folds.clone();
-                for (file, hunks) in &opened {
-                    folds.open(&self.state.files[*file].path, hunks);
-                }
-                rows = build(&folds);
-            }
-        }
+        let mut rows = narrative::build(
+            &self.state.files,
+            &self.code,
+            walkthrough,
+            self.style,
+            width,
+            &self.marks,
+            folding,
+        );
         self.attach_comments(&mut rows, false);
         Some(rows)
     }
@@ -1682,19 +1676,10 @@ impl App {
             return;
         };
         self.cursor = header;
-        let (path, hunks, viewed) = match &self.rows.rows[header] {
-            Row::File(file) => (
-                &self.state.files[*file].path,
-                &[][..],
-                self.marks.files[*file],
-            ),
-            Row::Card {
-                file,
-                hunks,
-                viewed,
-                ..
-            } => (&self.state.files[*file].path, &hunks[..], *viewed),
-            _ => return,
+        let Some((path, hunks, viewed)) =
+            fold_key(&self.rows, &self.state.files, &self.marks, header)
+        else {
+            return;
         };
         self.folds.toggle(path, hunks, viewed);
         self.rebuild();

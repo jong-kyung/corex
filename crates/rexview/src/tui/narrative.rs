@@ -8,7 +8,7 @@ use rexview_core::repo::ChangedFile;
 use rexview_core::summary::LineCount;
 use rexview_core::walkthrough::{HunkGroup, Stop, Walkthrough};
 
-use super::rows::{Code, DiffStyle, Row, Rows, push_lines};
+use super::rows::{Code, DiffStyle, Hunk, Row, Rows, push_lines};
 use super::search;
 use super::text::{sanitize, width, wrap};
 use super::viewed::{Folds, Marks};
@@ -25,6 +25,23 @@ struct Place {
     patch: bool,
     summary: Option<String>,
     count: LineCount,
+}
+
+impl Place {
+    /// The hunk's lines, unless it stands for a section without them.
+    fn hunk<'a>(&self, code: &'a Code) -> Option<&'a Hunk> {
+        let hunks = code.get(self.file)?.get(self.section)?;
+        hunks
+            .get(self.ordinal.checked_sub(1)?)
+            .filter(|_| self.patch)
+    }
+}
+
+/// How a walkthrough's cards fold: as the reader folded them, and open where their code
+/// has what a search looks for.
+pub struct Folding<'a> {
+    pub folds: &'a Folds,
+    pub search: Option<&'a [char]>,
 }
 
 fn places(files: &[ChangedFile]) -> HashMap<String, Place> {
@@ -60,40 +77,6 @@ pub fn stops(walkthrough: &Walkthrough) -> Vec<(usize, &Stop)> {
         .collect()
 }
 
-/// The folded cards among `rows` whose code has `needle`, by file and hunk ids.
-pub fn folded_with(
-    files: &[ChangedFile],
-    code: &Code,
-    rows: &Rows,
-    needle: &[char],
-) -> Vec<(usize, Vec<String>)> {
-    let places = places(files);
-    let has = |id: &String| {
-        places.get(id).is_some_and(|place| {
-            code.get(place.file)
-                .and_then(|sections| sections.get(place.section))
-                .and_then(|hunks| hunks.get(place.ordinal.wrapping_sub(1)))
-                .is_some_and(|hunk| {
-                    hunk.lines
-                        .iter()
-                        .any(|line| search::contains(&line.line.text, needle))
-                })
-        })
-    };
-    rows.rows
-        .iter()
-        .filter_map(|row| match row {
-            Row::Card {
-                file,
-                hunks,
-                folded: true,
-                ..
-            } if hunks.iter().any(has) => Some((*file, hunks.clone())),
-            _ => None,
-        })
-        .collect()
-}
-
 /// The rows of the walkthrough view, with prose wrapped to fit `wrap_width` cells.
 pub fn build(
     files: &[ChangedFile],
@@ -102,7 +85,7 @@ pub fn build(
     style: DiffStyle,
     wrap_width: u16,
     marks: &Marks,
-    folds: &Folds,
+    folding: Folding,
 ) -> Rows {
     let places = places(files);
     let mut out = Rows {
@@ -118,7 +101,7 @@ pub fn build(
         largest: 0,
         note_width: usize::from(wrap_width).saturating_sub(2).max(1),
         marks,
-        folds,
+        folding,
         files,
     };
 
@@ -154,7 +137,7 @@ struct Builder<'a> {
     /// The width notes wrap to.
     note_width: usize,
     marks: &'a Marks,
-    folds: &'a Folds,
+    folding: Folding<'a>,
     files: &'a [ChangedFile],
 }
 
@@ -190,7 +173,15 @@ impl Builder<'_> {
             }
             let hunks: Vec<String> = run.iter().map(|(id, _)| (*id).to_owned()).collect();
             let viewed = self.marks.hunks(&hunks);
-            let folded = self.folds.folded(&self.files[file].path, &hunks, viewed);
+            let found = |needle: &[char]| {
+                let code = run.iter().filter_map(|(_, place)| place.hunk(self.code));
+                search::in_hunks(needle, code)
+            };
+            let folded = self
+                .folding
+                .folds
+                .folded(&self.files[file].path, &hunks, viewed)
+                && !self.folding.search.is_some_and(found);
             out.rows.push(Row::Card {
                 file,
                 section,
@@ -214,12 +205,7 @@ impl Builder<'_> {
                 if let Some(note) = hunk_note {
                     self.push_note(out, &note.body);
                 }
-                let hunk = self
-                    .code
-                    .get(file)
-                    .and_then(|sections| sections.get(section))
-                    .and_then(|hunks| hunks.get(place.ordinal - 1));
-                let (true, Some(hunk)) = (place.patch, hunk) else {
+                let Some(hunk) = place.hunk(self.code) else {
                     let summary = place
                         .summary
                         .clone()
