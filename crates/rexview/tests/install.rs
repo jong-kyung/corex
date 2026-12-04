@@ -63,7 +63,7 @@ fn install_keeps_the_settings_and_uninstall_removes_everything() {
 
     // A second install writes the action anew but keeps the settings and the one line.
     let settings = config.path().join("rexview.lua");
-    let edited = read(&settings).replace("-- placement = \"overlay\"", "placement = \"tab\"");
+    let edited = format!("{}settings.placement = \"tab\"\n", read(&settings));
     std::fs::write(&settings, &edited).unwrap();
     // An older install's action, which rexview wrote, so a new one replaces it.
     std::fs::write(

@@ -80,21 +80,16 @@ local function check_placement(placement)
   end
 end
 
--- The arguments to start with, less those the words give already, which rexview takes
--- once, and less -w when the words give a walkthrough file, which rexview takes in place
--- of writing one.
+-- The arguments to start with, less -w when the words give a walkthrough file, which
+-- rexview takes in place of writing one.
 local function without_walkthrough_flag(args, words)
-  local file, given = false, {}
+  local file = false
   for _, word in ipairs(words) do
     if word == "--walkthrough-file" or word:sub(1, 19) == "--walkthrough-file=" then file = true end
-    given[word] = true
   end
-  if given["-w"] then given["--walkthrough"] = true end
-  if given["--walkthrough"] then given["-w"] = true end
   local kept = {}
   for _, arg in ipairs(args) do
-    local walkthrough = arg == "-w" or arg == "--walkthrough"
-    if not given[arg] and not (file and walkthrough) then table.insert(kept, arg) end
+    if not (file and (arg == "-w" or arg == "--walkthrough")) then table.insert(kept, arg) end
   end
   return kept
 end
@@ -105,7 +100,8 @@ local function open(ctx, opts, words)
     local p = process(ctx.block_id)
     cwd = (p.foreground or {}).cwd or (p.child or {}).cwd
   end
-  local command = { BIN }
+  -- rexview opens in this pane rather than asking for another.
+  local command = { BIN, "--here" }
   -- The block rexview is opened from, such as an agent's, takes its comments.
   if ctx.block_id ~= nil then
     table.insert(command, "--from-block")
