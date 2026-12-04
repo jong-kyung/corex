@@ -1187,15 +1187,15 @@ fn clicks_stay_in_an_open_popup() {
     assert!(app.composer.is_none(), "the help popup takes the click");
     app.show_help = false;
     app.handle_mouse(click);
-    let draft = app.composer.as_ref().unwrap().target().unwrap().clone();
+    let own = app.composer.as_ref().unwrap().target().unwrap().clone();
     app.handle_mouse(MouseEvent {
         row: row + 1,
         ..click
     });
     assert_eq!(
         *app.composer.unwrap().target().unwrap(),
-        draft,
-        "an open question keeps its draft"
+        own,
+        "an open question keeps its comment"
     );
 }
 
@@ -1402,7 +1402,7 @@ fn a_pull_requests_comment_goes_to_github_on_enter_and_comes_back_when_refused()
         "{screen}"
     );
     let send = app.send.pop_front().unwrap();
-    let went = app.drafts.get(1).unwrap().clone();
+    let went = app.own.get(1).unwrap().clone();
     move_to(&mut app, hello);
     press(&mut app, KeyCode::Char('c'));
     press(&mut app, KeyCode::Char('x'));
@@ -1413,7 +1413,7 @@ fn a_pull_requests_comment_goes_to_github_on_enter_and_comes_back_when_refused()
     // second still waits.
     app.send_failed(send, Some(&went), "HTTP 502".into());
     assert_eq!(app.send, [super::app::Send::Comment(2)]);
-    assert_eq!(app.drafts.drafts.len(), 1);
+    assert_eq!(app.own.comments.len(), 1);
     let composer = app.composer.as_ref().unwrap();
     assert_eq!(
         (composer.title.as_str(), composer.text.as_str()),
@@ -1422,9 +1422,9 @@ fn a_pull_requests_comment_goes_to_github_on_enter_and_comes_back_when_refused()
     press(&mut app, KeyCode::Enter);
     assert_eq!(app.send.len(), 2);
     let send = app.send.pop_front().unwrap();
-    let went = app.drafts.get(2).unwrap().clone();
+    let went = app.own.get(2).unwrap().clone();
     app.sent(send, Some(&went));
-    assert_eq!(app.drafts.drafts.len(), 1);
+    assert_eq!(app.own.comments.len(), 1);
     assert!(app.refresh);
     assert_eq!(app.notice.as_deref(), Some("Comment sent."));
 }
@@ -1443,7 +1443,7 @@ fn a_refused_comment_waits_for_the_one_being_written() {
     comment(&mut app, "First");
     press(&mut app, KeyCode::Enter);
     let send = app.send.pop_front().unwrap();
-    let went = app.drafts.drafts[0].clone();
+    let went = app.own.comments[0].clone();
     comment(&mut app, "Second");
     app.send_failed(send, Some(&went), "HTTP 502".into());
     assert_eq!(app.composer.as_ref().unwrap().text, "Second");
@@ -1461,7 +1461,7 @@ fn a_refused_comment_comes_back_into_view() {
     press(&mut app, KeyCode::Char('x'));
     press(&mut app, KeyCode::Enter);
     let send = app.send.pop_front().unwrap();
-    let went = app.drafts.drafts[0].clone();
+    let went = app.own.comments[0].clone();
     press(&mut app, KeyCode::Char('G'));
     app.send_failed(send, Some(&went), "HTTP 502".into());
     render(&mut app, 110, 12);
@@ -1487,14 +1487,14 @@ fn a_comment_on_its_way_to_github_stays_on_its_way() {
     move_to(&mut app, card);
     for key in ['d', 'a', 'm'] {
         press(&mut app, KeyCode::Char(key));
-        assert_eq!(app.drafts.drafts.len(), 1, "{key}");
+        assert_eq!(app.own.comments.len(), 1, "{key}");
         assert!(app.to_ask.is_empty() && app.to_send.is_none(), "{key}");
     }
     assert!(!render(&mut app, 110, 40).contains("send comments"));
 }
 
 #[test]
-fn local_drafts_are_asked_about_and_deleted() {
+fn local_comments_are_asked_about_and_deleted() {
     let mut app = app(DiffStyle::Unified);
     app.agent = "claude".into();
     render(&mut app, 110, 40);
@@ -1516,35 +1516,32 @@ fn local_drafts_are_asked_about_and_deleted() {
         .unwrap();
     move_to(&mut app, card);
 
-    // a asks the agent the draft as it is, and the answer goes under the draft.
+    // a asks the agent the own comment as it is, and the answer goes under the own comment.
     press(&mut app, KeyCode::Char('a'));
     assert!(app.composer.is_none() && !app.to_ask.is_empty());
     assert_eq!(app.answers[0].question, "Why louder?");
-    assert_eq!(app.answers[0].draft, Some(app.drafts.drafts[0].id));
+    assert_eq!(app.answers[0].own, Some(app.own.comments[0].id));
     let id = app.answers[0].id;
     app.answer(id, Ok("Users asked for it.".into()));
     let screen = render(&mut app, 110, 40);
     let lines: Vec<&str> = screen.lines().collect();
-    let draft = lines
+    let own = lines
         .iter()
-        .position(|line| line.contains("· draft"))
+        .position(|line| line.contains("┃ Git user"))
         .unwrap();
-    assert!(lines[draft + 1].contains("┃ Why louder?"), "{screen}");
-    assert!(lines[draft + 2].contains("┃ ◆ claude"), "{screen}");
-    assert!(
-        lines[draft + 3].contains("┃ Users asked for it."),
-        "{screen}"
-    );
+    assert!(lines[own + 1].contains("┃ Why louder?"), "{screen}");
+    assert!(lines[own + 2].contains("┃ ◆ claude"), "{screen}");
+    assert!(lines[own + 3].contains("┃ Users asked for it."), "{screen}");
 
-    // The answer goes with its draft.
+    // The answer goes with its own comment.
     press(&mut app, KeyCode::Char('d'));
-    assert!(app.drafts.drafts.is_empty() && app.answers.is_empty());
+    assert!(app.own.comments.is_empty() && app.answers.is_empty());
     let screen = render(&mut app, 110, 40);
-    assert!(!screen.contains("· draft") && !screen.contains("Users asked"));
+    assert!(!screen.contains("┃ Git user") && !screen.contains("Users asked"));
 }
 
 #[test]
-fn a_local_draft_whose_line_changed_stays_within_reach() {
+fn a_local_comment_whose_line_changed_stays_within_reach() {
     let mut app = app(DiffStyle::Unified);
     app.agent = "claude".into();
     render(&mut app, 110, 40);
@@ -1559,11 +1556,11 @@ fn a_local_draft_whose_line_changed_stays_within_reach() {
     let lines: Vec<&str> = screen.lines().collect();
     let card = lines
         .iter()
-        .position(|line| line.contains("· draft  (outdated)"))
+        .position(|line| line.contains("┃ Git user  (outdated)"))
         .unwrap_or_else(|| panic!("{screen}"));
     assert!(lines[card + 1].contains("┃ x"), "{screen}");
 
-    // An outdated draft can't be asked about, since its line is gone, but it can go.
+    // An outdated own comment can't be asked about, since its line is gone, but it can go.
     let row = app
         .rows
         .rows
@@ -1574,7 +1571,7 @@ fn a_local_draft_whose_line_changed_stays_within_reach() {
     press(&mut app, KeyCode::Char('a'));
     assert!(app.to_ask.is_empty(), "nothing to ask about");
     press(&mut app, KeyCode::Char('d'));
-    assert!(app.drafts.drafts.is_empty());
+    assert!(app.own.comments.is_empty());
 }
 
 #[test]
@@ -1968,7 +1965,7 @@ fn a_local_review_takes_comments_and_sends_them_to_an_agent() {
             matches!(
                 row,
                 Row::Comment {
-                    reference: super::comments::CommentRef::Draft(_),
+                    reference: super::comments::CommentRef::Own(_),
                     ..
                 }
             )
@@ -2072,7 +2069,7 @@ fn a_comment_keeps_to_its_section_when_both_have_its_line() {
         lines[at + 2]
     };
     assert!(under("  pub mod b;").contains("┃ unstaged"), "{screen}");
-    assert!(!under("+pub mod b;").contains("draft"), "{screen}");
+    assert!(!under("+pub mod b;").contains("Git user"), "{screen}");
     press(&mut app, KeyCode::Char('m'));
     let copied = sent(&app);
     assert!(
@@ -2228,7 +2225,7 @@ fn a_card_in_split_style_shows_in_its_lines_half() {
     let screen = render(&mut app, width, 40);
     let both = screen
         .lines()
-        .find(|line| line.contains("· draft"))
+        .find(|line| line.matches("┃ Git user").count() == 2)
         .unwrap();
     assert_eq!(column(both, '▌'), divider + 1, "{screen}");
     press(&mut app, KeyCode::Char('s'));
@@ -2241,7 +2238,7 @@ fn a_card_in_split_style_shows_in_its_lines_half() {
 }
 
 #[test]
-fn an_answer_beside_a_longer_draft_keeps_the_cursor_on_its_line() {
+fn an_answer_beside_a_longer_comment_keeps_the_cursor_on_its_line() {
     let mut app = app(DiffStyle::Split);
     app.agent = "claude".into();
     render(&mut app, 110, 40);
@@ -2306,7 +2303,7 @@ fn text_is_written_under_its_line_in_its_half() {
     assert_eq!((cursor.x as usize, cursor.y as usize), (column, code + 4));
 
     press(&mut app, KeyCode::Enter);
-    assert_eq!(app.drafts.drafts[0].body, "one \ntwo\nthree");
+    assert_eq!(app.own.comments[0].body, "one \ntwo\nthree");
 }
 
 #[test]
@@ -2369,7 +2366,7 @@ fn writing_a_comment_or_a_question_leaves_the_view_where_it_was() {
 fn the_blank_half_beside_a_card_acts_on_nothing() {
     let mut app = app(DiffStyle::Split);
     render(&mut app, 110, 40);
-    // Two drafts on the new side of a line, and one on the old side.
+    // Two own comments on the new side of a line, and one on the old side.
     for body in ["first", "second"] {
         move_on(&mut app, SectionKind::Staged, "pub mod b;");
         app.cursor_old = false;
@@ -2382,7 +2379,7 @@ fn the_blank_half_beside_a_card_acts_on_nothing() {
     press(&mut app, KeyCode::Char('c'));
     app.paste("one\ntwo\nthree");
     press(&mut app, KeyCode::Enter);
-    // The space between the new side's drafts sits beside the old side's text.
+    // The space between the new side's own comments sits beside the old side's text.
     let gap = app
         .rows
         .rows
@@ -2392,7 +2389,7 @@ fn the_blank_half_beside_a_card_acts_on_nothing() {
     move_to(&mut app, gap);
     app.cursor_old = false;
     press(&mut app, KeyCode::Char('d'));
-    assert_eq!(app.drafts.drafts.len(), 3, "{}", render(&mut app, 110, 40));
+    assert_eq!(app.own.comments.len(), 3, "{}", render(&mut app, 110, 40));
 }
 
 #[test]

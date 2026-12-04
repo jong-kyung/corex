@@ -234,8 +234,8 @@ impl Session {
         })
     }
 
-    fn wait_for_draft(&self, body: &str) -> String {
-        self.wait_for_card("Git user · draft", body)
+    fn wait_for_own(&self, body: &str) -> String {
+        self.wait_for_card("Git user", body)
     }
 
     /// Waits for `text` anywhere on the screen, for output printed outside the TUI.
@@ -1882,7 +1882,7 @@ fn pasted_lines_go_into_the_text_box() {
     session.send(&paste(b"First line\r\nq"));
     session.wait_for("First line");
     session.send(b"\r");
-    let screen = session.wait_for_draft("First line");
+    let screen = session.wait_for_own("First line");
     let lines: Vec<&str> = screen.lines().collect();
     let first = lines
         .iter()
@@ -2007,7 +2007,7 @@ fn send_comments_in_rex(agents: &str, seconds: &str) -> (Session, TempDir) {
     session.send(b"jc");
     session.wait_for("Comment on src/app.rs:");
     session.send(b"Why?\r");
-    session.wait_for_draft("Why?");
+    session.wait_for_own("Why?");
     session.wait_for("m send comments");
     session.send(b"m");
     (session, rex)
@@ -2085,7 +2085,7 @@ fn settings_wait_for_the_text_being_written() {
     // The settings are checked every second, so two seconds let them come in.
     std::thread::sleep(Duration::from_secs(2));
     session.send(b"\r");
-    session.wait_for_draft("Why?");
+    session.wait_for_own("Why?");
     session.wait_for("Settings applied.");
     session.send(b"q");
     assert!(session.wait_exit().success());
@@ -2149,7 +2149,7 @@ fn comments_go_to_the_agent_chosen_among_several() {
 fn comments_with_no_agent_in_rex_stay() {
     let (mut session, _rex) = send_comments_in_rex("{}", "0");
     session.wait_for("No agent runs in this repository in Rex.");
-    session.wait_for_draft("Why?");
+    session.wait_for_own("Why?");
     session.send(b"q");
     assert!(session.wait_exit().success());
 }

@@ -60,12 +60,12 @@ pub enum Row {
     },
     /// Lines between two hunks of a card that include hunks of other stops.
     Skipped(u32),
-    /// One line of a review thread's or a draft's card, under the line it is about.
+    /// One line of a review thread's or an own comment's card, under the line it is about.
     Comment {
         reference: CommentRef,
         text: String,
         kind: CardLine,
-        /// Whether a draft's line is gone from the pull request.
+        /// Whether an own comment's line is gone from the pull request.
         outdated: bool,
         /// In split style, the side of the line the card is under, whose half it shows in.
         old_side: Option<bool>,

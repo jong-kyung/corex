@@ -197,7 +197,7 @@
         },
         "delete_comment": {
           "$ref": "#/definitions/binding",
-          "description": "Delete the draft or answer.",
+          "description": "Delete the comment or answer.",
           "default": "d"
         },
         "submit_review": {

@@ -1,4 +1,4 @@
-//! Review comments of a pull request, the reviewer's drafts, the agent's answers, and the
+//! Review comments of a pull request, the reviewer's own comments, the agent's answers, and the
 //! rows that show them under their lines.
 
 use std::collections::{HashMap, HashSet};
@@ -18,22 +18,22 @@ pub const CARD_BAR: &str = "  ┃ ";
 /// A comment the reviewer wrote: on a pull request, until GitHub has it, and in a local
 /// review, until rexview quits.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Draft {
+pub struct OwnComment {
     pub id: u64,
     pub path: String,
     pub line: u32,
     pub old_side: bool,
-    /// The code of the line when the draft was written, which tells whether a later
+    /// The code of the line when the own comment was written, which tells whether a later
     /// version of the review still has it there.
     pub text: String,
     pub body: String,
-    /// The kind of section a local review's draft is on, since a staged and an unstaged
+    /// The kind of section a local review's own comment is on, since a staged and an unstaged
     /// change may have the same line. A pull request has one section.
     pub section: Option<SectionKind>,
 }
 
-impl Draft {
-    /// The comment to post for the draft.
+impl OwnComment {
+    /// The comment to post to GitHub.
     pub fn comment(&self) -> NewComment {
         NewComment {
             path: self.path.clone(),
@@ -51,35 +51,35 @@ impl Draft {
 }
 
 #[derive(Default)]
-pub struct Drafts {
-    pub drafts: Vec<Draft>,
+pub struct OwnComments {
+    pub comments: Vec<OwnComment>,
 }
 
-impl Drafts {
-    /// The drafts with something in them, which are the ones to send.
-    pub fn written(&self) -> impl Iterator<Item = &Draft> {
-        self.drafts
+impl OwnComments {
+    /// The own comments with something in them, which are the ones to send.
+    pub fn written(&self) -> impl Iterator<Item = &OwnComment> {
+        self.comments
             .iter()
-            .filter(|draft| !draft.body.trim().is_empty())
+            .filter(|own| !own.body.trim().is_empty())
     }
 
-    pub fn get(&self, id: u64) -> Option<&Draft> {
-        self.drafts.iter().find(|draft| draft.id == id)
+    pub fn get(&self, id: u64) -> Option<&OwnComment> {
+        self.comments.iter().find(|own| own.id == id)
     }
 
-    pub fn add(&mut self, mut draft: Draft) -> u64 {
-        draft.id = self.drafts.iter().map(|draft| draft.id).max().unwrap_or(0) + 1;
-        let id = draft.id;
-        self.drafts.push(draft);
+    pub fn add(&mut self, mut own: OwnComment) -> u64 {
+        own.id = self.comments.iter().map(|own| own.id).max().unwrap_or(0) + 1;
+        let id = own.id;
+        self.comments.push(own);
         id
     }
 
-    pub fn sent(&mut self, sent: &Draft) {
-        self.drafts.retain(|kept| kept != sent);
+    pub fn sent(&mut self, sent: &OwnComment) {
+        self.comments.retain(|kept| kept != sent);
     }
 
     pub fn remove(&mut self, id: u64) {
-        self.drafts.retain(|draft| draft.id != id);
+        self.comments.retain(|own| own.id != id);
     }
 }
 
@@ -88,7 +88,7 @@ impl Drafts {
 pub enum CommentRef {
     /// A review thread, by the index of its first comment.
     Thread(usize),
-    Draft(u64),
+    Own(u64),
     /// A question to the agent and its answer, by the question's id.
     Answer(u64),
     Input,
@@ -98,13 +98,13 @@ pub enum CommentRef {
 pub struct Cards<'a> {
     pub comments: &'a [ReviewComment],
     pub threads: &'a [Thread],
-    pub drafts: &'a Drafts,
+    pub own: &'a OwnComments,
     pub answers: &'a [Asked],
     /// The agent that answers, as the cards name it.
     pub agent: &'a str,
     pub composing: Option<(&'a Purpose, &'a str)>,
     pub author: &'a str,
-    /// Whether the review is a pull request's, whose drafts are on their way to GitHub.
+    /// Whether the review is a pull request's, whose own comments are on their way to GitHub.
     pub pull_request: bool,
 }
 
@@ -169,16 +169,16 @@ pub fn card(cards: &Cards, reference: CommentRef, width: usize) -> Vec<(String, 
             }
             card
         }
-        CommentRef::Draft(id) => cards
-            .drafts
+        CommentRef::Own(id) => cards
+            .own
             .get(id)
-            .map(|draft| {
-                let state = if cards.pull_request {
-                    "sending"
-                } else {
-                    "draft"
+            .map(|own| {
+                // A pull request's own comment shows only while it is on its way.
+                let author = match cards.pull_request {
+                    true => format!("{} · sending", cards.author),
+                    false => cards.author.to_owned(),
                 };
-                said(&format!("{} · {state}", cards.author), &draft.body).collect()
+                said(&author, &own.body).collect()
             })
             .unwrap_or_default(),
         CommentRef::Input => {
@@ -197,9 +197,9 @@ pub fn card(cards: &Cards, reference: CommentRef, width: usize) -> Vec<(String, 
             let Some(asked) = cards.answers.iter().find(|asked| asked.id == id) else {
                 return Vec::new();
             };
-            // A question about a line shows as asked, and one about a draft is the draft.
+            // A question about a line shows as asked, and one about an own comment is the own comment.
             let mut card: Vec<(String, CardLine)> = Vec::new();
-            if asked.draft.is_none() {
+            if asked.own.is_none() {
                 card.push((cards.author.to_owned(), CardLine::Author));
                 card.extend(
                     wrap(&asked.question, width)
@@ -244,13 +244,13 @@ fn hunk_has(hunk: &Hunk, old_side: bool, line: u32, text: Option<&str>) -> bool 
     })
 }
 
-/// The hunks of the file at `at` that `draft` can be on: those of its section, when it has
+/// The hunks of the file at `at` that `own` can be on: those of its section, when it has
 /// one.
-fn draft_hunks<'a>(
+fn own_hunks<'a>(
     files: &'a [ChangedFile],
     code: &'a Code,
     at: usize,
-    draft: &'a Draft,
+    own: &'a OwnComment,
 ) -> impl Iterator<Item = &'a Hunk> {
     let sections = &files[at].sections;
     code.get(at)
@@ -258,7 +258,7 @@ fn draft_hunks<'a>(
         .flatten()
         .enumerate()
         .filter(move |(index, _)| {
-            draft.section.is_none_or(|kind| {
+            own.section.is_none_or(|kind| {
                 sections
                     .get(*index)
                     .is_some_and(|section| section.kind == kind)
@@ -283,34 +283,34 @@ pub fn has_line(
         .any(|hunk| hunk_has(hunk, old_side, line, Some(text)))
 }
 
-/// Whether `draft` fits a line of the diff of the file at `at`, shown or not: a line with
+/// Whether `own` fits a line of the diff of the file at `at`, shown or not: a line with
 /// its number, on its side, with the code it was written on.
-pub fn fits(files: &[ChangedFile], code: &Code, at: usize, draft: &Draft) -> bool {
-    draft_hunks(files, code, at, draft)
-        .any(|hunk| hunk_has(hunk, draft.old_side, draft.line, Some(&draft.text)))
+pub fn fits(files: &[ChangedFile], code: &Code, at: usize, own: &OwnComment) -> bool {
+    own_hunks(files, code, at, own)
+        .any(|hunk| hunk_has(hunk, own.old_side, own.line, Some(&own.text)))
 }
 
 /// What heads the comments for an agent unless the settings say otherwise, as in Codiff.
 pub const DEFAULT_PREFIX: &str = "# Address these Review Comments";
 
-/// The drafts as markdown for an agent to address, with how many there are, as Codiff
+/// The own comments as markdown for an agent to address, with how many there are, as Codiff
 /// copies a review's comments: each with where it is and the diff around it, in the
 /// files' order. `prefix` heads it, with Codiff's heading when there is none and no
 /// heading when it is empty.
 pub fn review_comments(
     files: &[ChangedFile],
     code: &Code,
-    drafts: &Drafts,
+    own: &OwnComments,
     prefix: Option<&str>,
 ) -> Option<(usize, String)> {
-    let mut written: Vec<&Draft> = drafts.written().collect();
+    let mut written: Vec<&OwnComment> = own.written().collect();
     if written.is_empty() {
         return None;
     }
-    // A draft whose file left the review comes first, as Codiff sorts it.
-    written.sort_by_cached_key(|draft| {
-        let place = files.iter().position(|file| file.path == draft.path);
-        (place, draft.line, draft.id)
+    // An own comment whose file left the review comes first, as Codiff sorts it.
+    written.sort_by_cached_key(|own| {
+        let place = files.iter().position(|file| file.path == own.path);
+        (place, own.line, own.id)
     });
     let indent = |text: &str| {
         text.split('\n')
@@ -321,8 +321,8 @@ pub fn review_comments(
     let items: Vec<String> = written
         .iter()
         .enumerate()
-        .map(|(index, draft)| {
-            let excerpt = excerpt(files, code, draft);
+        .map(|(index, own)| {
+            let excerpt = excerpt(files, code, own);
             let mut fence = "```".to_owned();
             while excerpt.contains(&fence) {
                 fence.push('`');
@@ -331,10 +331,10 @@ pub fn review_comments(
             format!(
                 "{}. **{}** ({})\n\n{}\n\n{}",
                 index + 1,
-                draft.path,
-                location(draft),
+                own.path,
+                location(own),
                 indent(&block),
-                indent(draft.body.trim())
+                indent(own.body.trim())
             )
         })
         .collect();
@@ -346,25 +346,25 @@ pub fn review_comments(
     Some((written.len(), format!("{heading}{}", items.join("\n\n"))))
 }
 
-fn location(draft: &Draft) -> String {
-    let side = if draft.old_side { "Old" } else { "New" };
-    format!("{side} line {}", draft.line)
+fn location(own: &OwnComment) -> String {
+    let side = if own.old_side { "Old" } else { "New" };
+    format!("{side} line {}", own.line)
 }
 
-/// The lines of the hunk around a draft's lines, each with its sign and number, under the
-/// hunk's own first line, or the summary or patch of the draft's section when the diff
+/// The lines of the hunk around an own comment's lines, each with its sign and number, under the
+/// hunk's own first line, or the summary or patch of the own comment's section when the diff
 /// doesn't have its lines.
-fn excerpt(files: &[ChangedFile], code: &Code, draft: &Draft) -> String {
+fn excerpt(files: &[ChangedFile], code: &Code, own: &OwnComment) -> String {
     const CONTEXT: usize = 3;
-    let at = files.iter().position(|file| file.path == draft.path);
+    let at = files.iter().position(|file| file.path == own.path);
     for hunk in at
         .into_iter()
-        .flat_map(|at| draft_hunks(files, code, at, draft))
+        .flat_map(|at| own_hunks(files, code, at, own))
     {
         let lines = &hunk.lines;
         // A line whose code changed since the comment isn't what it was written on.
         let Some(at) = lines.iter().position(|code_line| {
-            on_line(code_line, draft.old_side, draft.line) && draft.text == code_line.line.text
+            on_line(code_line, own.old_side, own.line) && own.text == code_line.line.text
         }) else {
             continue;
         };
@@ -391,7 +391,7 @@ fn excerpt(files: &[ChangedFile], code: &Code, draft: &Draft) -> String {
     let sections = at.map(|at| &files[at].sections[..]).unwrap_or_default();
     let section = sections
         .iter()
-        .find(|section| draft.section.is_none_or(|kind| section.kind == kind));
+        .find(|section| own.section.is_none_or(|kind| section.kind == kind));
     section
         .and_then(|section| section.summary.clone())
         .or_else(|| section.map(|section| section.patch.trim().to_owned()))
@@ -427,22 +427,22 @@ type LineOf<'a> = (&'a str, bool, u32);
 /// section the line is in.
 type SectionCard<'a> = (CommentRef, Option<&'a str>, SectionKind);
 
-/// Puts each thread, draft, and answer under the first row of its line, and an answer
-/// about a draft under the draft. A draft fits a line only with the code it was written on, in the diff whether or not it is on screen, so one
+/// Puts each thread, own comment, and answer under the first row of its line, and an answer
+/// about an own comment under the own comment. An own comment fits a line only with the code it was written on, in the diff whether or not it is on screen, so one
 /// whose code moved or whose line is gone shows, in the file tree, under its file's header
-/// as outdated, and one whose file left the pull request at the top. A draft that fits
+/// as outdated, and one whose file left the pull request at the top. An own comment that fits
 /// a hidden line, such as in a collapsed file, hides with it. The item and hunk starts
 /// move with their rows.
 pub fn attach(rows: &mut Rows, files: &[ChangedFile], code: &Code, cards: &Cards, tree: bool) {
     let Cards {
         comments,
         threads,
-        drafts,
+        own,
         answers,
         ..
     } = *cards;
     if comments.is_empty()
-        && drafts.drafts.is_empty()
+        && own.comments.is_empty()
         && answers.is_empty()
         && cards.composing.is_none()
     {
@@ -458,25 +458,25 @@ pub fn attach(rows: &mut Rows, files: &[ChangedFile], code: &Code, cards: &Cards
             .saturating_sub(super::text::width(CARD_BAR))
             .max(1)
     };
-    // Whether each draft fits its lines, decided once, so a draft goes either under its
+    // Whether each own comment fits its lines, decided once, so an own comment goes either under its
     // line or with its file as outdated, and sending it agrees.
     let file_at: HashMap<&str, usize> = files
         .iter()
         .enumerate()
         .map(|(at, file)| (file.path.as_str(), at))
         .collect();
-    let fitting: HashSet<u64> = drafts
-        .drafts
+    let fitting: HashSet<u64> = own
+        .comments
         .iter()
-        .filter(|draft| {
+        .filter(|own| {
             file_at
-                .get(draft.path.as_str())
-                .is_some_and(|&at| fits(files, code, at, draft))
+                .get(own.path.as_str())
+                .is_some_and(|&at| fits(files, code, at, own))
         })
-        .map(|draft| draft.id)
+        .map(|own| own.id)
         .collect();
 
-    // The cards by the line they go under, and for a draft, the code it was written on.
+    // The cards by the line they go under, and for an own comment, the code it was written on.
     let mut by_line: HashMap<LineOf, Vec<(CommentRef, Option<&str>)>> = HashMap::new();
     for (at_thread, thread) in threads.iter().enumerate() {
         let first = &comments[thread.first];
@@ -485,17 +485,13 @@ pub fn attach(rows: &mut Rows, files: &[ChangedFile], code: &Code, cards: &Cards
             .or_default()
             .push((CommentRef::Thread(at_thread), None));
     }
-    // A local review's drafts and a line's answers also go by section, since a staged and
+    // A local review's own comments and a line's answers also go by section, since a staged and
     // an unstaged change may have the same line.
     let mut by_section: HashMap<LineOf, Vec<SectionCard>> = HashMap::new();
-    for draft in drafts
-        .drafts
-        .iter()
-        .filter(|draft| fitting.contains(&draft.id))
-    {
-        let line = (draft.path.as_str(), draft.old_side, draft.line);
-        let card = (CommentRef::Draft(draft.id), Some(draft.text.as_str()));
-        match draft.section {
+    for own in own.comments.iter().filter(|own| fitting.contains(&own.id)) {
+        let line = (own.path.as_str(), own.old_side, own.line);
+        let card = (CommentRef::Own(own.id), Some(own.text.as_str()));
+        match own.section {
             Some(kind) => by_section
                 .entry(line)
                 .or_default()
@@ -503,7 +499,7 @@ pub fn attach(rows: &mut Rows, files: &[ChangedFile], code: &Code, cards: &Cards
             None => by_line.entry(line).or_default().push(card),
         }
     }
-    for asked in answers.iter().filter(|asked| asked.draft.is_none()) {
+    for asked in answers.iter().filter(|asked| asked.own.is_none()) {
         let target = &asked.target;
         by_section
             .entry((target.path.as_str(), target.old_side, target.line))
@@ -515,7 +511,7 @@ pub fn attach(rows: &mut Rows, files: &[ChangedFile], code: &Code, cards: &Cards
             ));
     }
     let composing = match cards.composing {
-        Some((Purpose::Ask(target) | Purpose::NewDraft(target), _)) => Some(target),
+        Some((Purpose::Ask(target) | Purpose::Comment(target), _)) => Some(target),
         _ => None,
     };
     if let Some(target) = composing
@@ -569,11 +565,10 @@ pub fn attach(rows: &mut Rows, files: &[ChangedFile], code: &Code, cards: &Cards
             }
         }
     }
-    let outdated = |at: usize| -> Vec<&Draft> {
-        drafts
-            .drafts
+    let outdated = |at: usize| -> Vec<&OwnComment> {
+        own.comments
             .iter()
-            .filter(|draft| draft.path == files[at].path && !fitting.contains(&draft.id))
+            .filter(|own| own.path == files[at].path && !fitting.contains(&own.id))
             .collect()
     };
 
@@ -612,8 +607,8 @@ pub fn attach(rows: &mut Rows, files: &[ChangedFile], code: &Code, cards: &Cards
             });
         }
         push_lines(rows, reference, &outdated, old_side);
-        if let CommentRef::Draft(id) = reference
-            && let Some(asked) = answers.iter().find(|asked| asked.draft == Some(id))
+        if let CommentRef::Own(id) = reference
+            && let Some(asked) = answers.iter().find(|asked| asked.own == Some(id))
         {
             push_lines(rows, CommentRef::Answer(asked.id), &None, old_side);
         }
@@ -622,18 +617,13 @@ pub fn attach(rows: &mut Rows, files: &[ChangedFile], code: &Code, cards: &Cards
     let mut moved = Vec::with_capacity(old_rows.len());
     if tree {
         let in_review: HashSet<&str> = files.iter().map(|file| file.path.as_str()).collect();
-        for draft in drafts
-            .drafts
+        for own in own
+            .comments
             .iter()
-            .filter(|draft| !in_review.contains(draft.path.as_str()))
+            .filter(|own| !in_review.contains(own.path.as_str()))
         {
-            let note = format!("outdated, {}", draft.label());
-            push_card(
-                &mut rows.rows,
-                CommentRef::Draft(draft.id),
-                Some(note),
-                None,
-            );
+            let note = format!("outdated, {}", own.label());
+            push_card(&mut rows.rows, CommentRef::Own(own.id), Some(note), None);
         }
     }
     for (index, row) in old_rows.into_iter().enumerate() {
@@ -644,10 +634,10 @@ pub fn attach(rows: &mut Rows, files: &[ChangedFile], code: &Code, cards: &Cards
         };
         rows.rows.push(row);
         if let Some(at) = header {
-            for draft in outdated(at) {
+            for own in outdated(at) {
                 push_card(
                     &mut rows.rows,
-                    CommentRef::Draft(draft.id),
+                    CommentRef::Own(own.id),
                     Some("outdated".into()),
                     None,
                 );
@@ -709,7 +699,7 @@ mod tests {
         let cards = Cards {
             comments: &comments,
             threads: &threads,
-            drafts: &Drafts::default(),
+            own: &OwnComments::default(),
             answers: &[],
             agent: "codex",
             composing: None,

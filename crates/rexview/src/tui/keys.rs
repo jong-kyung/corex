@@ -115,7 +115,7 @@ impl Action {
             Action::Ask => ("ask", &["a"], "ask the agent about the cursor's line"),
             Action::SwitchSide => ("switch_side", &["s"], "move the cursor to the other side"),
             Action::Comment => ("comment", &["c"], "comment on the cursor's line"),
-            Action::DeleteComment => ("delete_comment", &["d"], "delete the draft or answer"),
+            Action::DeleteComment => ("delete_comment", &["d"], "delete the comment or answer"),
             Action::SubmitReview => (
                 "submit_review",
                 &["S"],
