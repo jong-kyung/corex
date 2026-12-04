@@ -71,7 +71,7 @@ impl Composer {
     #[cfg(test)]
     pub fn target(&self) -> Option<&Target> {
         match &self.purpose {
-            Purpose::Ask(target) | Purpose::NewDraft(target, _) => Some(target),
+            Purpose::Ask(target) | Purpose::NewDraft(target) => Some(target),
             Purpose::EditDraft(_) | Purpose::ReviewBody(_) => None,
         }
     }
@@ -81,8 +81,7 @@ impl Composer {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Purpose {
     Ask(Target),
-    /// A draft on a line, or on the lines from the second target to the first.
-    NewDraft(Target, Option<Target>),
+    NewDraft(Target),
     EditDraft(u64),
     /// The summary of a review, which may be empty.
     ReviewBody(ReviewEvent),
@@ -917,14 +916,14 @@ impl App {
     }
 
     /// Moves the cursor by `delta` rows, keeping a margin toward the edge it moves to.
-    fn step_cursor(&mut self, mut delta: isize) {
+    fn step_cursor(&mut self, delta: isize) {
         let next = self.snap(
             self.cursor
                 .saturating_add_signed(delta)
                 .min(self.last_row()),
             delta > 0,
         );
-        delta = next as isize - self.cursor as isize;
+        let delta = next as isize - self.cursor as isize;
         self.cursor = next;
         let (page, margin) = (self.page(), self.margin());
         if delta < 0 && self.cursor < self.scroll + margin {
@@ -1436,7 +1435,7 @@ impl App {
         }
         match purpose {
             Purpose::Ask(target) => self.ask_about(target, None, text),
-            Purpose::NewDraft(target, start) => {
+            Purpose::NewDraft(target) => {
                 let section = self
                     .state
                     .pull_request
@@ -1447,8 +1446,8 @@ impl App {
                     path: target.path,
                     line: target.line,
                     old_side: target.old_side,
-                    start_line: start.as_ref().map(|start| start.line),
-                    start_old_side: start.is_some_and(|start| start.old_side),
+                    start_line: None,
+                    start_old_side: false,
                     text: Some(target.text),
                     body: text,
                     section,
@@ -1876,7 +1875,6 @@ impl App {
             Action::ToggleCollapse => self.toggle_fold(),
             Action::Refresh => {
                 self.refresh = true;
-                // An agent's walkthrough is written again too, about the same changes or not.
                 self.regenerate = self.may_regenerate();
             }
             Action::Ask => {
@@ -1922,7 +1920,7 @@ impl App {
             Action::Comment => {
                 if let Some(target) = self.target_at(self.cursor, self.cursor_old) {
                     let title = format!("Comment on {}", target.label());
-                    self.open_composer(Purpose::NewDraft(target, None), title, String::new());
+                    self.open_composer(Purpose::NewDraft(target), title, String::new());
                 }
             }
             Action::SendComment => match self.draft_at_cursor() {

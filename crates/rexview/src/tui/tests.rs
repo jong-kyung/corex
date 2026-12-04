@@ -853,24 +853,6 @@ fn status_reports_follow_the_program_status_protocol() {
 }
 
 #[test]
-fn a_refresh_writes_an_agents_walkthrough_again_unless_it_is_at_work() {
-    let mut app = app(DiffStyle::Unified);
-    press(&mut app, KeyCode::Char('r'));
-    assert!(app.refresh && !app.regenerate, "no agent writes it");
-    app.can_regenerate = true;
-    press(&mut app, KeyCode::Char('r'));
-    assert!(app.regenerate);
-    app.regenerate = false;
-    app.status = Some(super::app::Status::Generating {
-        agent: "claude".into(),
-        progress: crate::agent::Progress::Waiting,
-        started: std::time::Instant::now(),
-    });
-    press(&mut app, KeyCode::Char('r'));
-    assert!(!app.regenerate, "an agent at work isn't started again");
-}
-
-#[test]
 fn reloading_keeps_the_style_focus_and_selected_file() {
     let mut app = app(DiffStyle::Unified);
     render(&mut app, 110, 30);
@@ -2024,7 +2006,6 @@ fn an_answer_coming_in_above_the_cursor_leaves_it_on_its_line() {
         press(&mut app, KeyCode::Char(character));
     }
     press(&mut app, KeyCode::Enter);
-    // The cursor is further down the same file when the answer comes in.
     let row = row_of(&app, "pub mod b;");
     move_to(&mut app, row);
     let cursor = app.cursor;

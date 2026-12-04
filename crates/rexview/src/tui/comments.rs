@@ -704,7 +704,7 @@ pub fn attach(rows: &mut Rows, files: &[ChangedFile], code: &Code, cards: &Cards
             ));
     }
     let (composing, editing) = match cards.composing {
-        Some((Purpose::Ask(target) | Purpose::NewDraft(target, _), _)) => (Some(target), None),
+        Some((Purpose::Ask(target) | Purpose::NewDraft(target), _)) => (Some(target), None),
         Some((Purpose::EditDraft(id), _)) => (None, Some(*id)),
         _ => (None, None),
     };

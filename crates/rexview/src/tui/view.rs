@@ -1269,7 +1269,6 @@ fn draw_hints(frame: &mut Frame, app: &App, area: Rect) {
     };
     let (before, after) = hints.split_at(hints.len().saturating_sub(2));
     for (actions, name) in before.iter().chain(send).chain(ask).chain(after) {
-        // The other side is a split diff's.
         if actions.contains(&Action::SwitchSide) && app.style != DiffStyle::Split {
             continue;
         }
