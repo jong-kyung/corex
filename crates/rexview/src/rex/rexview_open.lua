@@ -156,7 +156,7 @@ return function(settings)
   local key = settings.key
   if key == nil then key = "shift+cmd+r" end
   local opts = {
-    placement = settings.placement or "zoomed",
+    placement = settings.placement or "split",
     direction = settings.direction or "right",
     args = settings.args or {},
   }

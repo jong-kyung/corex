@@ -5,7 +5,7 @@
 -- rexview_open.lua, which "rexview install" writes anew each time.
 local settings = {
   -- key = "shift+cmd+r",    -- the key that opens and closes rexview, or false for none
-  -- placement = "zoomed",   -- zoomed, split, overlay, or tab
+  -- placement = "split",    -- split, zoomed, overlay, or tab
   -- direction = "right",    -- of a split: right or down
   -- args = { "--agent", "pi" }, -- arguments rexview always starts with
 }
