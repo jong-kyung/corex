@@ -44,7 +44,7 @@ use tokio::sync::{Notify, oneshot};
 pub use rows::DiffStyle;
 
 use self::app::App;
-use self::comments::{Draft, Drafts};
+use self::comments::Draft;
 use crate::agent::{Agent, Progress, Settings};
 use crate::ask::Asking;
 use crate::config::Config;
@@ -140,10 +140,6 @@ pub async fn run(
                     own,
                     from: from_block,
                 });
-            if let Some(pull_request) = &app.state.pull_request {
-                let url = pull_request.reference.url();
-                app.set_drafts(Drafts::load(Drafts::default_store(), &url));
-            }
             app.agent = settings.label();
             let mut session = Session {
                 watcher,
@@ -410,7 +406,7 @@ impl Session {
                 None
             }
             Err(error) => {
-                app.send_failed(send, error.clone());
+                app.send_failed(send, &drafts, error.clone());
                 Some(error)
             }
         }
@@ -520,20 +516,20 @@ async fn event_loop(
     let reviewed = review(terminal, &mut app, &mut session).await;
     // A mark GitHub refuses after the reviewer quit is still undone, so it isn't saved.
     let mut failed = session.settle_viewed(&mut app).await;
-    // Drafts GitHub took are cleared before quitting, so they aren't sent again.
+    // A comment still on its way is waited for, and one GitHub refuses is printed, as
+    // it would be gone otherwise.
     if let Some(error) = session.take_sent(&mut app, true).await {
-        failed.push(format!(
-            "Could not send to GitHub: {error}. Your drafts are still saved."
-        ));
+        failed.push(match &app.composer {
+            Some(composer) if matches!(composer.purpose, app::Purpose::NewDraft(_)) => format!(
+                "Could not send to GitHub: {error}. The comment was:\n{}",
+                composer.text
+            ),
+            _ => format!("Could not send to GitHub: {error}."),
+        });
     }
     // A review's own comments are gone once rexview quits, so the reviewer learns whether
     // those on their way got to the agent.
     failed.extend(session.settle_delivery(&mut app));
-    if let Some(problem) = app.drafts.retry_save() {
-        failed.push(format!(
-            "Your drafts couldn't be saved, so check them before sending any again: {problem}"
-        ));
-    }
     // Quitting stops the agent, which the terminal hears about as an interruption.
     if session.generation.is_some() {
         report("idle", "Walkthrough stopped");
@@ -565,18 +561,14 @@ async fn review(
             app.update(update);
         }
         if session.sending.is_none()
-            && let Some(send) = app.send.take()
+            && let Some(send) = app.send.pop_front()
             && let Some(pull_request) = app.state.pull_request.clone()
         {
             let root = app.state.root.clone();
-            let ids = match &send {
-                app::Send::Comment(id) => std::slice::from_ref(id),
-                app::Send::Review { drafts, .. } => drafts.as_slice(),
+            let drafts: Vec<Draft> = match &send {
+                app::Send::Comment(id) => app.drafts.get(*id).cloned().into_iter().collect(),
+                app::Send::Review { .. } => Vec::new(),
             };
-            let drafts: Vec<Draft> = ids
-                .iter()
-                .filter_map(|id| app.drafts.get(*id).cloned())
-                .collect();
             let comments: Vec<NewComment> = drafts.iter().map(Draft::comment).collect();
             let job = send.clone();
             let (sender, result) = oneshot::channel();
@@ -623,14 +615,6 @@ async fn review(
             match &session.config_path {
                 Some(config_path) => open_settings(terminal, app, config_path)?,
                 None => app.notice = Some("Settings need HOME to be set.".to_owned()),
-            }
-        }
-        if let Some(id) = app.external_edit.take()
-            && let Some(draft) = app.drafts.get(id)
-        {
-            match edit_externally(terminal, &draft.body) {
-                Ok(text) => app.finish_input(app::Purpose::EditDraft(id), text),
-                Err(error) => app.notice = Some(format!("Could not edit the draft: {error:#}")),
             }
         }
         if let Some(pull_request) = &app.state.pull_request {
@@ -692,11 +676,10 @@ async fn review(
         drawn?;
         let startable = !app.to_ask.is_empty()
             || refreshable
-            || app.external_edit.is_some()
             || app.open_settings
             || (session.delivering.is_none() && app.to_send.is_some())
             || (session.sending.is_none()
-                && app.send.is_some()
+                && !app.send.is_empty()
                 && app.state.pull_request.is_some());
         if startable {
             continue;
@@ -844,13 +827,6 @@ fn release_input() -> std::io::Result<()> {
     )
 }
 
-/// Hands the terminal to `$VISUAL` or `$EDITOR` to edit `text`, and takes it back.
-fn edit_externally(screen: &mut DefaultTerminal, text: &str) -> Result<String> {
-    let scratch = draft_file(text)?;
-    away(screen, || crate::editor::edit(scratch.path()))??;
-    Ok(std::fs::read_to_string(scratch.path())?)
-}
-
 fn open_settings(terminal: &mut DefaultTerminal, app: &mut App, path: &Path) -> Result<()> {
     let opened = match &app.in_rex {
         Some(_) => crate::rex::open_settings(path),
@@ -893,18 +869,6 @@ fn away<T>(screen: &mut DefaultTerminal, run: impl FnOnce() -> T) -> Result<T> {
     screen.swap_buffers();
     screen.swap_buffers();
     Ok(ran)
-}
-
-/// A file holding `text` for the editor, made under a name nobody can guess or have
-/// made first, and removed when dropped.
-fn draft_file(text: &str) -> Result<tempfile::NamedTempFile> {
-    let mut file = tempfile::Builder::new()
-        .prefix("rexview-draft-")
-        .suffix(".md")
-        .tempfile()?;
-    file.write_all(text.as_bytes())?;
-    file.flush()?;
-    Ok(file)
 }
 
 /// Starts an agent on the review, handing it `previous` to update.

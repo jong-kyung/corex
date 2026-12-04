@@ -1374,7 +1374,7 @@ fn review_threads_show_under_their_line() {
 }
 
 #[test]
-fn drafts_are_written_edited_asked_about_and_deleted() {
+fn a_pull_requests_comment_goes_to_github_on_enter_and_comes_back_when_refused() {
     let mut app = pull_request_app(Vec::new());
     render(&mut app, 110, 40);
     let hello = app
@@ -1395,28 +1395,69 @@ fn drafts_are_written_edited_asked_about_and_deleted() {
         press(&mut app, KeyCode::Char(character));
     }
     press(&mut app, KeyCode::Enter);
+    assert_eq!(app.send, [super::app::Send::Comment(1)]);
     let screen = render(&mut app, 110, 40);
     assert!(
-        screen.contains("┃ Git user · draft") && screen.contains("┃ Why louder?"),
+        screen.contains("┃ Git user · sending") && screen.contains("┃ Why louder?"),
         "{screen}"
     );
-    assert_eq!(app.drafts.drafts[0].line, 2);
+    // One written meanwhile goes after it.
+    move_to(&mut app, hello);
+    press(&mut app, KeyCode::Char('c'));
+    press(&mut app, KeyCode::Char('x'));
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(
+        app.send,
+        [super::app::Send::Comment(1), super::app::Send::Comment(2)]
+    );
+    app.send.pop_back();
+    app.drafts.remove(2);
 
-    // On the draft, e edits it with its text.
-    move_to(&mut app, hello + 1);
-    press(&mut app, KeyCode::Char('e'));
-    assert_eq!(app.composer.as_ref().unwrap().text, "Why louder?");
-    for character in " Users?".chars() {
+    // GitHub refuses, so the text is written under its line again, to send once more.
+    let send = app.send.pop_front().unwrap();
+    let went = app.drafts.drafts.clone();
+    app.send_failed(send, &went, "HTTP 502".into());
+    assert!(app.drafts.drafts.is_empty());
+    let composer = app.composer.as_ref().unwrap();
+    assert_eq!(
+        (composer.title.as_str(), composer.text.as_str()),
+        ("Comment on src/main.rs:2", "Why louder?")
+    );
+    press(&mut app, KeyCode::Enter);
+    let send = app.send.pop_front().unwrap();
+    let went = app.drafts.drafts.clone();
+    app.sent(send, &went);
+    assert!(app.drafts.drafts.is_empty() && app.refresh);
+    assert_eq!(app.notice.as_deref(), Some("Comment sent."));
+}
+
+#[test]
+fn local_drafts_are_asked_about_and_deleted() {
+    let mut app = app(DiffStyle::Unified);
+    app.agent = "claude".into();
+    render(&mut app, 110, 40);
+    move_on(&mut app, SectionKind::Unstaged, "    println!(\"hello\");");
+    press(&mut app, KeyCode::Char('c'));
+    for character in "Why louder?".chars() {
         press(&mut app, KeyCode::Char(character));
     }
     press(&mut app, KeyCode::Enter);
-    assert_eq!(app.drafts.drafts[0].body, "Why louder? Users?");
+    assert!(
+        app.send.is_empty(),
+        "a local review sends nothing to GitHub"
+    );
+    let card = app
+        .rows
+        .rows
+        .iter()
+        .position(|row| matches!(row, Row::Comment { .. }))
+        .unwrap();
+    move_to(&mut app, card);
 
     // a asks the agent the draft as it is, and the answer goes under the draft.
-    app.agent = "claude".into();
     press(&mut app, KeyCode::Char('a'));
     assert!(app.composer.is_none() && !app.to_ask.is_empty());
-    assert_eq!(app.answers[0].question, "Why louder? Users?");
+    assert_eq!(app.answers[0].question, "Why louder?");
     assert_eq!(app.answers[0].draft, Some(app.drafts.drafts[0].id));
     let id = app.answers[0].id;
     app.answer(id, Ok("Users asked for it.".into()));
@@ -1426,10 +1467,7 @@ fn drafts_are_written_edited_asked_about_and_deleted() {
         .iter()
         .position(|line| line.contains("· draft"))
         .unwrap();
-    assert!(
-        lines[draft + 1].contains("┃ Why louder? Users?"),
-        "{screen}"
-    );
+    assert!(lines[draft + 1].contains("┃ Why louder?"), "{screen}");
     assert!(lines[draft + 2].contains("┃ ◆ claude"), "{screen}");
     assert!(
         lines[draft + 3].contains("┃ Users asked for it."),
@@ -1443,140 +1481,49 @@ fn drafts_are_written_edited_asked_about_and_deleted() {
     assert!(!screen.contains("· draft") && !screen.contains("Users asked"));
 }
 
-fn draft(path: &str, line: u32, text: Option<&str>, body: &str) -> super::comments::Draft {
-    super::comments::Draft {
-        id: 0,
-        path: path.into(),
-        line,
-        old_side: false,
-        start_line: None,
-        start_old_side: false,
-        text: text.map(str::to_owned),
-        body: body.into(),
-        section: None,
-    }
-}
-
 #[test]
-fn drafts_off_their_line_or_file_stay_within_reach() {
-    let mut app = pull_request_app(Vec::new());
-    let mut drafts = super::comments::Drafts::in_memory();
-    // Line 2 of src/main.rs is `println!("hello");` now, so the first draft still fits
-    // and the second was written on code that has moved.
-    drafts.add(draft(
-        "src/main.rs",
-        2,
-        Some("    println!(\"hello\");"),
-        "Fits",
-    ));
-    drafts.add(draft(
-        "src/main.rs",
-        2,
-        Some("    println!(\"hi\");"),
-        "Moved",
-    ));
-    drafts.add(draft("gone.rs", 3, None, "File left"));
-    app.set_drafts(drafts);
+fn a_local_draft_whose_line_changed_stays_within_reach() {
+    let mut app = app(DiffStyle::Unified);
+    app.agent = "claude".into();
+    render(&mut app, 110, 40);
+    move_on(&mut app, SectionKind::Unstaged, "pub mod c;");
+    press(&mut app, KeyCode::Char('c'));
+    press(&mut app, KeyCode::Char('x'));
+    press(&mut app, KeyCode::Enter);
+    let mut changed = review();
+    changed.files[1].sections[1].patch = "@@ -1 +1,2 @@\n pub mod b;\n+pub mod z;\n".into();
+    app.reload(changed);
     let screen = render(&mut app, 110, 40);
     let lines: Vec<&str> = screen.lines().collect();
-    let hello = lines
+    let card = lines
         .iter()
-        .position(|line| line.contains("+    println!(\"hello\")"))
-        .unwrap();
-    assert!(
-        lines[hello + 1].contains("· draft") && lines[hello + 2].contains("┃ Fits"),
-        "{screen}"
-    );
-    let header = lines
-        .iter()
-        .position(|line| line.contains("▾ src/main.rs"))
-        .unwrap();
-    assert!(
-        lines[header + 1].contains("· draft  (outdated)") && lines[header + 2].contains("┃ Moved"),
-        "{screen}"
-    );
-    assert!(
-        lines[1].contains("· draft  (outdated, gone.rs:3)") && lines[2].contains("┃ File left"),
-        "{screen}"
-    );
+        .position(|line| line.contains("· draft  (outdated)"))
+        .unwrap_or_else(|| panic!("{screen}"));
+    assert!(lines[card + 1].contains("┃ x"), "{screen}");
 
     // An outdated draft can't be asked about, since its line is gone, but it can go.
-    move_to(&mut app, 0);
-    assert!(matches!(app.rows.rows[0], super::rows::Row::Comment { .. }));
+    let row = app
+        .rows
+        .rows
+        .iter()
+        .position(|row| matches!(row, Row::Comment { outdated: true, .. }))
+        .unwrap();
+    move_to(&mut app, row);
     press(&mut app, KeyCode::Char('a'));
     assert!(app.to_ask.is_empty(), "nothing to ask about");
     press(&mut app, KeyCode::Char('d'));
-    assert_eq!(app.drafts.drafts.len(), 2);
+    assert!(app.drafts.drafts.is_empty());
 }
 
 #[test]
-fn a_viewed_file_hides_its_drafts_without_calling_them_outdated() {
-    let mut app = pull_request_app(Vec::new());
-    let mut drafts = super::comments::Drafts::in_memory();
-    drafts.add(draft(
-        "src/main.rs",
-        2,
-        Some("    println!(\"hello\");"),
-        "Fits",
-    ));
-    drafts.add(draft("src/main.rs", 900, None, "Gone"));
-    app.set_drafts(drafts);
-    render(&mut app, 110, 40);
-    let header = app
-        .rows
-        .rows
-        .iter()
-        .position(|row| matches!(row, super::rows::Row::File(2)))
-        .unwrap();
-    move_to(&mut app, header);
-    press(&mut app, KeyCode::Char('v'));
-    let screen = render(&mut app, 110, 40);
-    assert!(screen.contains("▸ src/main.rs"), "{screen}");
-    assert!(
-        !screen.contains("Fits"),
-        "a draft that fits hides with its file:\n{screen}"
-    );
-    assert!(
-        screen.contains("· draft  (outdated)") && screen.contains("┃ Gone"),
-        "one whose line is gone still shows"
-    );
-}
-
-#[test]
-fn the_draft_file_follows_no_link_made_first() {
-    let victim = tempfile::NamedTempFile::new().unwrap();
-    let guess = std::env::temp_dir().join(format!("rexview-draft-{}.md", std::process::id()));
-    let _ = std::fs::remove_file(&guess);
-    std::os::unix::fs::symlink(victim.path(), &guess).unwrap();
-    let file = super::draft_file("Why?").unwrap();
-    assert_ne!(file.path(), guess);
-    assert_eq!(std::fs::read_to_string(file.path()).unwrap(), "Why?");
-    assert_eq!(
-        std::fs::read_to_string(victim.path()).unwrap(),
-        "",
-        "the linked file is untouched"
-    );
-    std::fs::remove_file(guess).unwrap();
-}
-
-#[test]
-fn a_review_is_chosen_and_sends_the_drafts_that_fit() {
+fn a_review_is_chosen_and_sent_with_its_summary() {
     use rexview_core::repo::pull_request::ReviewEvent;
     let mut app = pull_request_app(Vec::new());
-    let mut drafts = super::comments::Drafts::in_memory();
-    drafts.add(draft(
-        "src/main.rs",
-        2,
-        Some("    println!(\"hello\");"),
-        "Fits",
-    ));
-    drafts.add(draft("src/main.rs", 900, None, "Gone"));
-    app.set_drafts(drafts);
     render(&mut app, 110, 40);
     press(&mut app, KeyCode::Char('S'));
     let screen = render(&mut app, 110, 40);
     assert!(
-        screen.contains("Submit a review with 1 comment") && screen.contains("r Request changes"),
+        screen.contains("Submit a review") && screen.contains("r Request changes"),
         "{screen}"
     );
     press(&mut app, KeyCode::Char('r'));
@@ -1585,124 +1532,20 @@ fn a_review_is_chosen_and_sends_the_drafts_that_fit() {
     press(&mut app, KeyCode::Enter);
     assert_eq!(
         app.send,
-        Some(super::app::Send::Review {
+        [super::app::Send::Review {
             event: ReviewEvent::RequestChanges,
             body: String::new(),
-            drafts: vec![1]
-        })
+        }]
     );
-
-    // GitHub took it: the sent draft goes, the outdated one stays, and a refresh comes.
-    let send = app.send.take().unwrap();
-    let sent = vec![app.drafts.get(1).unwrap().clone()];
-    app.sent(send, &sent);
-    assert_eq!(app.drafts.drafts.len(), 1);
+    let send = app.send.pop_front().unwrap();
+    app.sent(send, &[]);
     assert!(app.refresh);
-    assert_eq!(
-        app.notice.as_deref(),
-        Some("Review submitted. 1 draft wasn't sent.")
-    );
-}
-
-#[test]
-fn one_draft_goes_out_as_a_comment_now() {
-    let mut app = pull_request_app(Vec::new());
-    let mut drafts = super::comments::Drafts::in_memory();
-    drafts.add(draft(
-        "src/main.rs",
-        2,
-        Some("    println!(\"hello\");"),
-        "Now",
-    ));
-    drafts.add(draft("src/main.rs", 900, None, "Gone"));
-    app.set_drafts(drafts);
-    render(&mut app, 110, 40);
-    let card = |app: &App, id: u64| {
-        app.rows
-            .rows
-            .iter()
-            .position(|row| matches!(row, super::rows::Row::Comment { reference: super::comments::CommentRef::Draft(at), .. } if *at == id))
-            .unwrap()
-    };
-    let outdated = card(&app, 2);
-    move_to(&mut app, outdated);
-    press(&mut app, KeyCode::Char('P'));
-    assert!(app.send.is_none(), "an outdated draft can't go");
-    let fits = card(&app, 1);
-    move_to(&mut app, fits);
-    press(&mut app, KeyCode::Char('P'));
-    assert_eq!(app.send, Some(super::app::Send::Comment(1)));
-}
-
-#[test]
-fn a_draft_changed_while_it_is_sent_stays() {
-    let mut app = pull_request_app(Vec::new());
-    let mut drafts = super::comments::Drafts::in_memory();
-    drafts.add(draft(
-        "src/main.rs",
-        2,
-        Some("    println!(\"hello\");"),
-        "First",
-    ));
-    drafts.add(draft("src/main.rs", 3, Some("    run();"), "Second"));
-    app.set_drafts(drafts);
-    let sent = app.drafts.drafts.clone();
-    // One is edited, and the other deleted and written anew under its id.
-    app.drafts.edit(1, "Edited".into());
-    app.drafts.remove(2);
-    app.drafts
-        .add(draft("src/main.rs", 3, Some("    run();"), "New"));
-    assert_eq!(
-        app.drafts.get(2).map(|draft| draft.body.as_str()),
-        Some("New")
-    );
-    let review = super::app::Send::Review {
-        event: rexview_core::repo::pull_request::ReviewEvent::Comment,
-        body: String::new(),
-        drafts: vec![1, 2],
-    };
-    app.sent(review, &sent);
-    let bodies: Vec<&str> = app
-        .drafts
-        .drafts
-        .iter()
-        .map(|draft| draft.body.as_str())
-        .collect();
-    assert_eq!(bodies, ["Edited", "New"]);
-}
-
-#[test]
-fn a_range_whose_first_line_left_its_hunk_is_not_sent() {
-    let mut app = pull_request_app(Vec::new());
-    let mut drafts = super::comments::Drafts::in_memory();
-    let range = |start: u32, body: &str| super::comments::Draft {
-        start_line: Some(start),
-        ..draft("src/main.rs", 3, Some("    run();"), body)
-    };
-    drafts.add(range(2, "Fits"));
-    drafts.add(range(41, "Starts in another hunk"));
-    drafts.add(range(30, "Starts on no line"));
-    app.set_drafts(drafts);
-    render(&mut app, 110, 40);
-    press(&mut app, KeyCode::Char('S'));
-    let screen = render(&mut app, 110, 40);
-    assert!(
-        screen.contains("Submit a review with 1 comment"),
-        "{screen}"
-    );
+    assert_eq!(app.notice.as_deref(), Some("Review submitted."));
 }
 
 #[test]
 fn a_review_github_refused_keeps_its_summary() {
     let mut app = pull_request_app(Vec::new());
-    let mut drafts = super::comments::Drafts::in_memory();
-    drafts.add(draft(
-        "src/main.rs",
-        2,
-        Some("    println!(\"hello\");"),
-        "Fits",
-    ));
-    app.set_drafts(drafts);
     render(&mut app, 110, 40);
     press(&mut app, KeyCode::Char('S'));
     press(&mut app, KeyCode::Char('c'));
@@ -1710,82 +1553,11 @@ fn a_review_github_refused_keeps_its_summary() {
         press(&mut app, KeyCode::Char(character));
     }
     press(&mut app, KeyCode::Enter);
-    let send = app.send.take().unwrap();
-    app.send_failed(send, "HTTP 502".into());
+    let send = app.send.pop_front().unwrap();
+    app.send_failed(send, &[], "HTTP 502".into());
     press(&mut app, KeyCode::Char('S'));
     press(&mut app, KeyCode::Char('c'));
     assert_eq!(app.composer.as_ref().unwrap().text, "Looks off");
-}
-
-#[test]
-fn a_range_across_the_sides_of_one_line_number_fits() {
-    let mut app = pull_request_app(Vec::new());
-    let mut drafts = super::comments::Drafts::in_memory();
-    // From the deleted line 2 to the added line 2, written on the added one.
-    drafts.add(super::comments::Draft {
-        start_line: Some(2),
-        start_old_side: true,
-        ..draft("src/main.rs", 2, Some("    println!(\"hello\");"), "Both")
-    });
-    app.set_drafts(drafts);
-    render(&mut app, 110, 40);
-    press(&mut app, KeyCode::Char('S'));
-    let screen = render(&mut app, 110, 40);
-    assert!(
-        screen.contains("Submit a review with 1 comment"),
-        "{screen}"
-    );
-}
-
-#[test]
-fn the_bottom_line_says_when_drafts_cant_be_saved() {
-    let directory = tempfile::TempDir::new().unwrap();
-    let store = directory.path().join("drafts.json");
-    std::fs::write(&store, "{ not json").unwrap();
-    let mut app = pull_request_app(Vec::new());
-    app.set_drafts(super::comments::Drafts::load(
-        Some(store),
-        "https://github.com/o/r/pull/7",
-    ));
-    let screen = render(&mut app, 200, 30);
-    assert!(screen.contains("rexview can't read"), "{screen}");
-}
-
-#[test]
-fn a_range_whose_first_line_left_its_hunk_shows_once_as_outdated() {
-    let mut app = pull_request_app(Vec::new());
-    let mut drafts = super::comments::Drafts::in_memory();
-    drafts.add(super::comments::Draft {
-        start_line: Some(41),
-        ..draft("src/main.rs", 3, Some("    run();"), "Across hunks")
-    });
-    app.set_drafts(drafts);
-    render(&mut app, 110, 40);
-    let cards: Vec<bool> = app
-        .rows
-        .rows
-        .iter()
-        .filter_map(|row| match row {
-            super::rows::Row::Comment {
-                reference: super::comments::CommentRef::Draft(_),
-                outdated,
-                text,
-                ..
-            } if text.contains("Across hunks") => Some(*outdated),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(cards, [true], "once, as outdated");
-    // So P, on the only card, refuses it as S does.
-    let card = app
-        .rows
-        .rows
-        .iter()
-        .position(|row| matches!(row, super::rows::Row::Comment { text, .. } if text.contains("Across hunks")))
-        .unwrap();
-    move_to(&mut app, card);
-    press(&mut app, KeyCode::Char('P'));
-    assert!(app.send.is_none());
 }
 
 /// A walkthrough whose second stop has prose taller than a short screen.
@@ -2131,11 +1903,6 @@ fn a_local_review_takes_comments_and_sends_them_to_an_agent() {
         })
         .unwrap();
     move_to(&mut app, card);
-    press(&mut app, KeyCode::Char('P'));
-    assert_eq!(
-        app.notice.as_deref(),
-        Some("Comments go to GitHub only on a pull request. m sends them to the agent.")
-    );
     press(&mut app, KeyCode::Char('S'));
     assert_eq!(
         app.notice.as_deref(),
@@ -2468,29 +2235,6 @@ fn text_is_written_under_its_line_in_its_half() {
 
     press(&mut app, KeyCode::Enter);
     assert_eq!(app.drafts.drafts[0].body, "one \ntwo\nthree");
-
-    // e edits the draft in its place, and esc leaves it as it was.
-    let card = app
-        .rows
-        .rows
-        .iter()
-        .position(|row| matches!(row, Row::Comment { .. }))
-        .unwrap();
-    move_to(&mut app, card);
-    press(&mut app, KeyCode::Char('e'));
-    let screen = render(&mut app, 110, 40);
-    assert!(
-        !screen.contains("· draft") && screen.contains("┃ Jong"),
-        "{screen}"
-    );
-    assert_eq!(app.cursor, card);
-    press(&mut app, KeyCode::Esc);
-    let screen = render(&mut app, 110, 40);
-    assert!(
-        screen.contains("┃ Jong · draft") && screen.contains("┃ one "),
-        "{screen}"
-    );
-    assert_eq!(app.cursor, card);
 }
 
 #[test]

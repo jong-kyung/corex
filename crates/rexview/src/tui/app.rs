@@ -1,6 +1,6 @@
 //! Review state and input handling, kept apart from drawing so it can be tested.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::time::Instant;
 
 use ratatui::crossterm::event::{
@@ -67,12 +67,12 @@ pub struct Composer {
 }
 
 impl Composer {
-    /// The line the text is about, unless it edits a draft.
+    /// The line the text is about, unless it is a review's summary.
     #[cfg(test)]
     pub fn target(&self) -> Option<&Target> {
         match &self.purpose {
             Purpose::Ask(target) | Purpose::NewDraft(target) => Some(target),
-            Purpose::EditDraft(_) | Purpose::ReviewBody(_) => None,
+            Purpose::ReviewBody(_) => None,
         }
     }
 }
@@ -82,7 +82,6 @@ impl Composer {
 pub enum Purpose {
     Ask(Target),
     NewDraft(Target),
-    EditDraft(u64),
     /// The summary of a review, which may be empty.
     ReviewBody(ReviewEvent),
 }
@@ -135,13 +134,11 @@ pub const UNNAMED_AUTHOR: &str = "Git user";
 /// Something to send to GitHub, which the event loop sends.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Send {
-    /// One draft as a comment now.
+    /// A comment, by its draft's id.
     Comment(u64),
-    /// A review with every draft that fits its line, by id.
     Review {
         event: ReviewEvent,
         body: String,
-        drafts: Vec<u64>,
     },
 }
 
@@ -243,15 +240,14 @@ pub struct App {
     pub threads: Vec<Thread>,
     pub drafts: Drafts,
     /// A draft to edit in `$EDITOR`, which the event loop opens.
-    pub external_edit: Option<u64>,
     pub open_settings: bool,
     pub notice: Option<String>,
     /// That a newer rexview is out, and how to get it.
     pub upgrade: Option<String>,
     pub chooser: Option<Choice>,
-    /// What to send to GitHub, whether something is on its way, and why the last
+    /// What to send to GitHub in turn, whether something is on its way, and why the last
     /// sending failed.
-    pub send: Option<Send>,
+    pub send: VecDeque<Send>,
     pub sending: bool,
     pub send_error: Option<String>,
     /// The summary of a review GitHub refused, to start the next try with.
@@ -269,7 +265,7 @@ pub struct App {
 
 /// How many of a row's lines keep to themselves when the width changes or an answer
 /// comes. Each comment's and draft's first line, which names who wrote it, keeps to
-/// itself, as does a draft's being edited, but nothing else of a card does, since its
+/// itself, but nothing else of a card does, since its
 /// text wraps and an answer grows. Nor does a walkthrough's prose or notes. Cards side
 /// by side keep what each does. The file tree's notes don't wrap, but they never sit by
 /// an answer.
@@ -277,8 +273,7 @@ fn kept(row: &Row) -> usize {
     match row {
         Row::Prose(_) | Row::Note(_) => 0,
         Row::Comment {
-            reference:
-                CommentRef::Thread(_) | CommentRef::Draft(_) | CommentRef::Input { editing: Some(_) },
+            reference: CommentRef::Thread(_) | CommentRef::Draft(_),
             kind: CardLine::Author,
             ..
         } => 1,
@@ -381,11 +376,12 @@ impl App {
         let cards = comments::Cards {
             comments,
             threads: &threads,
-            drafts: &Drafts::in_memory(),
+            drafts: &Drafts::default(),
             answers: &[],
             agent: "",
             composing: None,
             author: "",
+            pull_request: false,
         };
         comments::attach(&mut rows, &state.files, &code, &cards, true);
         let mut app = Self {
@@ -439,13 +435,12 @@ impl App {
             composer: None,
             author: UNNAMED_AUTHOR.to_owned(),
             threads,
-            drafts: Drafts::in_memory(),
-            external_edit: None,
+            drafts: Drafts::default(),
             open_settings: false,
             notice: None,
             upgrade: None,
             chooser: None,
-            send: None,
+            send: VecDeque::new(),
             sending: false,
             send_error: None,
             review_summary: String::new(),
@@ -509,10 +504,11 @@ impl App {
         next.in_rex = self.in_rex.take();
         next.upgrade = self.upgrade.take();
         next.sending = self.sending;
+        next.send = std::mem::take(&mut self.send);
         next.review_summary = std::mem::take(&mut self.review_summary);
         // A message such as "Review submitted." outlives the refresh it asked for.
         next.notice = self.notice.take();
-        next.drafts = std::mem::replace(&mut self.drafts, Drafts::in_memory());
+        next.drafts = std::mem::take(&mut self.drafts);
         next.search = self.search.take();
         // A file that changed unfolds, as in Codiff.
         let was: HashMap<&str, &str> = self
@@ -1223,14 +1219,9 @@ impl App {
                 .as_ref()
                 .map(|composer| (&composer.purpose, composer.text.as_str())),
             author: &self.author,
+            pull_request: self.state.pull_request.is_some(),
         };
         comments::attach(rows, &self.state.files, &self.code, &cards, tree);
-    }
-
-    /// Takes the pull request's saved drafts.
-    pub fn set_drafts(&mut self, drafts: Drafts) {
-        self.drafts = drafts;
-        self.rebuild();
     }
 
     /// The line of a card the cursor is on, which beside another card is the one on the
@@ -1256,12 +1247,8 @@ impl App {
 
     /// Asks which review to submit.
     fn choose_review(&mut self) {
-        let drafts = comments::sendable(&self.state.files, &self.code, &self.drafts).len();
         let choice = Choice {
-            title: match drafts {
-                1 => "Submit a review with 1 comment".to_owned(),
-                count => format!("Submit a review with {count} comments"),
-            },
+            title: "Submit a review".to_owned(),
             options: vec![
                 ('c', Chosen::Review(ReviewEvent::Comment), "Comment".into()),
                 ('a', Chosen::Review(ReviewEvent::Approve), "Approve".into()),
@@ -1275,30 +1262,59 @@ impl App {
         self.chooser = Some(choice);
     }
 
-    /// Takes what GitHub accepted: its drafts are gone, and a refresh shows the comments.
-    /// `drafts` are the drafts as they went out, so one edited, or deleted and written
-    /// anew, meanwhile stays.
+    /// Takes what GitHub accepted: the comment it has shows once a refresh reads it.
     pub fn sent(&mut self, send: Send, drafts: &[Draft]) {
         self.send_error = None;
         self.drafts.sent(drafts);
-        let message = match (send, self.drafts.drafts.len()) {
-            (Send::Comment(_), _) => "Comment sent.".to_owned(),
-            (Send::Review { .. }, 0) => "Review submitted.".to_owned(),
-            (Send::Review { .. }, 1) => "Review submitted. 1 draft wasn't sent.".to_owned(),
-            (Send::Review { .. }, left) => format!("Review submitted. {left} drafts weren't sent."),
-        };
+        self.notice = Some(match send {
+            Send::Comment(_) => "Comment sent.".to_owned(),
+            Send::Review { .. } => "Review submitted.".to_owned(),
+        });
         self.review_summary.clear();
-        self.notice = Some(message);
         self.refresh = true;
         self.rebuild();
     }
 
-    /// Takes what GitHub refused, keeping a review's summary for the next try.
-    pub fn send_failed(&mut self, send: Send, error: String) {
-        if let Send::Review { body, .. } = send {
-            self.review_summary = body;
+    /// Takes what GitHub refused: a review's summary stays for the next try, and a
+    /// comment goes back to being written under its line, to send again with Enter.
+    pub fn send_failed(&mut self, send: Send, drafts: &[Draft], error: String) {
+        match send {
+            Send::Review { body, .. } => self.review_summary = body,
+            Send::Comment(_) => {
+                for draft in drafts {
+                    self.drafts.remove(draft.id);
+                    let target = self.draft_target(draft);
+                    let title = format!("Comment on {}", target.label());
+                    self.open_composer(Purpose::NewDraft(target), title, draft.body.clone());
+                }
+                self.rebuild();
+                // The text being written hides the bottom line's error, so it shows beside it.
+                self.notice = Some(format!("Not sent: {error}"));
+            }
         }
         self.send_error = Some(error);
+    }
+
+    /// The line `draft` is on, as the cursor would have it.
+    fn draft_target(&self, draft: &Draft) -> Target {
+        let sections = self
+            .state
+            .files
+            .iter()
+            .find(|file| file.path == draft.path)
+            .map(|file| &file.sections[..])
+            .unwrap_or_default();
+        let section = sections
+            .iter()
+            .position(|section| Some(section.kind) == draft.section)
+            .unwrap_or_default();
+        Target {
+            path: draft.path.clone(),
+            section,
+            line: draft.line,
+            old_side: draft.old_side,
+            text: draft.text.clone().unwrap_or_default(),
+        }
     }
 
     /// Takes the review chosen, and asks for its summary.
@@ -1349,7 +1365,7 @@ impl App {
     fn draft_at_cursor(&self) -> Option<u64> {
         match self.comment_at_cursor()? {
             CommentRef::Draft(id) => Some(id),
-            CommentRef::Thread(_) | CommentRef::Answer(_) | CommentRef::Input { .. } => None,
+            CommentRef::Thread(_) | CommentRef::Answer(_) | CommentRef::Input => None,
         }
     }
 
@@ -1357,15 +1373,7 @@ impl App {
     pub fn finish_input(&mut self, purpose: Purpose, text: String) {
         let text = text.trim().to_owned();
         if let Purpose::ReviewBody(event) = purpose {
-            let drafts = comments::sendable(&self.state.files, &self.code, &self.drafts)
-                .iter()
-                .map(|draft| draft.id)
-                .collect();
-            self.send = Some(Send::Review {
-                event,
-                body: text,
-                drafts,
-            });
+            self.send.push_back(Send::Review { event, body: text });
             return;
         }
         if text.is_empty() {
@@ -1379,7 +1387,7 @@ impl App {
                     .pull_request
                     .is_none()
                     .then(|| self.section_of(&target));
-                self.drafts.add(Draft {
+                let id = self.drafts.add(Draft {
                     id: 0,
                     path: target.path,
                     line: target.line,
@@ -1390,13 +1398,13 @@ impl App {
                     body: text,
                     section,
                 });
+                // A pull request's comment goes to GitHub at once.
+                if self.state.pull_request.is_some() {
+                    self.send.push_back(Send::Comment(id));
+                }
                 self.rebuild_keeping_lines();
             }
             Purpose::ReviewBody(_) => {}
-            Purpose::EditDraft(id) => {
-                self.drafts.edit(id, text);
-                self.rebuild_keeping_lines();
-            }
         }
     }
 
@@ -1759,31 +1767,14 @@ impl App {
             Action::Ask => {
                 // A draft is asked about as it is, as Codiff's Ask does, unless its line is gone.
                 if self.outdated_at_cursor() {
-                    self.notice = Some("This draft's line is gone; edit or delete it.".to_owned());
+                    self.notice = Some("This draft's line is gone; delete it.".to_owned());
                     return;
                 }
                 let asking = match self.draft_at_cursor().and_then(|id| self.drafts.get(id)) {
-                    Some(draft) => {
-                        let sections = self
-                            .state
-                            .files
-                            .iter()
-                            .find(|file| file.path == draft.path)
-                            .map(|file| &file.sections[..])
-                            .unwrap_or_default();
-                        let section = sections
-                            .iter()
-                            .position(|section| Some(section.kind) == draft.section)
-                            .unwrap_or_default();
-                        let target = Target {
-                            path: draft.path.clone(),
-                            section,
-                            line: draft.line,
-                            old_side: draft.old_side,
-                            text: draft.text.clone().unwrap_or_default(),
-                        };
-                        Some((target, Some((draft.id, draft.body.clone()))))
-                    }
+                    Some(draft) => Some((
+                        self.draft_target(draft),
+                        Some((draft.id, draft.body.clone())),
+                    )),
                     None => self
                         .target_at(self.cursor, self.cursor_old)
                         .map(|target| (target, None)),
@@ -1802,21 +1793,6 @@ impl App {
                     self.open_composer(Purpose::NewDraft(target), title, String::new());
                 }
             }
-            Action::SendComment => match self.draft_at_cursor() {
-                Some(_) if self.state.pull_request.is_none() => {
-                    let notice = "Comments go to GitHub only on a pull request.";
-                    self.notice = Some(match self.keymap.labels(Action::SendComments).first() {
-                        Some(key) => format!("{notice} {key} sends them to the agent."),
-                        None => notice.to_owned(),
-                    });
-                }
-                _ if self.sending => self.notice = Some("Still sending.".to_owned()),
-                Some(_) if self.outdated_at_cursor() => {
-                    self.notice = Some("This draft's line is gone; edit or delete it.".to_owned())
-                }
-                Some(id) => self.send = Some(Send::Comment(id)),
-                None => {}
-            },
             Action::SubmitReview => match &self.state.pull_request {
                 None => self.notice = Some("Reviews are for pull requests.".to_owned()),
                 Some(_) if self.sending => self.notice = Some("Still sending.".to_owned()),
@@ -1844,14 +1820,6 @@ impl App {
                     to: None,
                 });
             }
-            Action::EditComment => {
-                if let Some(draft) = self.draft_at_cursor().and_then(|id| self.drafts.get(id)) {
-                    let title = format!("Edit the comment on {}", draft.label());
-                    let (id, body) = (draft.id, draft.body.clone());
-                    self.open_composer(Purpose::EditDraft(id), title, body);
-                }
-            }
-            Action::EditCommentExternally => self.external_edit = self.draft_at_cursor(),
             Action::OpenSettings => self.open_settings = true,
             Action::DeleteComment => match self.comment_at_cursor() {
                 Some(CommentRef::Draft(id)) => {

@@ -195,25 +195,10 @@
           "description": "Comment on the cursor's line.",
           "default": "c"
         },
-        "edit_comment": {
-          "$ref": "#/definitions/binding",
-          "description": "Edit the draft under the cursor.",
-          "default": "e"
-        },
-        "edit_comment_externally": {
-          "$ref": "#/definitions/binding",
-          "description": "Edit the draft in $EDITOR.",
-          "default": "E"
-        },
         "delete_comment": {
           "$ref": "#/definitions/binding",
           "description": "Delete the draft or answer.",
           "default": "d"
-        },
-        "send_comment": {
-          "$ref": "#/definitions/binding",
-          "description": "Send the draft as a comment now.",
-          "default": "P"
         },
         "submit_review": {
           "$ref": "#/definitions/binding",
