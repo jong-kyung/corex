@@ -43,14 +43,6 @@ pub fn send(to: &AgentTerminal, text: &str) -> Result<()> {
     Ok(())
 }
 
-pub fn focus(own: &str, from: Option<&str>, zoom: bool) -> Result<()> {
-    run(
-        "rexview_focus",
-        &json!({ "block": own, "from": from, "zoom": zoom }),
-    )?;
-    Ok(())
-}
-
 /// The Rex block this rexview runs in, when it runs in Rex.
 pub fn own_block() -> Option<String> {
     std::env::var("REX_BLOCK")
