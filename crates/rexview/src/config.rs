@@ -14,7 +14,7 @@ use crate::tui::DiffStyle;
 use crate::tui::highlight::Mode;
 use crate::tui::keys::Binding;
 
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
     #[serde(rename = "$schema")]
