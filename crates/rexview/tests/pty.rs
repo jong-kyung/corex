@@ -2063,8 +2063,10 @@ fn settings_open_in_place_outside_rex_and_change_the_review() {
     session.send(b",");
     session.wait_for_output("Walkthrough prompt");
     session.send(b"jjl");
-    session.wait_for_output("Saved.");
-    session.send(b"q");
+    session.wait_for_output("•");
+    let unsaved = std::fs::read_to_string(session.config_file()).unwrap_or_default();
+    assert!(!unsaved.contains("\"theme\": \"dark\""), "{unsaved}");
+    session.send(b"\x13");
     session.wait_for("Settings applied.");
     let written = std::fs::read_to_string(session.config_file()).unwrap();
     assert!(written.contains("\"theme\": \"dark\""), "{written}");

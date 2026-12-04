@@ -1,11 +1,17 @@
 use std::collections::HashMap;
+use std::io::stdout;
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::Duration;
 
 use anyhow::{Context, Result};
 use jsonc_parser::cst::CstInputValue;
-use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+
+use ratatui::crossterm::event::{
+    self, DisableMouseCapture, EnableMouseCapture, Event, KeyCode, KeyEvent, KeyEventKind,
+    KeyModifiers, MouseButton, MouseEventKind,
+};
+use ratatui::crossterm::execute;
 use ratatui::layout::Position;
 use ratatui::style::Stylize;
 use ratatui::text::{Line, Span};
@@ -45,6 +51,23 @@ const ROWS: [Row; 9] = [
 
 const LABEL_WIDTH: usize = 20;
 
+const SAVE: usize = ROWS.len();
+const CANCEL: usize = ROWS.len() + 1;
+
+const BUTTONS: [(&str, usize); 2] = [("[ Save ]", 3), ("[ Cancel ]", 13)];
+
+/// The line of the first setting, under the title and a blank line, and the line of the
+/// buttons, under the settings and another.
+const FIRST_LINE: usize = 2;
+const BUTTONS_LINE: usize = FIRST_LINE + ROWS.len() + 1;
+
+fn amount(changes: usize) -> String {
+    match changes {
+        1 => "1 change".to_owned(),
+        changes => format!("{changes} changes"),
+    }
+}
+
 impl Row {
     fn label(self) -> &'static str {
         match self {
@@ -77,6 +100,22 @@ impl Row {
     fn typed(self) -> bool {
         matches!(self, Row::Model | Row::Prompt | Row::Heading)
     }
+
+    fn value(self, config: &Config) -> Option<Value> {
+        match self {
+            Row::DiffStyle => (config.diff_style != DiffStyle::default())
+                .then(|| Value::Text(config.diff_style.name().to_owned())),
+            Row::Whitespace => config.show_whitespace.then_some(Value::Flag(true)),
+            Row::Theme => (config.theme != Theme::default())
+                .then(|| Value::Text(config.theme.name().to_owned())),
+            Row::Agent => config.agent.and_then(|agent| text(agent.name())),
+            Row::Model => config.model.as_deref().and_then(text),
+            Row::Effort => config.effort.as_deref().and_then(text),
+            Row::Prompt => config.walkthrough_prompt.as_deref().and_then(text),
+            Row::Heading => config.review_comments_prefix.as_deref().and_then(text),
+            Row::Keys => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -108,7 +147,11 @@ enum Notice {
 
 struct Form {
     path: PathBuf,
+    /// The settings as the file has them, and with the changes not saved yet.
+    saved: Config,
     config: Config,
+    edits: Vec<(&'static str, Option<Value>)>,
+    confirming_discard: bool,
     row: usize,
     input: Option<String>,
     models: HashMap<Agent, Vec<String>>,
@@ -126,10 +169,22 @@ pub fn run(path: Option<PathBuf>) -> Result<()> {
     config::write_template(&path)?;
     let mut form = Form::open(path, Agent::first_available(agent::available));
     let models = list_models();
-    let mut terminal = ratatui::try_init()?;
+    let mut terminal = init()?;
     let shown = show(&mut terminal, &mut form, &models);
-    ratatui::restore();
+    restore();
     shown
+}
+
+/// The terminal for the screen, which takes clicks too.
+fn init() -> Result<DefaultTerminal> {
+    let terminal = ratatui::try_init()?;
+    execute!(stdout(), EnableMouseCapture)?;
+    Ok(terminal)
+}
+
+fn restore() {
+    let _ = execute!(stdout(), DisableMouseCapture);
+    ratatui::restore();
 }
 
 fn list_models() -> Receiver<(Agent, Vec<String>)> {
@@ -169,22 +224,26 @@ fn show(
         }
         // Keys are waited for in turns while the models are still being listed.
         if !listing || event::poll(Duration::from_millis(100))? {
-            // A resize redraws too.
-            changed = true;
-            if let Event::Key(key) = event::read()?
-                && key.kind == KeyEventKind::Press
-            {
-                form.press(key);
-            }
+            // Moving the mouse changes nothing on screen.
+            changed = match event::read()? {
+                Event::Key(key) if key.kind == KeyEventKind::Press => {
+                    form.press(key);
+                    true
+                }
+                Event::Mouse(mouse) if mouse.kind == MouseEventKind::Down(MouseButton::Left) => {
+                    form.click(mouse.column, mouse.row);
+                    true
+                }
+                Event::Resize(..) => true,
+                _ => false,
+            };
         }
         if std::mem::take(&mut form.edit_file) {
-            ratatui::restore();
+            restore();
             let edited = crate::editor::edit(&form.path);
-            *terminal = ratatui::try_init()?;
-            form.settle(
-                edited.and_then(|()| config::load(&form.path)),
-                "Read config.jsonc.",
-            );
+            *terminal = init()?;
+            form.reread(edited);
+            changed = true;
         }
     }
     Ok(())
@@ -194,7 +253,10 @@ impl Form {
     fn open(path: PathBuf, fallback: Agent) -> Self {
         let mut form = Self {
             path,
+            saved: Config::default(),
             config: Config::default(),
+            edits: Vec::new(),
+            confirming_discard: false,
             row: 0,
             input: None,
             models: HashMap::new(),
@@ -204,20 +266,29 @@ impl Form {
             edit_file: false,
         };
         match config::load(&form.path) {
-            Ok(config) => form.config = config,
+            Ok(config) => (form.saved, form.config) = (config.clone(), config),
             Err(error) => form.notice = Some(Notice::Failed(format!("{error:#}"))),
         }
         form
     }
 
-    fn settle(&mut self, read: Result<Config>, done: &str) {
-        self.notice = Some(match read {
+    fn reread(&mut self, edited: Result<()>) {
+        self.notice = Some(match edited.and_then(|()| config::load(&self.path)) {
             Ok(config) => {
-                self.config = config;
-                Notice::Done(done.to_owned())
+                (self.saved, self.config) = (config.clone(), config);
+                self.edits.clear();
+                Notice::Done("Read config.jsonc.".to_owned())
             }
             Err(error) => Notice::Failed(format!("{error:#}")),
         });
+    }
+
+    fn changed(&self, row: Row) -> bool {
+        row.value(&self.saved) != row.value(&self.config)
+    }
+
+    fn changes(&self) -> usize {
+        ROWS.iter().filter(|&&row| self.changed(row)).count()
     }
 
     fn agent(&self) -> Agent {
@@ -260,20 +331,30 @@ impl Form {
                     Some(model) => format!("default, {model}"),
                     None => format!("{}'s default", agent.label()),
                 };
+                // A model typed in comes first, then the ones rexview knows and any more the
+                // CLI lists.
                 let listed = self
                     .models
                     .get(&agent)
                     .map(Vec::as_slice)
                     .unwrap_or_default();
-                let typed = self
-                    .config
-                    .model
-                    .as_ref()
-                    .filter(|model| !listed.contains(model));
-                let models = typed.into_iter().chain(listed);
+                let mut models: Vec<&str> = agent::known_models(agent).to_vec();
+                for model in listed {
+                    if !models.contains(&model.as_str()) {
+                        models.push(model);
+                    }
+                }
+                if let Some(typed) = self.config.model.as_deref()
+                    && !models.contains(&typed)
+                {
+                    models.insert(0, typed);
+                }
                 with_default(
                     default,
-                    models.map(|model| (model.clone(), text(model))).collect(),
+                    models
+                        .into_iter()
+                        .map(|model| (model.to_owned(), text(model)))
+                        .collect(),
                 )
             }
             Row::Effort => with_default("default".to_owned(), named(self.agent().efforts())),
@@ -282,24 +363,104 @@ impl Form {
     }
 
     fn value(&self, row: Row) -> Option<Value> {
-        let config = &self.config;
-        match row {
-            Row::DiffStyle => (config.diff_style != DiffStyle::default())
-                .then(|| Value::Text(config.diff_style.name().to_owned())),
-            Row::Whitespace => config.show_whitespace.then_some(Value::Flag(true)),
-            Row::Theme => (config.theme != Theme::default())
-                .then(|| Value::Text(config.theme.name().to_owned())),
-            Row::Agent => config.agent.and_then(|agent| text(agent.name())),
-            Row::Model => config.model.as_deref().and_then(text),
-            Row::Effort => config.effort.as_deref().and_then(text),
-            Row::Prompt => config.walkthrough_prompt.as_deref().and_then(text),
-            Row::Heading => config.review_comments_prefix.as_deref().and_then(text),
-            Row::Keys => None,
-        }
+        row.value(&self.config)
     }
 
     fn press(&mut self, key: KeyEvent) {
-        let row = ROWS[self.row];
+        let control = key.modifiers.contains(KeyModifiers::CONTROL);
+        if self.confirming_discard {
+            match key.code {
+                KeyCode::Char('y') => self.quit = true,
+                KeyCode::Char('n') | KeyCode::Esc => self.confirming_discard = false,
+                _ => {}
+            }
+            return;
+        }
+        if control && key.code == KeyCode::Char('s') && self.input.is_none() {
+            self.save();
+            return;
+        }
+        let Some(&row) = ROWS.get(self.row) else {
+            match key.code {
+                KeyCode::Enter if self.row == SAVE => self.save(),
+                KeyCode::Enter => self.cancel(),
+                _ => self.navigate(key),
+            }
+            return;
+        };
+        self.press_on(row, key);
+    }
+
+    fn navigate(&mut self, key: KeyEvent) {
+        match key.code {
+            KeyCode::Char('j') | KeyCode::Down | KeyCode::Tab => {
+                self.row = (self.row + 1).min(CANCEL)
+            }
+            KeyCode::Char('k') | KeyCode::Up | KeyCode::BackTab => {
+                self.row = self.row.saturating_sub(1)
+            }
+            KeyCode::Char('q') | KeyCode::Esc => self.cancel(),
+            KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => self.quit = true,
+            _ => {}
+        }
+    }
+
+    fn save(&mut self) {
+        if self.changes() == 0 {
+            self.quit = true;
+            return;
+        }
+        let written = self
+            .apply(&self.edits)
+            .and_then(|(_, text)| crate::install::write(&self.path, &text));
+        match written {
+            Ok(()) => self.quit = true,
+            Err(error) => self.notice = Some(Notice::Failed(format!("{error:#}"))),
+        }
+    }
+
+    fn click(&mut self, column: u16, line: u16) {
+        if self.confirming_discard || self.input.is_some() {
+            return;
+        }
+        let (column, line) = (usize::from(column), usize::from(line));
+        if let Some(row) = line.checked_sub(FIRST_LINE).filter(|row| *row < ROWS.len()) {
+            self.row = row;
+            return;
+        }
+        if line != BUTTONS_LINE {
+            return;
+        }
+        for (index, (button, at)) in BUTTONS.iter().enumerate() {
+            if (*at..at + width(button)).contains(&column) {
+                match SAVE + index {
+                    SAVE => self.save(),
+                    _ => self.cancel(),
+                }
+            }
+        }
+    }
+
+    fn cancel(&mut self) {
+        match self.changes() {
+            0 => self.quit = true,
+            _ => self.confirming_discard = true,
+        }
+    }
+
+    /// The settings the edits make of the file as it is now, and its text with them, when
+    /// rexview takes them.
+    fn apply(&self, edits: &[(&str, Option<Value>)]) -> Result<(Config, String)> {
+        let text = crate::install::read(&self.path)?;
+        let text = edits.iter().try_fold(text, |text, (setting, value)| {
+            config::edit(&text, setting, value.clone().map(Into::into))
+        })?;
+        let config = config::parse(&text).context("config.jsonc has an error")?;
+        config.agent_settings(None, None, None, |agent| agent == self.fallback)?;
+        Ok((config, text))
+    }
+
+    fn press_on(&mut self, row: Row, key: KeyEvent) {
         if let Some(input) = &mut self.input {
             match key.code {
                 KeyCode::Enter => {
@@ -313,16 +474,15 @@ impl Form {
             }
             return;
         }
-        if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') {
-            self.quit = true;
-            return;
-        }
         match key.code {
-            KeyCode::Char('q') | KeyCode::Esc => self.quit = true,
-            KeyCode::Char('j') | KeyCode::Down => self.row = (self.row + 1).min(ROWS.len() - 1),
-            KeyCode::Char('k') | KeyCode::Up => self.row = self.row.saturating_sub(1),
             KeyCode::Char('l') | KeyCode::Right => self.step(row, 1),
             KeyCode::Char('h') | KeyCode::Left => self.step(row, -1),
+            // The editor writes the file itself, which would mix with changes not saved.
+            KeyCode::Enter if row == Row::Keys && self.changes() > 0 => {
+                self.notice = Some(Notice::Failed(
+                    "Save or cancel the changes before editing the file.".to_owned(),
+                ));
+            }
             KeyCode::Enter if row == Row::Keys => self.edit_file = true,
             KeyCode::Enter if row.typed() => {
                 self.input = Some(match self.value(row) {
@@ -331,7 +491,7 @@ impl Form {
                 });
             }
             KeyCode::Enter => self.step(row, 1),
-            _ => {}
+            _ => self.navigate(key),
         }
     }
 
@@ -350,23 +510,29 @@ impl Form {
     }
 
     fn set(&mut self, row: Row, value: Option<Value>) {
-        let mut edits = vec![(row.setting(), value)];
+        let mut edits = self.edits.clone();
+        let mut change = vec![(row.setting(), value)];
         if row == Row::Agent {
-            edits.extend([("model", None), ("effort", None)]);
+            change.extend([("model", None), ("effort", None)]);
         }
-        let written = self.write(edits);
-        self.settle(written, "Saved.");
-    }
-
-    fn write(&self, edits: Vec<(&str, Option<Value>)>) -> Result<Config> {
-        let text = crate::install::read(&self.path)?;
-        let text = edits.into_iter().try_fold(text, |text, (setting, value)| {
-            config::edit(&text, setting, value.map(Into::into))
-        })?;
-        let config = config::parse(&text).context("config.jsonc has an error")?;
-        config.agent_settings(None, None, None, |agent| agent == self.fallback)?;
-        crate::install::write(&self.path, &text)?;
-        Ok(config)
+        for (setting, value) in change {
+            edits.retain(|(kept, _)| *kept != setting);
+            edits.push((setting, value));
+        }
+        match self.apply(&edits) {
+            Ok((config, _)) => {
+                // A setting back as saved has nothing for Save to write over the file.
+                edits.retain(|(setting, _)| {
+                    ROWS.iter().any(|row| {
+                        row.setting() == *setting && row.value(&self.saved) != row.value(&config)
+                    })
+                });
+                self.config = config;
+                self.edits = edits;
+                self.notice = None;
+            }
+            Err(error) => self.notice = Some(Notice::Failed(format!("{error:#}"))),
+        }
     }
 
     fn shown(&self, row: Row, choices: &[Choice]) -> String {
@@ -396,6 +562,7 @@ fn draw(frame: &mut Frame, form: &Form) {
     let mut cursor = None;
     for (index, row) in ROWS.iter().enumerate() {
         let selected = index == form.row;
+        let changed = form.changed(*row);
         let label = format!("{:<LABEL_WIDTH$}", row.label());
         let mut line = Line::from(vec![
             Span::raw(if selected { " › " } else { "   " }),
@@ -421,10 +588,27 @@ fn draw(frame: &mut Frame, form: &Form) {
                 });
             }
         }
+        if changed {
+            line.push_span(Span::raw(" •").yellow());
+        }
         lines.push(line);
     }
     lines.push(Line::default());
+    let mut buttons = Line::default();
+    for (index, (button, at)) in BUTTONS.iter().enumerate() {
+        buttons.push_span(Span::raw(" ".repeat(at - buttons.width())));
+        let span = Span::raw(*button);
+        buttons.push_span(match form.row == SAVE + index {
+            true => span.reversed(),
+            false => span,
+        });
+    }
+    lines.push(buttons);
+    lines.push(Line::default());
     lines.push(match &form.notice {
+        _ if form.confirming_discard => {
+            Line::from(format!(" Discard {}? y/n", amount(form.changes()))).yellow()
+        }
         Some(Notice::Done(done)) => Line::from(format!(" {done}")).green(),
         Some(Notice::Failed(error)) => Line::from(format!(
             " {}",
@@ -433,13 +617,17 @@ fn draw(frame: &mut Frame, form: &Form) {
         .red(),
         None => Line::default(),
     });
-    let row = ROWS[form.row];
-    let hints = match (&form.input, row) {
-        (Some(_), _) => "⏎ save  esc cancel  empty for the default",
-        (None, Row::Model) => "j/k move  ←/→ change  ⏎ type a model  esc close",
-        (None, Row::Prompt | Row::Heading) => "j/k move  ⏎ type  esc close",
-        (None, Row::Keys) => "j/k move  ⏎ edit config.jsonc  esc close",
-        (None, _) => "j/k move  ←/→ change  esc close",
+    let hints = match (&form.input, ROWS.get(form.row)) {
+        (Some(_), _) => "⏎ done  esc cancel  empty for the default",
+        (None, Some(Row::Model)) => "j/k move  ←/→ change  ⏎ type a model",
+        (None, Some(Row::Prompt | Row::Heading)) => "j/k move  ⏎ type",
+        (None, Some(Row::Keys)) => "j/k move  ⏎ edit config.jsonc",
+        (None, Some(_)) => "j/k move  ←/→ change",
+        (None, None) => "j/k move  ⏎ press",
+    };
+    let hints = match form.input {
+        Some(_) => hints.to_owned(),
+        None => format!("{hints}  ctrl+s save  esc cancel"),
     };
     lines.push(Line::from(format!(" {hints}")).dim());
     frame.render_widget(Paragraph::new(lines), area);
@@ -462,12 +650,14 @@ mod tests {
 
     fn press(form: &mut Form, keys: &str) {
         for key in keys.chars() {
-            let code = match key {
-                '⏎' => KeyCode::Enter,
-                '⌫' => KeyCode::Backspace,
-                key => KeyCode::Char(key),
+            let (code, modifiers) = match key {
+                '⏎' => (KeyCode::Enter, KeyModifiers::NONE),
+                '⌫' => (KeyCode::Backspace, KeyModifiers::NONE),
+                '⎋' => (KeyCode::Esc, KeyModifiers::NONE),
+                '^' => (KeyCode::Char('s'), KeyModifiers::CONTROL),
+                key => (KeyCode::Char(key), KeyModifiers::NONE),
             };
-            form.press(KeyEvent::new(code, KeyModifiers::NONE));
+            form.press(KeyEvent::new(code, modifiers));
         }
     }
 
@@ -476,24 +666,116 @@ mod tests {
     }
 
     #[test]
-    fn a_choice_goes_into_the_file_beside_the_readers_comments() {
+    fn a_choice_goes_into_the_file_beside_the_readers_comments_once_saved() {
         let (_home, mut form) = form(config::TEMPLATE);
         press(&mut form, "jjl");
+        assert_eq!(
+            file(&form),
+            config::TEMPLATE,
+            "nothing is written before Save"
+        );
+        assert_eq!(form.changes(), 1);
+        press(&mut form, "^");
+        assert!(form.quit);
         assert!(
             file(&form).contains("\"theme\": \"dark\""),
             "{}",
             file(&form)
         );
         assert!(file(&form).contains("// \"theme\": \"auto\","));
-        assert_eq!(form.notice, Some(Notice::Done("Saved.".into())));
-        press(&mut form, "h");
+        let mut form = Form::open(form.path.clone(), Agent::Codex);
+        press(&mut form, "jjh^");
         assert_eq!(file(&form), config::TEMPLATE);
+    }
+
+    #[test]
+    fn cancel_asks_before_it_drops_changes() {
+        let (_home, mut form) = form(config::TEMPLATE);
+        press(&mut form, "⎋");
+        assert!(form.quit, "nothing to drop");
+
+        let mut form = Form::open(form.path.clone(), Agent::Codex);
+        press(&mut form, "jjl⎋");
+        assert!(form.confirming_discard && !form.quit);
+        press(&mut form, "n");
+        assert!(!form.confirming_discard && !form.quit);
+        press(&mut form, "⎋y");
+        assert!(form.quit);
+        assert_eq!(file(&form), config::TEMPLATE);
+    }
+
+    #[test]
+    fn the_buttons_save_and_cancel_when_clicked_or_pressed() {
+        let (_home, mut clicked) = form("{}");
+        press(&mut clicked, "jjl");
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(70, 16)).unwrap();
+        terminal.draw(|frame| draw(frame, &clicked)).unwrap();
+        let screen = terminal.backend().to_string();
+        let (line, text) = screen
+            .lines()
+            .enumerate()
+            .find(|(_, line)| line.contains("[ Save ]"))
+            .unwrap();
+        // Each line of the backend's text starts with a quote.
+        let column = text[..text.find("[ Save ]").unwrap()].chars().count() - 1;
+        clicked.click(column as u16 + 1, line as u16);
+        assert!(clicked.quit && file(&clicked).contains("\"theme\": \"dark\""));
+
+        let (_home, mut form) = form("{}");
+        press(&mut form, "jjl");
+        press(&mut form, &"j".repeat(ROWS.len()));
+        assert_eq!(form.row, CANCEL);
+        press(&mut form, "⏎y");
+        assert!(form.quit);
+        assert_eq!(file(&form), "{}");
+    }
+
+    #[test]
+    fn what_the_editor_wrote_stays_after_a_change_undone() {
+        let (_home, mut form) = form("{}");
+        // Dark and then back to auto leaves nothing to save.
+        press(&mut form, "jjlh");
+        assert_eq!(form.changes(), 0);
+        press(&mut form, &"j".repeat(6));
+        press(&mut form, "⏎");
+        assert!(form.edit_file);
+        form.edit_file = false;
+        std::fs::write(&form.path, r#"{"theme": "light"}"#).unwrap();
+        form.reread(Ok(()));
+        press(&mut form, "^");
+        assert!(file(&form).contains("light"), "{}", file(&form));
+    }
+
+    #[test]
+    fn a_change_undone_leaves_the_setting_as_saved_elsewhere() {
+        let (_home, mut form) = form("{}");
+        press(&mut form, "jjlh");
+        std::fs::write(&form.path, r#"{"theme": "light"}"#).unwrap();
+        press(&mut form, "jjjj⏎x⏎^");
+        assert!(file(&form).contains("light"), "{}", file(&form));
+    }
+
+    #[test]
+    fn a_click_while_typing_leaves_the_text_where_it_is_typed() {
+        let (_home, mut form) = form("{}");
+        press(&mut form, "jjjjjj⏎x");
+        form.click(4, 6);
+        press(&mut form, "⏎^");
+        let config = config::parse(&file(&form)).unwrap();
+        assert_eq!(
+            (
+                config.walkthrough_prompt.as_deref(),
+                config.model.as_deref()
+            ),
+            (Some("x"), None)
+        );
     }
 
     #[test]
     fn another_agent_drops_the_model_and_effort() {
         let (_home, mut form) = form(r#"{"agent": "codex", "model": "gpt-5.5", "effort": "high"}"#);
-        press(&mut form, "jjjl");
+        press(&mut form, "jjjl^");
         let config = config::parse(&file(&form)).unwrap();
         assert_eq!(config.agent, Some(Agent::Claude));
         assert_eq!((config.model, config.effort), (None, None));
@@ -502,26 +784,34 @@ mod tests {
     #[test]
     fn a_typed_prompt_goes_in_and_an_empty_one_leaves() {
         let (_home, mut form) = form("{}");
-        press(&mut form, "jjjjjj⏎Write in Korean.⏎");
+        press(&mut form, "jjjjjj⏎Write in Korean.⏎^");
         let prompt = |form: &Form| config::parse(&file(form)).unwrap().walkthrough_prompt;
         assert_eq!(prompt(&form), Some("Write in Korean.".into()));
-        press(&mut form, "⏎");
+        let mut form = Form::open(form.path.clone(), Agent::Codex);
+        press(&mut form, "jjjjjj⏎");
         press(&mut form, &"⌫".repeat(16));
-        press(&mut form, "⏎");
+        press(&mut form, "⏎^");
         assert_eq!(prompt(&form), None);
     }
 
     #[test]
-    fn the_models_are_the_typed_one_and_the_listed_ones() {
+    fn the_models_are_the_typed_one_the_known_ones_and_the_listed_ones() {
         let (_home, mut form) = form(r#"{"model": "mine"}"#);
-        form.models.insert(Agent::Codex, vec!["gpt-5.5".into()]);
+        form.models
+            .insert(Agent::Codex, vec!["gpt-6.1-terra".into(), "gpt-5.5".into()]);
         let labels: Vec<String> = form
             .choices(Row::Model)
             .into_iter()
             .map(|(label, _)| label)
             .collect();
-        assert_eq!(labels, ["default, gpt-6.1-terra", "mine", "gpt-5.5"]);
-        press(&mut form, "jjjjh");
+        let known = agent::known_models(Agent::Codex);
+        let expected: Vec<&str> = ["default, gpt-6.1-terra", "mine"]
+            .into_iter()
+            .chain(known.iter().copied())
+            .chain(["gpt-5.5"])
+            .collect();
+        assert_eq!(labels, expected);
+        press(&mut form, "jjjjh^");
         assert_eq!(config::parse(&file(&form)).unwrap().model, None);
     }
 
@@ -531,7 +821,7 @@ mod tests {
         let path = home.path().join("config.jsonc");
         std::os::unix::fs::symlink("dotfiles.jsonc", &path).unwrap();
         let mut form = Form::open(path.clone(), Agent::Codex);
-        press(&mut form, "jjl");
+        press(&mut form, "jjl^");
         assert!(path.is_symlink());
         let written = std::fs::read_to_string(home.path().join("dotfiles.jsonc")).unwrap();
         assert!(written.contains("\"theme\": \"dark\""), "{written}");
@@ -542,7 +832,7 @@ mod tests {
         let broken = r#"{"agnet": "codex"}"#;
         let (_home, mut form) = form(broken);
         assert!(matches!(&form.notice, Some(Notice::Failed(error)) if error.contains("agnet")));
-        press(&mut form, "l");
+        press(&mut form, "l^");
         assert!(matches!(&form.notice, Some(Notice::Failed(error)) if error.contains("agnet")));
         assert_eq!(file(&form), broken);
     }
@@ -551,9 +841,9 @@ mod tests {
     fn draws_every_setting() {
         let (_home, mut form) = form("{}");
         form.path = PathBuf::from("/home/me/.config/rexview/config.jsonc");
-        press(&mut form, "jjjj");
+        press(&mut form, "jjljj");
         let mut terminal =
-            ratatui::Terminal::new(ratatui::backend::TestBackend::new(70, 14)).unwrap();
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(70, 16)).unwrap();
         terminal.draw(|frame| draw(frame, &form)).unwrap();
         insta::assert_snapshot!(terminal.backend());
     }

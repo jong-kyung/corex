@@ -245,6 +245,27 @@ pub async fn run(
     }
 }
 
+pub fn known_models(agent: Agent) -> &'static [&'static str] {
+    match agent {
+        Agent::Codex => &[
+            "gpt-6.2-sol",
+            "gpt-6.2-astra",
+            "gpt-6.1-terra",
+            "gpt-6.1-sol",
+            "gpt-5.6-terra",
+        ],
+        // Claude Code takes these for its latest models.
+        Agent::Claude => &["fable", "opus", "sonnet", "haiku"],
+        Agent::Pi => &[
+            "anthropic/claude-fable-5-2",
+            "anthropic/claude-opus-5-5",
+            "anthropic/claude-sonnet-5-5",
+            "openai-codex/gpt-6.2-sol",
+            "openai-codex/gpt-6.1-terra",
+        ],
+    }
+}
+
 pub fn models(agent: Agent) -> Vec<String> {
     let listed = |args: &[&str]| {
         std::process::Command::new(program(agent))
@@ -259,10 +280,8 @@ pub fn models(agent: Agent) -> Vec<String> {
     };
     match agent {
         Agent::Codex => codex_models(&listed(&["debug", "models"])),
-        // Claude Code lists no models, but takes these for its latest ones.
-        Agent::Claude => ["fable", "opus", "sonnet", "haiku"]
-            .map(String::from)
-            .to_vec(),
+        // Claude Code lists no models; the ones it takes are known.
+        Agent::Claude => Vec::new(),
         Agent::Pi => pi_models(&listed(&["--list-models"])),
     }
 }
