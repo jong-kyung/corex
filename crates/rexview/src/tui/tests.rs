@@ -1386,6 +1386,21 @@ fn local_drafts_are_asked_about_and_deleted() {
 }
 
 #[test]
+fn a_local_draft_shows_once_the_last_change_is_gone() {
+    let mut app = app(DiffStyle::Unified);
+    render(&mut app, 110, 40);
+    move_on(&mut app, SectionKind::Unstaged, "pub mod c;");
+    press(&mut app, KeyCode::Char('c'));
+    press(&mut app, KeyCode::Char('x'));
+    press(&mut app, KeyCode::Enter);
+    let mut gone = review();
+    gone.files.clear();
+    app.reload(gone);
+    let screen = render(&mut app, 110, 40);
+    assert!(screen.contains("· draft") && screen.contains("┃ x"), "{screen}");
+}
+
+#[test]
 fn a_local_draft_whose_line_changed_stays_within_reach() {
     let mut app = app(DiffStyle::Unified);
     app.agent = "claude".into();
@@ -1456,6 +1471,22 @@ fn a_review_github_refused_keeps_its_summary() {
     press(&mut app, KeyCode::Char('S'));
     press(&mut app, KeyCode::Char('c'));
     assert_eq!(app.composer.as_ref().unwrap().text, "Looks off");
+}
+
+#[test]
+fn a_refused_reviews_summary_outlasts_a_comment_sent_and_shows_on_quitting() {
+    use rexview_core::repo::pull_request::ReviewEvent;
+    let mut app = pull_request_app(Vec::new());
+    let review = super::app::Send::Review { event: ReviewEvent::Comment, body: "Looks off".into() };
+    app.send_failed(review, None, "HTTP 502".into());
+    app.sent(super::app::Send::Comment(1), None);
+    assert_eq!(app.review_summary, "Looks off");
+    assert!(app.unsent().iter().any(|text| text.contains("Looks off")), "{:?}", app.unsent());
+    app.sent(
+        super::app::Send::Review { event: ReviewEvent::Comment, body: "Looks off".into() },
+        None,
+    );
+    assert!(app.review_summary.is_empty());
 }
 
 /// A walkthrough whose second stop has prose taller than a short screen.

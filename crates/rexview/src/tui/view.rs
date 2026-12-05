@@ -386,7 +386,7 @@ fn draw_sidebar(frame: &mut Frame, app: &mut App, area: Rect) {
 }
 
 fn draw_diff(frame: &mut Frame, app: &App, area: Rect) {
-    if app.state.files.is_empty() {
+    if app.state.files.is_empty() && app.rows.rows.is_empty() {
         frame.render_widget(Paragraph::new("  No changes to review.").dim(), area);
         return;
     }
