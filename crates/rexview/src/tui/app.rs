@@ -509,7 +509,8 @@ impl App {
         );
         self.state = state;
         self.marks = self.marks();
-        self.rebuild_keeping_lines();
+        // The rows keep to the file or stop on screen, which a new viewed mark may fold.
+        self.rebuild();
         // New comments above it move the rows, not the line.
         if let Some(line) = line {
             self.go_to(&line);

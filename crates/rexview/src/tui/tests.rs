@@ -1214,6 +1214,23 @@ fn a_mark_on_its_way_to_github_outlasts_a_theme_switch() {
 }
 
 #[test]
+fn a_file_github_marks_viewed_folds_with_the_cursor_on_its_header() {
+    let mut app = pull_request_app(Vec::new());
+    app.state.pull_request.as_mut().unwrap().viewed = Some(Default::default());
+    render(&mut app, 110, 40);
+    move_on_text(&mut app, "hello");
+    let mut details = app.state.clone();
+    details.pull_request.as_mut().unwrap().viewed = Some(["src/main.rs".to_owned()].into());
+    app.reload_details(details);
+    render(&mut app, 110, 40);
+    assert!(
+        matches!(app.rows.rows[app.cursor], Row::File(file) if app.state.files[file].path == "src/main.rs"),
+        "{:?}",
+        app.rows.rows.get(app.cursor)
+    );
+}
+
+#[test]
 fn new_details_of_a_pull_request_keep_the_cursors_line_and_the_search() {
     let mut app = pull_request_app(Vec::new());
     render(&mut app, 110, 40);
