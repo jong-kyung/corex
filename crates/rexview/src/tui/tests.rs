@@ -132,6 +132,25 @@ fn file_focus_and_help() {
 }
 
 #[test]
+fn b_hides_the_sidebar_and_the_diff_takes_its_room() {
+    let shows_sidebar = |screen: &str| screen.contains("Total");
+    let mut app = app(DiffStyle::Split);
+    assert!(shows_sidebar(&render(&mut app, 110, 30)));
+    let beside = app.diff_area.width;
+    press(&mut app, KeyCode::Tab);
+    press(&mut app, KeyCode::Char('b'));
+    let hidden = render(&mut app, 110, 30);
+    assert_eq!(app.focus, Focus::Diff);
+    assert!(!shows_sidebar(&hidden), "{hidden}");
+    assert!(app.diff_area.width > beside);
+    app.reload(review());
+    assert!(!shows_sidebar(&render(&mut app, 110, 30)));
+    press(&mut app, KeyCode::Tab);
+    assert_eq!(app.focus, Focus::Files);
+    assert!(shows_sidebar(&render(&mut app, 110, 30)));
+}
+
+#[test]
 fn empty_review() {
     let state = ReviewState {
         pull_request: None,

@@ -201,6 +201,7 @@ pub struct App {
     /// The item highlighted in the sidebar: a file in the tree, a stop in the walkthrough.
     pub selected: usize,
     pub focus: Focus,
+    pub sidebar_hidden: bool,
     pub show_help: bool,
     /// The first help line on screen, for terminals too short to show all of it.
     pub help_scroll: usize,
@@ -471,6 +472,7 @@ impl App {
             scroll_x: 0,
             selected: 0,
             focus: Focus::Diff,
+            sidebar_hidden: false,
             show_help: false,
             help_scroll: 0,
             quit: false,
@@ -535,7 +537,7 @@ impl App {
     }
 
     /// Shows `state` in place of the review, with no walkthrough. The diff style, focus,
-    /// keys, and viewed marks stay, and so does the selected file in the tree.
+    /// sidebar, keys, and viewed marks stay, and so does the selected file in the tree.
     pub fn reload(&mut self, state: ReviewState) {
         let selected = (self.view == View::Tree)
             .then_some(self.selected)
@@ -546,6 +548,7 @@ impl App {
         let label = std::mem::take(&mut self.label);
         let mut next = App::new(state, label, self.style, keymap, self.mode, None, viewed);
         next.focus = self.focus;
+        next.sidebar_hidden = self.sidebar_hidden;
         next.can_regenerate = self.can_regenerate;
         next.regenerate = self.regenerate;
         // A refresh asked for while this one was being read still runs, and a change found
@@ -1868,11 +1871,18 @@ impl App {
                 self.help_scroll = 0;
             }
             Action::ToggleFocus => {
-                self.focus = if self.focus == Focus::Diff {
-                    Focus::Files
+                if self.focus == Focus::Diff {
+                    self.focus = Focus::Files;
+                    self.sidebar_hidden = false;
                 } else {
-                    Focus::Diff
-                };
+                    self.focus = Focus::Diff;
+                }
+            }
+            Action::ToggleSidebar => {
+                self.sidebar_hidden = !self.sidebar_hidden;
+                if self.sidebar_hidden {
+                    self.focus = Focus::Diff;
+                }
             }
             Action::ToggleViewed => self.toggle_viewed(),
             Action::ToggleCollapse => self.toggle_fold(),
