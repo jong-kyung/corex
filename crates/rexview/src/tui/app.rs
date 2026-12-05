@@ -497,9 +497,16 @@ impl App {
     /// the search stay.
     pub fn reload_details(&mut self, state: ReviewState) {
         let line = self.target_at(self.cursor, self.cursor_old);
+        // A row and how many rows like it come before it, since a thread's replies by one
+        // author read alike.
+        let kept = |rows: &[Row], at: usize| {
+            (rows[at].clone(), rows[..at].iter().filter(|row| same_row(row, &rows[at])).count())
+        };
         // A code row doesn't say its file, so only a comment's row is looked for again.
-        let shown = self.rows.rows.get(self.cursor).filter(|_| line.is_none()).cloned();
-        let header = self.header_of(self.cursor).map(|row| self.rows.rows[row].clone());
+        let shown = Some(self.cursor)
+            .filter(|&at| line.is_none() && at < self.rows.rows.len())
+            .map(|at| kept(&self.rows.rows, at));
+        let header = self.header_of(self.cursor).map(|at| kept(&self.rows.rows, at));
         let pull_request = state.pull_request.as_ref();
         if let Some(on_github) = pull_request.and_then(|pull_request| pull_request.viewed.as_ref())
         {
@@ -516,10 +523,11 @@ impl App {
         // New comments above it move the rows, not the line or the comment the cursor is on,
         // and a file a new viewed mark folds keeps the cursor on its header.
         if !line.is_some_and(|line| self.go_to(&line))
-            && let Some(row) = [shown, header]
-                .into_iter()
-                .flatten()
-                .find_map(|kept| self.rows.rows.iter().position(|row| same_row(row, &kept)))
+            && let Some(row) = [shown, header].into_iter().flatten().find_map(|(kept, before)| {
+                let mut alike =
+                    (0..self.rows.rows.len()).filter(|&row| same_row(&self.rows.rows[row], &kept));
+                alike.nth(before)
+            })
         {
             self.move_cursor(row);
         }

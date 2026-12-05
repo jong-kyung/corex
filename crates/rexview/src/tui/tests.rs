@@ -1256,6 +1256,29 @@ fn a_folded_files_cursor_goes_to_its_header_even_with_the_same_line_elsewhere() 
 }
 
 #[test]
+fn new_details_leave_the_cursor_on_a_later_comment_by_the_same_author() {
+    let mut app = pull_request_app(vec![
+        review_comment(1, None, "alice", "Why louder?"),
+        review_comment(2, Some(1), "alice", "Why louder?"),
+    ]);
+    render(&mut app, 110, 40);
+    let alice = |app: &App| {
+        (0..app.rows.rows.len())
+            .filter(
+                |&row| matches!(&app.rows.rows[row], Row::Comment { text, .. } if text == "alice"),
+            )
+            .collect::<Vec<_>>()
+    };
+    let second = alice(&app)[1];
+    move_to(&mut app, second);
+    let at = app.cursor;
+    let mut details = app.state.clone();
+    details.pull_request.as_mut().unwrap().title = "A new title".into();
+    app.reload_details(details);
+    assert_eq!(app.cursor, at);
+}
+
+#[test]
 fn new_details_leave_the_cursor_on_a_comment() {
     let mut app = pull_request_app(vec![review_comment(1, None, "alice", "Why louder?")]);
     render(&mut app, 110, 40);
