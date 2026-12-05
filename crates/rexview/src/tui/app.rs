@@ -492,25 +492,28 @@ impl App {
         self.rebuild_keeping_lines();
     }
 
-    /// Shows `state`, whose files are the ones on screen, keeping the walkthrough with its
-    /// place, its visited stops, and the search.
-    pub fn reload_keeping_walkthrough(&mut self, state: ReviewState) {
-        let (walkthrough, status) = (self.walkthrough.take(), self.status.take());
-        let (cursor, scroll) = (place(&self.rows, self.cursor), place(&self.rows, self.scroll));
-        let (visited, selected) = (std::mem::take(&mut self.visited), self.selected);
-        self.reload(state);
-        if let Some(walkthrough) = walkthrough {
-            self.show_walkthrough(walkthrough);
-            if visited.len() == self.visited.len() {
-                (self.visited, self.selected) = (visited, selected);
-            }
-            self.cursor = self.settle(row_at(&self.rows, cursor));
-            self.scroll = row_at(&self.rows, scroll);
-            if let Some(search) = &mut self.search {
-                search.find_in(&self.rows, &self.state.files);
+    /// Shows `state`, whose files are the ones on screen, with its new details: a pull
+    /// request's title, description, comments, and viewed marks. The view, its place, and
+    /// the search stay.
+    pub fn reload_details(&mut self, state: ReviewState) {
+        let line = self.target_at(self.cursor, self.cursor_old);
+        let pull_request = state.pull_request.as_ref();
+        if let Some(on_github) = pull_request.and_then(|pull_request| pull_request.viewed.as_ref())
+        {
+            for (file, fingerprint) in state.files.iter().zip(&self.fingerprints) {
+                self.viewed.set_file(file, fingerprint, on_github.contains(&file.path));
             }
         }
-        self.status = status;
+        self.threads = comments::threads(
+            pull_request.map_or(&[][..], |pull_request| &pull_request.comments[..]),
+        );
+        self.state = state;
+        self.marks = self.marks();
+        self.rebuild_keeping_lines();
+        // New comments above it move the rows, not the line.
+        if let Some(line) = line {
+            self.go_to(&line);
+        }
     }
 
     /// Shows `state` in place of the review, with no walkthrough. The diff style, focus,
@@ -587,16 +590,6 @@ impl App {
     /// Shows `walkthrough` in place of the file tree.
     pub fn open_walkthrough(&mut self, walkthrough: Walkthrough) {
         self.search = None;
-        self.show_walkthrough(walkthrough);
-        (self.scroll, self.scroll_x, self.selected, self.tree_scroll) = (0, 0, 0, 0);
-        self.cursor = self.snap(0, true);
-        self.reveal_selection = true;
-        // The search a refused comment waited for is gone.
-        self.write_refused();
-    }
-
-    /// Puts `walkthrough` on screen, with its first stop visited.
-    fn show_walkthrough(&mut self, walkthrough: Walkthrough) {
         self.first_files = narrative::first_files(&self.state.files, &walkthrough);
         // A guess before the first frame, which rewraps for the real width.
         let width = if self.diff_area.width > 0 { self.diff_area.width } else { 80 };
@@ -608,6 +601,11 @@ impl App {
         }
         self.view = View::Walkthrough;
         self.outline_width = 0;
+        (self.scroll, self.scroll_x, self.selected, self.tree_scroll) = (0, 0, 0, 0);
+        self.cursor = self.snap(0, true);
+        self.reveal_selection = true;
+        // The search a refused comment waited for is gone.
+        self.write_refused();
     }
 
     /// Whether an agent may start on the walkthrough again: one is set up, there are
