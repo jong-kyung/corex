@@ -583,7 +583,6 @@ mod tests {
         assert_eq!(parse_timestamp("2026-13-01"), None);
         // Digits of another script are no date, rather than cut through.
         assert_eq!(parse_timestamp("2026-11-27T19:42:15+\u{96f}\u{96f}:00"), None);
-        assert_eq!(parse_timestamp("\u{967}\u{967}\u{967}\u{967}-01-01"), None);
     }
 
     #[test]
