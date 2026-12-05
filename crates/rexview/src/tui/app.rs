@@ -497,6 +497,7 @@ impl App {
     /// the search stay.
     pub fn reload_details(&mut self, state: ReviewState) {
         let line = self.target_at(self.cursor, self.cursor_old);
+        let shown = self.rows.rows.get(self.cursor).cloned();
         let header = self.header_of(self.cursor).map(|row| self.rows.rows[row].clone());
         let pull_request = state.pull_request.as_ref();
         if let Some(on_github) = pull_request.and_then(|pull_request| pull_request.viewed.as_ref())
@@ -511,11 +512,13 @@ impl App {
         self.state = state;
         self.marks = self.marks();
         self.rebuild_keeping_lines();
-        // New comments above it move the rows, not the line, and a file a new viewed mark
-        // folds keeps the cursor on its header.
+        // New comments above it move the rows, not the line or the comment the cursor is on,
+        // and a file a new viewed mark folds keeps the cursor on its header.
         if !line.is_some_and(|line| self.go_to(&line))
-            && let Some(header) = header
-            && let Some(row) = self.rows.rows.iter().position(|row| same_row(row, &header))
+            && let Some(row) = [shown, header]
+                .into_iter()
+                .flatten()
+                .find_map(|kept| self.rows.rows.iter().position(|row| same_row(row, &kept)))
         {
             self.move_cursor(row);
         }

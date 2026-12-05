@@ -1231,6 +1231,20 @@ fn a_file_github_marks_viewed_folds_with_the_cursor_on_its_header() {
 }
 
 #[test]
+fn new_details_leave_the_cursor_on_a_comment() {
+    let mut app = pull_request_app(vec![review_comment(1, None, "alice", "Why louder?")]);
+    render(&mut app, 110, 40);
+    let card = app.rows.rows.iter().position(|row| matches!(row, Row::Comment { .. })).unwrap();
+    move_to(&mut app, card);
+    assert!(matches!(app.rows.rows[app.cursor], Row::Comment { .. }));
+    let shown = app.rows.rows[app.cursor].clone();
+    let mut details = app.state.clone();
+    details.pull_request.as_mut().unwrap().title = "A new title".into();
+    app.reload_details(details);
+    assert_eq!(app.rows.rows[app.cursor], shown);
+}
+
+#[test]
 fn new_details_alone_leave_the_screen_where_it_is() {
     let mut app = pull_request_app(Vec::new());
     render(&mut app, 110, 14);
