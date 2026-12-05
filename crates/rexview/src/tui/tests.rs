@@ -1199,6 +1199,35 @@ fn pull_request_app(comments: Vec<rexview_core::repo::pull_request::ReviewCommen
     app
 }
 
+#[test]
+fn a_mark_on_its_way_to_github_outlasts_a_theme_switch() {
+    let mut app = pull_request_app(Vec::new());
+    app.state.pull_request.as_mut().unwrap().viewed = Some(Default::default());
+    render(&mut app, 110, 40);
+    press(&mut app, KeyCode::Tab);
+    press(&mut app, KeyCode::Char('v'));
+    let marked = app.marks.files.clone();
+    assert!(marked.contains(&true));
+    app.set_mode(Mode::Light);
+    assert_eq!(app.marks.files, marked);
+}
+
+#[test]
+fn a_walkthrough_keeps_its_place_and_search_when_only_the_details_change() {
+    let mut app = walkthrough_app();
+    render(&mut app, 110, 30);
+    press(&mut app, KeyCode::Char('n'));
+    press(&mut app, KeyCode::Char('/'));
+    for character in "hello".chars() {
+        press(&mut app, KeyCode::Char(character));
+    }
+    let (found, visited) = (app.target_at(app.cursor, app.cursor_old), app.visited.clone());
+    assert!(found.is_some());
+    app.reload_keeping_walkthrough(app.state.clone());
+    assert!(app.search.is_some());
+    assert_eq!((app.target_at(app.cursor, app.cursor_old), app.visited.clone()), (found, visited));
+}
+
 fn review_comment(
     id: u64,
     reply: Option<u64>,

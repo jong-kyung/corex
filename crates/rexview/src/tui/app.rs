@@ -486,14 +486,29 @@ impl App {
             return;
         }
         self.mode = mode;
-        self.reload_keeping_walkthrough(self.state.clone());
+        // Only the colors change, so the marks, the place, and the search stay as they are.
+        self.palette = Palette::new(mode);
+        self.code = rows::highlight(&self.state.files, &Highlighter::new(mode));
+        self.rebuild_keeping_lines();
     }
 
+    /// Shows `state`, whose files are the ones on screen, keeping the walkthrough with its
+    /// place, its visited stops, and the search.
     pub fn reload_keeping_walkthrough(&mut self, state: ReviewState) {
         let (walkthrough, status) = (self.walkthrough.take(), self.status.take());
+        let (cursor, scroll) = (place(&self.rows, self.cursor), place(&self.rows, self.scroll));
+        let (visited, selected) = (std::mem::take(&mut self.visited), self.selected);
         self.reload(state);
         if let Some(walkthrough) = walkthrough {
-            self.open_walkthrough(walkthrough);
+            self.show_walkthrough(walkthrough);
+            if visited.len() == self.visited.len() {
+                (self.visited, self.selected) = (visited, selected);
+            }
+            self.cursor = self.settle(row_at(&self.rows, cursor));
+            self.scroll = row_at(&self.rows, scroll);
+            if let Some(search) = &mut self.search {
+                search.find_in(&self.rows, &self.state.files);
+            }
         }
         self.status = status;
     }
@@ -572,6 +587,16 @@ impl App {
     /// Shows `walkthrough` in place of the file tree.
     pub fn open_walkthrough(&mut self, walkthrough: Walkthrough) {
         self.search = None;
+        self.show_walkthrough(walkthrough);
+        (self.scroll, self.scroll_x, self.selected, self.tree_scroll) = (0, 0, 0, 0);
+        self.cursor = self.snap(0, true);
+        self.reveal_selection = true;
+        // The search a refused comment waited for is gone.
+        self.write_refused();
+    }
+
+    /// Puts `walkthrough` on screen, with its first stop visited.
+    fn show_walkthrough(&mut self, walkthrough: Walkthrough) {
         self.first_files = narrative::first_files(&self.state.files, &walkthrough);
         // A guess before the first frame, which rewraps for the real width.
         let width = if self.diff_area.width > 0 { self.diff_area.width } else { 80 };
@@ -583,11 +608,6 @@ impl App {
         }
         self.view = View::Walkthrough;
         self.outline_width = 0;
-        (self.scroll, self.scroll_x, self.selected, self.tree_scroll) = (0, 0, 0, 0);
-        self.cursor = self.snap(0, true);
-        self.reveal_selection = true;
-        // The search a refused comment waited for is gone.
-        self.write_refused();
     }
 
     /// Whether an agent may start on the walkthrough again: one is set up, there are
