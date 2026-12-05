@@ -1406,16 +1406,21 @@ impl App {
         };
         let target = self.draft_target(&draft);
         // Its line comes into view, as it is written under it.
-        let line = (0..self.rows.rows.len())
-            .find(|&row| self.target_at(row, target.old_side).as_ref() == Some(&target));
-        if let Some(row) = line {
-            self.cursor_old = self.style == DiffStyle::Split && target.old_side;
-            self.move_cursor(row);
-        }
+        self.go_to(&target);
         let title = format!("Comment on {}", target.label());
         self.open_composer(Purpose::NewDraft(target), title, draft.body);
         // The text being written hides the bottom line's error, so it shows beside it.
         self.notice = Some(format!("Not sent: {error}"));
+    }
+
+    /// Moves the cursor to `target`'s line, when the diff shows it.
+    fn go_to(&mut self, target: &Target) {
+        let line = (0..self.rows.rows.len())
+            .find(|&row| self.target_at(row, target.old_side).as_ref() == Some(target));
+        if let Some(row) = line {
+            self.cursor_old = self.style == DiffStyle::Split && target.old_side;
+            self.move_cursor(row);
+        }
     }
 
     /// The line `draft` is on, as the cursor would have it.
@@ -1966,10 +1971,17 @@ impl App {
                 }
                 _ => {}
             },
-            Action::ToggleDiffStyle => self.set_style(match self.style {
-                DiffStyle::Split => DiffStyle::Unified,
-                DiffStyle::Unified => DiffStyle::Split,
-            }),
+            Action::ToggleDiffStyle => {
+                let line = self.target_at(self.cursor, self.cursor_old);
+                self.set_style(match self.style {
+                    DiffStyle::Split => DiffStyle::Unified,
+                    DiffStyle::Unified => DiffStyle::Split,
+                });
+                self.cursor_old &= self.style == DiffStyle::Split;
+                if let Some(line) = line {
+                    self.go_to(&line);
+                }
+            }
             Action::SwitchSide => {
                 if self.style == DiffStyle::Split {
                     self.cursor_old = !self.cursor_old;

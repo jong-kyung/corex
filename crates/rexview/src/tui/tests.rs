@@ -151,14 +151,39 @@ fn b_hides_the_sidebar_and_the_diff_takes_its_room() {
 }
 
 #[test]
-fn s_switches_split_and_unified() {
+fn s_switches_split_and_unified_and_keeps_the_cursors_line() {
     let mut app = app(DiffStyle::Split);
     render(&mut app, 110, 30);
     press(&mut app, KeyCode::Char('s'));
-    assert_eq!(app.style, DiffStyle::Unified);
-    assert!(render(&mut app, 110, 30).contains("unified"));
+    assert_eq!(
+        render(&mut app, 110, 30),
+        render(&mut self::app(DiffStyle::Unified), 110, 30)
+    );
     press(&mut app, KeyCode::Char('s'));
-    assert_eq!(app.style, DiffStyle::Split);
+    assert_eq!(
+        render(&mut app, 110, 30),
+        render(&mut self::app(DiffStyle::Split), 110, 30)
+    );
+
+    let label = |app: &App| {
+        app.target_at(app.cursor, app.cursor_old)
+            .map(|line| line.label())
+    };
+    let done = (0..app.rows.rows.len())
+        .find(|&row| {
+            app.target_at(row, false).map(|line| line.label()) == Some("src/main.rs:42".into())
+        })
+        .unwrap();
+    move_to(&mut app, done);
+    for _ in 0..2 {
+        press(&mut app, KeyCode::Char('s'));
+        assert_eq!(
+            label(&app).as_deref(),
+            Some("src/main.rs:42"),
+            "{:?}",
+            app.style
+        );
+    }
 }
 
 #[test]
