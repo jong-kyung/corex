@@ -29,9 +29,7 @@ async fn working_tree_sections_and_hunks() {
     repo.write("big.txt", "x".repeat(1536 * 1024));
     repo.write("node_modules/pkg/index.js", "module.exports = 1;\n");
 
-    let state = read_state(repo.path(), None, Options::default())
-        .await
-        .unwrap();
+    let state = read_state(repo.path(), None, Options::default()).await.unwrap();
     insta::assert_snapshot!(render(&state));
 }
 
@@ -42,15 +40,7 @@ async fn whitespace_changes_appear_when_shown() {
     repo.commit_all("base");
     repo.write("spaces.txt", "a   b\n");
 
-    let state = read_state(
-        repo.path(),
-        None,
-        Options {
-            show_whitespace: true,
-        },
-    )
-    .await
-    .unwrap();
+    let state = read_state(repo.path(), None, Options { show_whitespace: true }).await.unwrap();
     insta::assert_snapshot!(render(&state), @r"
     Modified spaces.txt
       spaces.txt:unstaged Ready
@@ -65,29 +55,19 @@ async fn commit_and_root_commit() {
     repo.write("move-me.txt", lines(3));
     let root = repo.commit_all("root");
 
-    repo.write(
-        "a.txt",
-        replace_line(&replace_line(&lines(40), 3, "top"), 37, "bottom"),
-    );
+    repo.write("a.txt", replace_line(&replace_line(&lines(40), 3, "top"), 37, "bottom"));
     repo.git(&["mv", "move-me.txt", "moved.txt"]);
     repo.write("image.png", [0u8, 159, 146, 150]);
     repo.write("dist/app.min.js", "a();\n");
     repo.commit_all("change");
 
-    let head = read_state(
-        repo.path(),
-        Some(&Source::Commit("HEAD".into())),
-        Options::default(),
-    )
-    .await
-    .unwrap();
-    let first = read_state(
-        repo.path(),
-        Some(&Source::Commit(root[..7].into())),
-        Options::default(),
-    )
-    .await
-    .unwrap();
+    let head = read_state(repo.path(), Some(&Source::Commit("HEAD".into())), Options::default())
+        .await
+        .unwrap();
+    let first =
+        read_state(repo.path(), Some(&Source::Commit(root[..7].into())), Options::default())
+            .await
+            .unwrap();
     insta::assert_snapshot!(format!("HEAD\n{}\nroot\n{}", render(&head), render(&first)));
 }
 
@@ -104,26 +84,15 @@ async fn ranges_and_branch_with_local_changes() {
     repo.write("main.txt", "main\n");
     repo.commit_all("main work");
     repo.git(&["switch", "-q", "feature"]);
-    repo.write(
-        "shared.txt",
-        replace_line(&replace_line(&lines(20), 1, "feature"), 20, "local"),
-    );
+    repo.write("shared.txt", replace_line(&replace_line(&lines(20), 1, "feature"), 20, "local"));
 
     let options = Options::default();
-    let range = |symmetric| Source::Range {
-        base: "main".into(),
-        head: "feature".into(),
-        symmetric,
-    };
-    let direct = read_state(repo.path(), Some(&range(false)), options)
-        .await
-        .unwrap();
-    let symmetric = read_state(repo.path(), Some(&range(true)), options)
-        .await
-        .unwrap();
-    let branch = read_state(repo.path(), Some(&Source::Branch("main".into())), options)
-        .await
-        .unwrap();
+    let range =
+        |symmetric| Source::Range { base: "main".into(), head: "feature".into(), symmetric };
+    let direct = read_state(repo.path(), Some(&range(false)), options).await.unwrap();
+    let symmetric = read_state(repo.path(), Some(&range(true)), options).await.unwrap();
+    let branch =
+        read_state(repo.path(), Some(&Source::Branch("main".into())), options).await.unwrap();
     insta::assert_snapshot!(format!(
         "main..feature\n{}\nmain...feature\n{}\nbranch main\n{}",
         render(&direct),
@@ -140,16 +109,14 @@ async fn walkthrough_falls_back_to_head_when_clean() {
     repo.write("a.txt", "two\n");
     let head = repo.commit_all("two");
 
-    let (clean, source) = read_walkthrough_state(repo.path(), None, Options::default())
-        .await
-        .unwrap();
+    let (clean, source) =
+        read_walkthrough_state(repo.path(), None, Options::default()).await.unwrap();
     assert_eq!(clean.files[0].sections[0].id, format!("a.txt:{head}"));
     assert_eq!(source, Some(Source::Commit(head)));
 
     repo.write("a.txt", "three\n");
-    let (dirty, source) = read_walkthrough_state(repo.path(), None, Options::default())
-        .await
-        .unwrap();
+    let (dirty, source) =
+        read_walkthrough_state(repo.path(), None, Options::default()).await.unwrap();
     assert_eq!(dirty.files[0].sections[0].id, "a.txt:unstaged");
     assert_eq!(source, None);
 }
@@ -157,19 +124,14 @@ async fn walkthrough_falls_back_to_head_when_clean() {
 #[tokio::test]
 async fn generated_attribute_overrides_path_rules() {
     let repo = Repo::new();
-    repo.write(
-        ".gitattributes",
-        "schema.ts linguist-generated\nCargo.lock -linguist-generated\n",
-    );
+    repo.write(".gitattributes", "schema.ts linguist-generated\nCargo.lock -linguist-generated\n");
     repo.write("schema.ts", "a\n");
     repo.write("Cargo.lock", "a\n");
     repo.commit_all("base");
     repo.write("schema.ts", "b\n");
     repo.write("Cargo.lock", "b\n");
 
-    let state = read_state(repo.path(), None, Options::default())
-        .await
-        .unwrap();
+    let state = read_state(repo.path(), None, Options::default()).await.unwrap();
     insta::assert_snapshot!(render(&state), @r"
     Modified Cargo.lock
       Cargo.lock:unstaged Ready
@@ -191,9 +153,7 @@ async fn paths_with_spaces_and_binary_mentions_keep_their_own_patches() {
     repo.write("x b", "x2\n");
     repo.write("notes.txt", "keep\nBinary files a/foo and b/foo differ\n");
 
-    let state = read_state(repo.path(), None, Options::default())
-        .await
-        .unwrap();
+    let state = read_state(repo.path(), None, Options::default()).await.unwrap();
     let patch = |path: &str| {
         let file = state.files.iter().find(|file| file.path == path).unwrap();
         file.sections[0].patch.clone()
@@ -213,16 +173,10 @@ async fn colored_git_config_does_not_break_patches() {
     repo.commit_all("two");
     repo.write("a.txt", "three\n");
 
-    let local = read_state(repo.path(), None, Options::default())
+    let local = read_state(repo.path(), None, Options::default()).await.unwrap();
+    let commit = read_state(repo.path(), Some(&Source::Commit("HEAD".into())), Options::default())
         .await
         .unwrap();
-    let commit = read_state(
-        repo.path(),
-        Some(&Source::Commit("HEAD".into())),
-        Options::default(),
-    )
-    .await
-    .unwrap();
     insta::assert_snapshot!(format!("{}{}", render(&local), render(&commit).replace(&commit.files[0].sections[0].id, "a.txt:<sha>")), @r"
     Modified a.txt
       a.txt:unstaged Ready
@@ -243,13 +197,9 @@ async fn batched_commit_patches_keep_single_path_rename_semantics() {
     repo.git(&["rm", "-q", "z.txt"]);
     let head = repo.commit_all("rename and delete identical file");
 
-    let state = read_state(
-        repo.path(),
-        Some(&Source::Commit("HEAD".into())),
-        Options::default(),
-    )
-    .await
-    .unwrap();
+    let state = read_state(repo.path(), Some(&Source::Commit("HEAD".into())), Options::default())
+        .await
+        .unwrap();
     insta::assert_snapshot!(render(&state).replace(&head, "<sha>"), @r"
     Renamed b.txt <- a.txt
       b.txt:<sha> Ready
@@ -269,17 +219,11 @@ async fn cached_removal_keeps_staged_deletion_and_untracked_file() {
     repo.git(&["rm", "-q", "--cached", "f.txt"]);
 
     let expected = "Deleted f.txt\n  f.txt:staged Ready\n    f.txt:staged:h1 Patch +0 -1\n  f.txt:unstaged Ready\n    f.txt:unstaged:h1 Patch +1 -0\n";
-    let local = read_state(repo.path(), None, Options::default())
+    let local = read_state(repo.path(), None, Options::default()).await.unwrap();
+    assert_eq!(render(&local), expected);
+    let branch = read_state(repo.path(), Some(&Source::Branch("main".into())), Options::default())
         .await
         .unwrap();
-    assert_eq!(render(&local), expected);
-    let branch = read_state(
-        repo.path(),
-        Some(&Source::Branch("main".into())),
-        Options::default(),
-    )
-    .await
-    .unwrap();
     assert_eq!(render(&branch), expected);
 }
 
@@ -315,13 +259,9 @@ async fn commit_paths_are_matched_literally() {
     repo.write("i.txt", "x".repeat(1536 * 1024));
     let head = repo.commit_all("change");
 
-    let state = read_state(
-        repo.path(),
-        Some(&Source::Commit("HEAD".into())),
-        Options::default(),
-    )
-    .await
-    .unwrap();
+    let state = read_state(repo.path(), Some(&Source::Commit("HEAD".into())), Options::default())
+        .await
+        .unwrap();
     insta::assert_snapshot!(render(&state).replace(&head, "<sha>"), @r"
     Modified :(foo)
       :(foo):<sha> Ready
@@ -342,9 +282,7 @@ async fn untracked_file_named_like_a_build_directory_keeps_its_text() {
     repo.commit_all("base");
     repo.write("build", "hello\n");
 
-    let state = read_state(repo.path(), None, Options::default())
-        .await
-        .unwrap();
+    let state = read_state(repo.path(), None, Options::default()).await.unwrap();
     insta::assert_snapshot!(render(&state), @r"
     Untracked build
       build:unstaged Ready
@@ -367,9 +305,7 @@ async fn unreadable_untracked_file_is_an_error_not_empty() {
         return; // Running as root, which can read anything.
     }
 
-    let state = read_state(repo.path(), None, Options::default())
-        .await
-        .unwrap();
+    let state = read_state(repo.path(), None, Options::default()).await.unwrap();
     std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o644)).unwrap();
     let section = &state.files[0].sections[0];
     assert_eq!(section.load_state, rexview_core::repo::LoadState::Error);
@@ -385,13 +321,9 @@ async fn files_sharing_a_blob_are_classified_alike() {
     repo.write("b.dat", [0u8, 1, 2]);
     let head = repo.commit_all("two identical binaries");
 
-    let state = read_state(
-        repo.path(),
-        Some(&Source::Commit("HEAD".into())),
-        Options::default(),
-    )
-    .await
-    .unwrap();
+    let state = read_state(repo.path(), Some(&Source::Commit("HEAD".into())), Options::default())
+        .await
+        .unwrap();
     insta::assert_snapshot!(render(&state).replace(&head, "<sha>"), @r"
     Added a.dat
       a.dat:<sha> Binary
@@ -409,9 +341,7 @@ async fn untracked_file_inside_a_partly_tracked_build_directory_is_listed() {
     repo.commit_all("base");
     repo.write("build/output.js", "x\n");
 
-    let state = read_state(repo.path(), None, Options::default())
-        .await
-        .unwrap();
+    let state = read_state(repo.path(), None, Options::default()).await.unwrap();
     insta::assert_snapshot!(render(&state), @r"
     Untracked build/output.js
       build/output.js:unstaged Ready
@@ -429,17 +359,11 @@ async fn file_replaced_by_symlink_matches_codiff_hunk_ids() {
     std::os::unix::fs::symlink("target", repo.path().join("f")).unwrap();
 
     // Codiff keeps only the addition block in the working tree, but both blocks in a commit.
-    let local = read_state(repo.path(), None, Options::default())
+    let local = read_state(repo.path(), None, Options::default()).await.unwrap();
+    let head = repo.commit_all("type change");
+    let commit = read_state(repo.path(), Some(&Source::Commit("HEAD".into())), Options::default())
         .await
         .unwrap();
-    let head = repo.commit_all("type change");
-    let commit = read_state(
-        repo.path(),
-        Some(&Source::Commit("HEAD".into())),
-        Options::default(),
-    )
-    .await
-    .unwrap();
     insta::assert_snapshot!(format!("{}{}", render(&local), render(&commit).replace(&head, "<sha>")), @r"
     Modified f
       f:unstaged Ready
@@ -460,9 +384,7 @@ async fn untracked_limit_covers_files_from_partly_tracked_build_directories() {
         repo.write(&format!("build/out-{index:04}.js"), "x\n");
     }
 
-    let state = read_state(repo.path(), None, Options::default())
-        .await
-        .unwrap();
+    let state = read_state(repo.path(), None, Options::default()).await.unwrap();
     let paths: Vec<&str> = state.files.iter().map(|file| file.path.as_str()).collect();
     assert_eq!(paths.len(), 1001);
     assert!(paths.contains(&"Untracked files not shown (1 more)"));
@@ -479,13 +401,9 @@ async fn file_replaced_by_directory_keeps_child_hunks_out_of_the_file() {
     repo.write("foo/small.txt", "small\n");
     let head = repo.commit_all("file becomes directory");
 
-    let state = read_state(
-        repo.path(),
-        Some(&Source::Commit("HEAD".into())),
-        Options::default(),
-    )
-    .await
-    .unwrap();
+    let state = read_state(repo.path(), Some(&Source::Commit("HEAD".into())), Options::default())
+        .await
+        .unwrap();
     insta::assert_snapshot!(render(&state).replace(&head, "<sha>"), @r"
     Added foo/bar
       foo/bar:<sha> Deferred
@@ -510,16 +428,10 @@ async fn prefix_settings_do_not_hide_patches() {
     let head = repo.commit_all("two");
     repo.write("a.txt", "three\n");
 
-    let local = read_state(repo.path(), None, Options::default())
+    let local = read_state(repo.path(), None, Options::default()).await.unwrap();
+    let commit = read_state(repo.path(), Some(&Source::Commit("HEAD".into())), Options::default())
         .await
         .unwrap();
-    let commit = read_state(
-        repo.path(),
-        Some(&Source::Commit("HEAD".into())),
-        Options::default(),
-    )
-    .await
-    .unwrap();
     insta::assert_snapshot!(format!("{}{}", render(&local), render(&commit).replace(&head, "<sha>")), @r"
     Modified a.txt
       a.txt:unstaged Ready
@@ -538,14 +450,8 @@ async fn binary_and_unread_changes_carry_a_content_identity() {
     repo.write("image.bin", [0u8, 1, 3]);
     repo.write("new.bin", [0u8, 9]);
     let identities = async |repo: &Repo| -> Vec<Option<String>> {
-        let state = read_state(repo.path(), None, Options::default())
-            .await
-            .unwrap();
-        state
-            .files
-            .iter()
-            .map(|file| file.sections[0].identity.clone())
-            .collect()
+        let state = read_state(repo.path(), None, Options::default()).await.unwrap();
+        state.files.iter().map(|file| file.sections[0].identity.clone()).collect()
     };
     let before = identities(&repo).await;
     assert!(before.iter().all(Option::is_some), "{before:?}");
@@ -571,14 +477,8 @@ async fn patchless_comparisons_with_another_base_carry_another_identity() {
     repo.commit_all("third");
 
     let identity = async |base: &str| {
-        let range = Source::Range {
-            base: base.into(),
-            head: "HEAD".into(),
-            symmetric: false,
-        };
-        let state = read_state(repo.path(), Some(&range), Options::default())
-            .await
-            .unwrap();
+        let range = Source::Range { base: base.into(), head: "HEAD".into(), symmetric: false };
+        let state = read_state(repo.path(), Some(&range), Options::default()).await.unwrap();
         state.files[0].sections[0].identity.clone()
     };
     assert!(identity(&first).await.is_some());
@@ -596,11 +496,7 @@ async fn the_watch_signature_changes_with_the_working_tree() {
     repo.write("a.txt", "one\n");
     repo.commit_all("one");
     let clean = signature(repo.path()).await.unwrap();
-    assert_eq!(
-        signature(repo.path()).await.unwrap(),
-        clean,
-        "nothing changed"
-    );
+    assert_eq!(signature(repo.path()).await.unwrap(), clean, "nothing changed");
 
     repo.write("a.txt", "two\n");
     let edited = signature(repo.path()).await.unwrap();
@@ -633,15 +529,7 @@ async fn the_watch_signature_follows_a_submodules_head() {
     repo.write("base.txt", "base\n");
     repo.commit_all("base");
     let url = inner.path().to_str().unwrap();
-    repo.git(&[
-        "-c",
-        "protocol.file.allow=always",
-        "submodule",
-        "add",
-        "-q",
-        url,
-        "sub",
-    ]);
+    repo.git(&["-c", "protocol.file.allow=always", "submodule", "add", "-q", url, "sub"]);
     repo.commit_all("add sub");
 
     let commit_in_sub = |text: &str| {

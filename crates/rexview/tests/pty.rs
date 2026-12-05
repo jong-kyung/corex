@@ -70,10 +70,9 @@ impl Session {
         // The settings are given without their braces, so the agent can go first.
         let config = match config {
             Some(config) if !claude || config.contains("\"agent\"") => Some(config.to_owned()),
-            config if claude => Some(format!(
-                "\"agent\": \"claude\", {}",
-                config.unwrap_or_default()
-            )),
+            config if claude => {
+                Some(format!("\"agent\": \"claude\", {}", config.unwrap_or_default()))
+            }
             _ => None,
         };
         if let Some(config) = config {
@@ -84,12 +83,7 @@ impl Session {
             )
             .unwrap();
         }
-        let size = PtySize {
-            rows: ROWS,
-            cols: COLS,
-            pixel_width: 0,
-            pixel_height: 0,
-        };
+        let size = PtySize { rows: ROWS, cols: COLS, pixel_width: 0, pixel_height: 0 };
         let pair = native_pty_system().openpty(size).unwrap();
         let mut command = CommandBuilder::new(program);
         command.args(args);
@@ -143,12 +137,8 @@ impl Session {
         let output = Arc::new(Mutex::new(Vec::new()));
         let writer = Arc::new(Mutex::new(pair.master.take_writer().unwrap()));
         let mut reader = pair.master.try_clone_reader().unwrap();
-        let (thread_screen, thread_frame, thread_output, thread_writer) = (
-            screen.clone(),
-            frame.clone(),
-            output.clone(),
-            writer.clone(),
-        );
+        let (thread_screen, thread_frame, thread_output, thread_writer) =
+            (screen.clone(), frame.clone(), output.clone(), writer.clone());
         std::thread::spawn(move || {
             let mut buffer = [0; 4096];
             let mut answered = 0;
@@ -207,11 +197,7 @@ impl Session {
             if let Some(frame) = frame.filter(|frame| check(frame)) {
                 return frame;
             }
-            assert!(
-                started.elapsed() < TIMEOUT,
-                "no frame showed {what}:\n{}",
-                self.contents()
-            );
+            assert!(started.elapsed() < TIMEOUT, "no frame showed {what}:\n{}", self.contents());
             std::thread::sleep(Duration::from_millis(20));
         }
     }
@@ -264,11 +250,7 @@ impl Session {
             if let Some(status) = self.child.try_wait().unwrap() {
                 return status;
             }
-            assert!(
-                started.elapsed() < TIMEOUT,
-                "rexview did not exit:\n{}",
-                self.contents()
-            );
+            assert!(started.elapsed() < TIMEOUT, "rexview did not exit:\n{}", self.contents());
             std::thread::sleep(Duration::from_millis(20));
         }
     }
@@ -291,11 +273,7 @@ fn review() -> Repo {
     let repo = Repo::new();
     repo.write("src/app.rs", lines(200));
     repo.commit_all("base");
-    let changed = replace_line(
-        &replace_line(&lines(200), 3, "fn top() {}"),
-        100,
-        "fn middle() {}",
-    );
+    let changed = replace_line(&replace_line(&lines(200), 3, "fn top() {}"), 100, "fn middle() {}");
     repo.write("src/app.rs", replace_line(&changed, 197, "fn bottom() {}"));
     repo.write("README.md", "# demo\n");
     repo
@@ -317,11 +295,7 @@ fn shows_the_review_and_restores_the_terminal_on_quit() {
     session.send(b"q");
     assert!(session.wait_exit().success());
     let output = session.output_after_exit();
-    let has = |sequence: &[u8]| {
-        output
-            .windows(sequence.len())
-            .any(|window| window == sequence)
-    };
+    let has = |sequence: &[u8]| output.windows(sequence.len()).any(|window| window == sequence);
     assert!(has(b"\x1b[?1049l"), "the alternate screen is left");
     assert!(has(b"\x1b[?1000l"), "mouse reporting is turned off");
 }
@@ -331,10 +305,7 @@ fn keys_and_the_mouse_move_through_the_review() {
     let repo = review();
     let session = Session::start(&repo, &[], None);
     let first = session.wait_for("fn top() {}");
-    assert!(
-        !first.contains("# demo"),
-        "README.md starts below the screen"
-    );
+    assert!(!first.contains("# demo"), "README.md starts below the screen");
 
     session.send(b"G");
     session.wait_until("the bottom", |frame| {
@@ -347,9 +318,7 @@ fn keys_and_the_mouse_move_through_the_review() {
 
     // SGR mouse reports: wheel down three times over the diff.
     session.send(b"\x1b[<65;60;10M\x1b[<65;60;10M\x1b[<65;60;10M");
-    session.wait_until("a scrolled diff", |frame| {
-        frame != top && !frame.contains("fn top() {}")
-    });
+    session.wait_until("a scrolled diff", |frame| frame != top && !frame.contains("fn top() {}"));
 
     session.send(b"\t");
     session.wait_for(" select ");
@@ -443,11 +412,8 @@ fn viewed_marks_survive_a_restart() {
 #[test]
 fn the_config_sets_the_starting_diff_style() {
     let repo = review();
-    let mut session = Session::start(
-        &repo,
-        &[],
-        Some(r#""diff_style": "unified", "theme": "light""#),
-    );
+    let mut session =
+        Session::start(&repo, &[], Some(r#""diff_style": "unified", "theme": "light""#));
     session.wait_for("unified");
     session.send(b"q");
     assert!(session.wait_exit().success());
@@ -475,18 +441,13 @@ fn pi_is_found_where_its_installer_put_it_off_the_path() {
     let pi = pi_home.path().join("bin/pi");
     std::fs::write(
         &pi,
-        format!(
-            "#!/bin/sh\ntouch '{}'\nexit 1\n",
-            pi_home.path().join("ran").display()
-        ),
+        format!("#!/bin/sh\ntouch '{}'\nexit 1\n", pi_home.path().join("ran").display()),
     )
     .unwrap();
     std::fs::set_permissions(&pi, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     let login_shell_path = "/usr/bin:/bin:/usr/sbin:/sbin";
-    let env = [
-        ("PATH", login_shell_path),
-        ("PI_CODING_AGENT_DIR", pi_home.path().to_str().unwrap()),
-    ];
+    let env =
+        [("PATH", login_shell_path), ("PI_CODING_AGENT_DIR", pi_home.path().to_str().unwrap())];
     let mut session = Session::start_with(
         &repo,
         &["-w"],
@@ -509,11 +470,7 @@ fn written_pid(path: &std::path::Path) -> String {
         {
             return pid.trim().to_owned();
         }
-        assert!(
-            started.elapsed() < TIMEOUT,
-            "nothing wrote {}",
-            path.display()
-        );
+        assert!(started.elapsed() < TIMEOUT, "nothing wrote {}", path.display());
         std::thread::sleep(Duration::from_millis(20));
     }
 }
@@ -524,10 +481,7 @@ const RENAME: &str = r#"{"version":4,"kind":"narrative","title":"Rename","focus"
 fn stops(pid: &str) -> bool {
     let started = Instant::now();
     while started.elapsed() < TIMEOUT {
-        let alive = std::process::Command::new("kill")
-            .args(["-0", pid])
-            .status()
-            .unwrap();
+        let alive = std::process::Command::new("kill").args(["-0", pid]).status().unwrap();
         if !alive.success() {
             return true;
         }
@@ -552,13 +506,7 @@ fn rexs_toggle_has_the_agent_write_a_walkthrough_unless_the_setting_is_off() {
     let program = claude.path().join("claude");
     let env = [("REXVIEW_CLAUDE_PATH", program.to_str().unwrap())];
     let start = |config| {
-        Session::start_with(
-            &repo,
-            &["--by-setting"],
-            config,
-            &TempDir::new().unwrap(),
-            &env,
-        )
+        Session::start_with(&repo, &["--by-setting"], config, &TempDir::new().unwrap(), &env)
     };
 
     let mut session = start(None);
@@ -592,18 +540,10 @@ fn an_agent_writes_the_walkthrough_while_the_diff_shows() {
     std::fs::write(claude.path().join("go"), "").unwrap();
     session.wait_for("Name the top");
     let screen = session.wait_for("Renames the top function.");
-    assert!(
-        screen.contains("fn top() {}"),
-        "the stop shows its hunk:\n{screen}"
-    );
+    assert!(screen.contains("fn top() {}"), "the stop shows its hunk:\n{screen}");
 
     let args = std::fs::read_to_string(claude.path().join("args")).unwrap();
-    for expected in [
-        "--model\nsonnet\n",
-        "--effort\nhigh\n",
-        "--tools\n\n",
-        "--json-schema\n",
-    ] {
+    for expected in ["--model\nsonnet\n", "--effort\nhigh\n", "--tools\n\n", "--json-schema\n"] {
         assert!(args.contains(expected), "{expected:?} in {args}");
     }
     let prompt = std::fs::read_to_string(claude.path().join("prompt")).unwrap();
@@ -693,11 +633,7 @@ echo "{\"type\":\"result\",\"is_error\":false,\"result\":\"\",\"structured_outpu
 
     let mut session = start();
     session.wait_for("Version 2");
-    assert_eq!(
-        runs().trim(),
-        "2",
-        "the refresh replaced the cached walkthrough"
-    );
+    assert_eq!(runs().trim(), "2", "the refresh replaced the cached walkthrough");
     session.send(b"q");
     assert!(session.wait_exit().success());
 }
@@ -707,19 +643,13 @@ fn local_changes_show_a_notice_and_refresh_on_request() {
     let repo = review();
     let mut session = Session::start(&repo, &[], None);
     session.wait_for("fn top() {}");
-    repo.write(
-        "src/app.rs",
-        replace_line(&lines(200), 3, "fn renamed() {}"),
-    );
+    repo.write("src/app.rs", replace_line(&lines(200), 3, "fn renamed() {}"));
     session.wait_for("Local changes detected: r refreshes");
     session.send(b"r");
     let screen = session.wait_until("the refreshed diff", |frame| {
         frame.contains("fn renamed() {}") && !frame.contains("Local changes detected")
     });
-    assert!(
-        !screen.contains("fn middle() {}"),
-        "the reverted hunks are gone:\n{screen}"
-    );
+    assert!(!screen.contains("fn middle() {}"), "the reverted hunks are gone:\n{screen}");
     session.send(b"q");
     assert!(session.wait_exit().success());
 }
@@ -736,19 +666,13 @@ echo "{\"type\":\"result\",\"is_error\":false,\"result\":\"\",\"structured_outpu
     );
     let mut session = start_generating(&repo, &claude, None);
     session.wait_for("Version 1");
-    repo.write(
-        "src/app.rs",
-        replace_line(&lines(200), 3, "fn renamed() {}"),
-    );
+    repo.write("src/app.rs", replace_line(&lines(200), 3, "fn renamed() {}"));
     session.wait_for("Local changes detected");
     session.send(b"r");
     session.wait_for("Version 2");
     let prompt = std::fs::read_to_string(claude.path().join("prompt-2")).unwrap();
     assert!(prompt.contains("Previous walkthrough to update:") && prompt.contains("Version 1"));
-    assert!(
-        prompt.contains("fn renamed() {}"),
-        "the prompt has the new diff"
-    );
+    assert!(prompt.contains("fn renamed() {}"), "the prompt has the new diff");
     session.send(b"q");
     assert!(session.wait_exit().success());
 }
@@ -765,17 +689,11 @@ fn a_refresh_reads_the_walkthrough_file_again() {
         )
     };
     std::fs::write(&walkthrough, document("The bottom", "h3")).unwrap();
-    let mut session = Session::start(
-        &repo,
-        &["--walkthrough-file", walkthrough.to_str().unwrap()],
-        None,
-    );
+    let mut session =
+        Session::start(&repo, &["--walkthrough-file", walkthrough.to_str().unwrap()], None);
     session.wait_for("The bottom");
     // Only one hunk is left, so h3 is gone.
-    repo.write(
-        "src/app.rs",
-        replace_line(&lines(200), 3, "fn renamed() {}"),
-    );
+    repo.write("src/app.rs", replace_line(&lines(200), 3, "fn renamed() {}"));
     session.wait_for("Local changes detected");
     session.send(b"r");
     session.wait_for("Walkthrough file could not be applied to this diff: Unresolved hunk ids");
@@ -808,10 +726,7 @@ fn a_refresh_that_stops_the_agent_tells_the_terminal() {
     let output = String::from_utf8_lossy(&session.output_after_exit()).into_owned();
     let working = output.rfind("\x1b]7501;state=working").unwrap();
     let idle = output.rfind("\x1b]7501;state=idle");
-    assert!(
-        idle.is_some_and(|idle| idle > working),
-        "the working report is replaced"
-    );
+    assert!(idle.is_some_and(|idle| idle > working), "the working report is replaced");
 }
 
 #[test]
@@ -855,11 +770,8 @@ fn a_refresh_that_empties_the_diff_says_where_the_changes_went() {
         r#"{"version":4,"kind":"narrative","title":"T","focus":"F.","chapters":[{"id":"c","title":"Core","icon":"path","blurb":"B.","stops":[{"id":"s1","title":"The top","importance":"normal","prose":"P.","hunkIds":["src/app.rs:unstaged:h1"]}]}]}"#,
     )
     .unwrap();
-    let mut session = Session::start(
-        &repo,
-        &["--walkthrough-file", walkthrough.to_str().unwrap()],
-        None,
-    );
+    let mut session =
+        Session::start(&repo, &["--walkthrough-file", walkthrough.to_str().unwrap()], None);
     session.wait_for("The top");
     repo.commit_all("Rename things");
     session.wait_for("Local changes detected");
@@ -886,9 +798,7 @@ fn a_refresh_that_works_again_clears_its_error() {
     // The branch comes back where it was, so the review is the same as before.
     repo.git(&["branch", "base", &base]);
     session.send(b"r");
-    session.wait_until("the error cleared", |frame| {
-        !frame.contains("Could not refresh")
-    });
+    session.wait_until("the error cleared", |frame| !frame.contains("Could not refresh"));
     session.send(b"q");
     assert!(session.wait_exit().success());
 }
@@ -1080,9 +990,7 @@ fn viewed_files_follow_github_both_ways() {
     session.wait_for("▾ src/app.rs");
     let mutations = gh.path().join("mutations");
     let started = Instant::now();
-    while std::fs::read_to_string(&mutations)
-        .unwrap_or_default()
-        .is_empty()
+    while std::fs::read_to_string(&mutations).unwrap_or_default().is_empty()
         && started.elapsed() < TIMEOUT
     {
         std::thread::sleep(Duration::from_millis(20));
@@ -1125,9 +1033,7 @@ fn a_refresh_shows_a_mark_undone_on_github() {
     session.wait_for("▸ src/app.rs");
     let mutations = gh.path().join("mutations");
     let started = Instant::now();
-    while std::fs::read_to_string(&mutations)
-        .unwrap_or_default()
-        .is_empty()
+    while std::fs::read_to_string(&mutations).unwrap_or_default().is_empty()
         && started.elapsed() < TIMEOUT
     {
         std::thread::sleep(Duration::from_millis(20));
@@ -1161,10 +1067,7 @@ fn quitting_undoes_a_mark_github_refuses_meanwhile() {
     session.send(b"q");
     assert!(session.wait_exit().success());
     let saved = std::fs::read_to_string(state_home.path().join("rexview/viewed.json")).unwrap();
-    assert!(
-        !saved.contains("file:src/app.rs"),
-        "the refused mark isn't kept: {saved}"
-    );
+    assert!(!saved.contains("file:src/app.rs"), "the refused mark isn't kept: {saved}");
 }
 
 /// A script in its own directory that stands in for a program: it records its
@@ -1244,11 +1147,7 @@ fn quitting_prints_a_refused_comment_that_waits_for_the_text_being_written() {
     assert!(session.wait_exit().success());
     let output = String::from_utf8_lossy(&session.output_after_exit()).into_owned();
     let restored = output.rfind("\x1b[?1049l").unwrap();
-    assert!(
-        output[restored..].contains("Refused one"),
-        "{:?}",
-        &output[restored..]
-    );
+    assert!(output[restored..].contains("Refused one"), "{:?}", &output[restored..]);
 }
 
 #[test]
@@ -1386,10 +1285,7 @@ fn the_review_says_once_a_day_when_a_newer_rexview_is_out() {
     ];
     let looked = || {
         let asked = server.asked.lock().unwrap();
-        asked
-            .iter()
-            .filter(|path| *path == "/releases/latest")
-            .count()
+        asked.iter().filter(|path| *path == "/releases/latest").count()
     };
     for _ in 0..2 {
         let state_home = TempDir::new().unwrap();
@@ -1479,9 +1375,7 @@ fn quitting_says_when_github_refused_one_of_several_viewed_marks() {
     session.send(b"v");
     let mutations = gh.path().join("mutations");
     let started = Instant::now();
-    while std::fs::read_to_string(&mutations)
-        .unwrap_or_default()
-        .is_empty()
+    while std::fs::read_to_string(&mutations).unwrap_or_default().is_empty()
         && started.elapsed() < TIMEOUT
     {
         std::thread::sleep(Duration::from_millis(20));
@@ -1681,11 +1575,7 @@ fn rexview_answers_keys_while_a_pull_request_refreshes() {
     let quit = Instant::now();
     session.send(b"q");
     assert!(session.wait_exit().success());
-    assert!(
-        quit.elapsed() < Duration::from_secs(2),
-        "{:?}",
-        quit.elapsed()
-    );
+    assert!(quit.elapsed() < Duration::from_secs(2), "{:?}", quit.elapsed());
     std::fs::remove_file(&stall).unwrap();
 }
 
@@ -1710,16 +1600,10 @@ fn a_mark_made_while_a_pull_request_refreshes_stays() {
     session.wait_for("Refreshing");
     let calls = gh.path().join("calls");
     let started = Instant::now();
-    while std::fs::read_to_string(&calls)
-        .unwrap_or_default()
-        .matches("viewerViewedState")
-        .count()
+    while std::fs::read_to_string(&calls).unwrap_or_default().matches("viewerViewedState").count()
         < 2
     {
-        assert!(
-            started.elapsed() < TIMEOUT,
-            "the refresh never read what was viewed"
-        );
+        assert!(started.elapsed() < TIMEOUT, "the refresh never read what was viewed");
         std::thread::sleep(Duration::from_millis(20));
     }
     // The reviewer marks the file once the refresh has read what GitHub had viewed, and
@@ -1728,10 +1612,7 @@ fn a_mark_made_while_a_pull_request_refreshes_stays() {
     session.wait_for("[✓] Viewed");
     let mutations = gh.path().join("mutations");
     let started = Instant::now();
-    while std::fs::read_to_string(&mutations)
-        .unwrap_or_default()
-        .is_empty()
-    {
+    while std::fs::read_to_string(&mutations).unwrap_or_default().is_empty() {
         assert!(started.elapsed() < TIMEOUT, "the mark never reached GitHub");
         std::thread::sleep(Duration::from_millis(20));
     }
@@ -1745,11 +1626,7 @@ fn a_mark_made_while_a_pull_request_refreshes_stays() {
     let screen = session.wait_until("the refresh done", |frame| !frame.contains("Refreshing"));
     assert!(screen.contains("[✓] Viewed"), "{screen}");
     std::thread::sleep(Duration::from_millis(500));
-    assert!(
-        session.contents().contains("[✓] Viewed"),
-        "{}",
-        session.contents()
-    );
+    assert!(session.contents().contains("[✓] Viewed"), "{}", session.contents());
     session.send(b"q");
     assert!(session.wait_exit().success());
 }
@@ -1772,16 +1649,8 @@ fn a_refresh_asked_for_while_another_is_read_runs_without_a_key() {
     // Opening and two refreshes read the comments three times, with no other key.
     let calls = gh.path().join("calls");
     let started = Instant::now();
-    while std::fs::read_to_string(&calls)
-        .unwrap_or_default()
-        .matches("/comments?")
-        .count()
-        < 3
-    {
-        assert!(
-            started.elapsed() < Duration::from_secs(5),
-            "the second refresh waits for a key"
-        );
+    while std::fs::read_to_string(&calls).unwrap_or_default().matches("/comments?").count() < 3 {
+        assert!(started.elapsed() < Duration::from_secs(5), "the second refresh waits for a key");
         std::thread::sleep(Duration::from_millis(20));
     }
     session.send(b"q");
@@ -1815,11 +1684,8 @@ fn a_cached_walkthrough_opens_as_a_walkthrough_file() {
         .path();
     let text = std::fs::read_to_string(&cached).unwrap();
     assert!(!text.contains("\"h1\""), "{text}");
-    let mut session = Session::start(
-        &repo,
-        &["--walkthrough-file", cached.to_str().unwrap()],
-        None,
-    );
+    let mut session =
+        Session::start(&repo, &["--walkthrough-file", cached.to_str().unwrap()], None);
     session.wait_until("the cached walkthrough with its note", |frame| {
         frame.contains("Cached stop") && frame.contains("A note.")
     });
@@ -1839,16 +1705,8 @@ fn a_pull_request_whose_comments_cant_be_read_fails_at_once() {
     let started = Instant::now();
     let mut session = open_pull_request(&repo, &gh, &state_home, &[]);
     assert!(!session.wait_exit().success());
-    assert!(
-        started.elapsed() < Duration::from_secs(5),
-        "{:?}",
-        started.elapsed()
-    );
-    assert!(
-        session.contents().contains("Not Found"),
-        "{}",
-        session.contents()
-    );
+    assert!(started.elapsed() < Duration::from_secs(5), "{:?}", started.elapsed());
+    assert!(session.contents().contains("Not Found"), "{}", session.contents());
     std::fs::remove_file(gh.path().join("stall-threads")).unwrap();
 }
 
@@ -1858,11 +1716,7 @@ fn a_change_made_while_the_review_is_read_again_shows_without_a_key() {
     // A git that reads diffs slowly while `slow` exists, longer than the watcher's look.
     let tools = TempDir::new().unwrap();
     let real = String::from_utf8(
-        std::process::Command::new("sh")
-            .args(["-c", "command -v git"])
-            .output()
-            .unwrap()
-            .stdout,
+        std::process::Command::new("sh").args(["-c", "command -v git"]).output().unwrap().stdout,
     )
     .unwrap();
     let slow = tools.path().join("slow");
@@ -1880,18 +1734,9 @@ fn a_change_made_while_the_review_is_read_again_shows_without_a_key() {
         std::os::unix::fs::PermissionsExt::from_mode(0o755),
     )
     .unwrap();
-    let path = format!(
-        "{}:{}",
-        tools.path().display(),
-        std::env::var("PATH").unwrap()
-    );
-    let mut session = Session::start_with(
-        &repo,
-        &[],
-        None,
-        &TempDir::new().unwrap(),
-        &[("PATH", &path)],
-    );
+    let path = format!("{}:{}", tools.path().display(), std::env::var("PATH").unwrap());
+    let mut session =
+        Session::start_with(&repo, &[], None, &TempDir::new().unwrap(), &[("PATH", &path)]);
     session.wait_for("fn top() {}");
     std::fs::write(&slow, "").unwrap();
     session.send(b"r");
@@ -1919,10 +1764,7 @@ sleep 30 & echo $! > "$d/worker-$n"; wait"#,
     let mut session = start_generating(&repo, &claude, None);
     session.wait_for("Writing a walkthrough");
     let first = written_pid(&claude.path().join("worker-1"));
-    repo.write(
-        "src/app.rs",
-        replace_line(&lines(200), 3, "fn renamed() {}"),
-    );
+    repo.write("src/app.rs", replace_line(&lines(200), 3, "fn renamed() {}"));
     session.wait_for("Local changes detected");
     session.send(b"r");
     written_pid(&claude.path().join("worker-2"));
@@ -1962,21 +1804,12 @@ fn pasted_lines_go_into_the_text_box() {
     session.send(b"\r");
     let screen = session.wait_for_draft("First line");
     let lines: Vec<&str> = screen.lines().collect();
-    let first = lines
-        .iter()
-        .position(|line| line.contains("┃ First line"))
-        .unwrap();
-    assert!(
-        lines[first + 1].contains("┃ q"),
-        "the pasted line break stays: {screen}"
-    );
+    let first = lines.iter().position(|line| line.contains("┃ First line")).unwrap();
+    assert!(lines[first + 1].contains("┃ q"), "the pasted line break stays: {screen}");
     session.send(b"q");
     assert!(session.wait_exit().success());
     let output = String::from_utf8_lossy(&session.output_after_exit()).into_owned();
-    assert!(
-        output.contains("\x1b[?2004h"),
-        "rexview asks for pastes to be marked"
-    );
+    assert!(output.contains("\x1b[?2004h"), "rexview asks for pastes to be marked");
 }
 
 #[test]
@@ -2006,18 +1839,12 @@ fn a_mark_is_refused_once_the_pull_request_has_new_changes() {
     session.wait_for("[ ] Viewed");
     // The author pushes after the review was read.
     let pull = std::fs::read_to_string(gh.path().join("pull.json")).unwrap();
-    std::fs::write(
-        gh.path().join("pull.json"),
-        pull.replace("abc123", "def456"),
-    )
-    .unwrap();
+    std::fs::write(gh.path().join("pull.json"), pull.replace("abc123", "def456")).unwrap();
     session.send(b"v");
     session.wait_for("The pull request has new changes");
     session.wait_for("[ ] Viewed");
     assert!(
-        std::fs::read_to_string(gh.path().join("mutations"))
-            .unwrap_or_default()
-            .is_empty(),
+        std::fs::read_to_string(gh.path().join("mutations")).unwrap_or_default().is_empty(),
         "nothing went to GitHub"
     );
     session.send(b"q");
@@ -2034,11 +1861,8 @@ fn install_adds_the_skill_when_asked_in_a_terminal() {
         std::fs::create_dir(agents.path().join(agent)).unwrap();
     }
     let init = rex.path().join("init.lua");
-    let (home, pi, codex) = (
-        agents.path().join("home"),
-        agents.path().join("pi"),
-        agents.path().join("codex"),
-    );
+    let (home, pi, codex) =
+        (agents.path().join("home"), agents.path().join("pi"), agents.path().join("codex"));
     let env = [
         ("REX_CONFIG", init.to_str().unwrap()),
         ("REXVIEW_REX_PATH", fake_rex.as_str()),
@@ -2059,11 +1883,7 @@ fn install_adds_the_skill_when_asked_in_a_terminal() {
     install(b"\x04", "left Pi and Codex without the rexview skill");
     assert!(!skill.exists());
     install(b"\r", "added the rexview skill for Pi and Codex");
-    assert!(
-        std::fs::read_to_string(&skill)
-            .unwrap()
-            .contains("rexview --walkthrough-guide")
-    );
+    assert!(std::fs::read_to_string(&skill).unwrap().contains("rexview --walkthrough-guide"));
 }
 
 /// Writes a comment in a review opened from `block:from` in a stand-in for Rex, which
@@ -2075,10 +1895,7 @@ fn send_comments_in_rex(agents: &str, seconds: &str) -> (Session, TempDir) {
         "dir=\"$(dirname \"$0\")\"; case \"$*\" in *rexview_agents*) cp \"$dir/input\" \"$dir/asked\"; sleep {seconds}; echo '{agents}';; *) echo >> \"$dir/pastes\"; echo '{{}}';; esac"
     );
     let (rex, program) = fake_program("rex", &body);
-    let env = [
-        ("REXVIEW_REX_PATH", program.as_str()),
-        ("REX_BLOCK", "block:own"),
-    ];
+    let env = [("REXVIEW_REX_PATH", program.as_str()), ("REX_BLOCK", "block:own")];
     let args = ["--from-block", "block:from"];
     let session = Session::start_with(&repo, &args, None, &TempDir::new().unwrap(), &env);
     session.wait_for("fn top() {}");
@@ -2102,10 +1919,7 @@ fn comments_paste_into_the_agent_rex_finds() {
     let sent = read_json(&rex.path().join("input"));
     assert_eq!(sent["block"], "block:agent");
     let text = sent["text"].as_str().unwrap();
-    assert!(
-        text.starts_with("# Address these Review Comments\n\n1. **src/app.rs**"),
-        "{text}"
-    );
+    assert!(text.starts_with("# Address these Review Comments\n\n1. **src/app.rs**"), "{text}");
     assert!(text.ends_with("\n\n   Why?"), "{text}");
     session.send(b"q");
     assert!(session.wait_exit().success());
@@ -2142,10 +1956,7 @@ fn a_style_switched_with_s_stays_when_other_settings_change() {
     session.wait_for("unified");
     std::fs::write(session.config_file(), r#"{"theme": "light"}"#).unwrap();
     let screen = session.wait_for("Settings applied.");
-    assert!(
-        screen.lines().next().unwrap().contains("unified"),
-        "{screen}"
-    );
+    assert!(screen.lines().next().unwrap().contains("unified"), "{screen}");
     session.send(b"q");
     assert!(session.wait_exit().success());
 }
@@ -2212,10 +2023,7 @@ fn rexview_run_in_rex_opens_in_a_pane_of_its_own() {
 fn rexview_opens_here_when_asked_or_when_rex_cant_open_it() {
     let repo = review();
     let (rex, program) = fake_program("rex", "exit 1");
-    let env = [
-        ("REXVIEW_REX_PATH", program.as_str()),
-        ("REX_BLOCK", "block:shell"),
-    ];
+    let env = [("REXVIEW_REX_PATH", program.as_str()), ("REX_BLOCK", "block:shell")];
     let mut session = Session::start_with(&repo, &[], None, &TempDir::new().unwrap(), &env);
     session.wait_for("fn top() {}");
     session.send(b"q");
@@ -2234,10 +2042,7 @@ fn settings_open_over_rex_and_apply_as_they_are_saved() {
     let repo = review();
     let body = "dir=\"$(dirname \"$0\")\"; case \"$*\" in *rexview_settings*) cp \"$dir/input\" \"$dir/asked\"; echo '{\"block\":\"block:settings\",\"opened\":false}';; esac";
     let (rex, program) = fake_program("rex", body);
-    let env = [
-        ("REXVIEW_REX_PATH", program.as_str()),
-        ("REX_BLOCK", "block:own"),
-    ];
+    let env = [("REXVIEW_REX_PATH", program.as_str()), ("REX_BLOCK", "block:own")];
     let mut session = Session::start_with(&repo, &["--here"], None, &TempDir::new().unwrap(), &env);
     session.wait_for("fn top() {}");
     session.send(b",");
@@ -2254,11 +2059,8 @@ fn settings_open_over_rex_and_apply_as_they_are_saved() {
     std::fs::create_dir_all(session.config_file().parent().unwrap()).unwrap();
     std::fs::write(session.config_file(), r#"{"agnet": "pi"}"#).unwrap();
     session.wait_for("Settings not applied");
-    std::fs::write(
-        session.config_file(),
-        r#"{"keys": {"quit": "x"}, "diff_style": "unified"}"#,
-    )
-    .unwrap();
+    std::fs::write(session.config_file(), r#"{"keys": {"quit": "x"}, "diff_style": "unified"}"#)
+        .unwrap();
     session.wait_for("Settings applied.");
     session.wait_for("unified");
     session.send(b"x");
@@ -2308,13 +2110,8 @@ fn a_link_in_a_comment_opens_from_the_terminal() {
     session.send(b"q");
     assert!(session.wait_exit().success());
     let output = String::from_utf8_lossy(&session.output_after_exit()).into_owned();
-    let opened = output
-        .find("\x1b]8;;https://e.com/r\x1b\\")
-        .expect("the link opens");
-    let text = opened
-        + output[opened..]
-            .find("the repro")
-            .expect("its text follows");
+    let opened = output.find("\x1b]8;;https://e.com/r\x1b\\").expect("the link opens");
+    let text = opened + output[opened..].find("the repro").expect("its text follows");
     assert!(output[text..].contains("\x1b]8;;\x1b\\"), "{output:?}");
 }
 
@@ -2337,8 +2134,5 @@ fn the_skill_command_adds_the_skill_without_rex_when_asked_in_a_terminal() {
     session.wait_for_output("added the rexview skill for Pi");
     assert!(session.wait_exit().success());
     let skill = std::fs::read_to_string(home.join(".agents/skills/rexview/SKILL.md")).unwrap();
-    assert!(
-        skill.contains("rexview --walkthrough-guide") && !skill.contains("rex do"),
-        "{skill}"
-    );
+    assert!(skill.contains("rexview --walkthrough-guide") && !skill.contains("rex do"), "{skill}");
 }

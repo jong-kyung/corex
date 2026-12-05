@@ -42,9 +42,7 @@ pub fn printable(text: &str) -> String {
 
 /// The number of terminal cells `text` takes.
 pub fn width(text: &str) -> usize {
-    text.chars()
-        .map(|character| character.width().unwrap_or(0))
-        .sum()
+    text.chars().map(|character| character.width().unwrap_or(0)).sum()
 }
 
 /// Cuts `text` to `width` terminal cells and pads it with spaces to exactly that width.
@@ -73,11 +71,8 @@ pub fn wrap(text: &str, cells: usize) -> Vec<String> {
         let mut line = String::new();
         for word in paragraph.split_whitespace() {
             let word = sanitize(word);
-            let needed = if line.is_empty() {
-                width(&word)
-            } else {
-                width(&line) + 1 + width(&word)
-            };
+            let needed =
+                if line.is_empty() { width(&word) } else { width(&line) + 1 + width(&word) };
             if needed > cells && !line.is_empty() {
                 lines.push(std::mem::take(&mut line));
             }
@@ -183,11 +178,7 @@ mod tests {
         assert_eq!(wrap("one two three four", 9), ["one two", "three", "four"]);
         assert_eq!(wrap("first\n\nsecond", 20), ["first", "", "second"]);
         assert_eq!(wrap("abcdefghij", 4), ["abcd", "efgh", "ij"]);
-        assert_eq!(
-            wrap("🙂🙃", 1),
-            ["🙂", "🙃"],
-            "a character wider than the line still moves on"
-        );
+        assert_eq!(wrap("🙂🙃", 1), ["🙂", "🙃"], "a character wider than the line still moves on");
         assert_eq!(width(&sanitize("\tx\u{1b}")), 6);
     }
 }

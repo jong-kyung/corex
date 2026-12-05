@@ -17,11 +17,9 @@ fn rexview(config: &Path, rex: &Path, args: &[&str]) -> Output {
 fn sandbox_agents(command: &mut Command, directory: &Path) {
     command.env("HOME", directory.join("home"));
     command.env("XDG_CONFIG_HOME", directory.join("home/.config"));
-    for (variable, agent) in [
-        ("PI_CODING_AGENT_DIR", "pi"),
-        ("CLAUDE_CONFIG_DIR", "claude"),
-        ("CODEX_HOME", "codex"),
-    ] {
+    for (variable, agent) in
+        [("PI_CODING_AGENT_DIR", "pi"), ("CLAUDE_CONFIG_DIR", "claude"), ("CODEX_HOME", "codex")]
+    {
         command.env(variable, directory.join(agent));
     }
 }
@@ -29,11 +27,7 @@ fn sandbox_agents(command: &mut Command, directory: &Path) {
 fn fake_rex(dir: &Path) -> std::path::PathBuf {
     let path = dir.join("rex");
     let log = dir.join("calls");
-    std::fs::write(
-        &path,
-        format!("#!/bin/sh\necho \"$*\" >> '{}'\n", log.display()),
-    )
-    .unwrap();
+    std::fs::write(&path, format!("#!/bin/sh\necho \"$*\" >> '{}'\n", log.display())).unwrap();
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
     path
 }
@@ -52,10 +46,7 @@ fn install_keeps_the_settings_and_uninstall_removes_everything() {
 
     let output = rexview(config.path(), &rex, &["install"]);
     assert!(output.status.success(), "{output:?}");
-    assert_eq!(
-        read(&init),
-        "rex.bind(\"cmd+d\", \"pane.split\")\nrequire(\"rexview\")\n"
-    );
+    assert_eq!(read(&init), "rex.bind(\"cmd+d\", \"pane.split\")\nrequire(\"rexview\")\n");
     let action = read(&config.path().join("rexview_open.lua"));
     let line = format!("local BIN = \"{}\"\n", env!("CARGO_BIN_EXE_rexview"));
     assert!(action.contains(&line), "{action}");
@@ -87,10 +78,7 @@ fn install_keeps_the_settings_and_uninstall_removes_everything() {
 /// Runs rexview with `REX_CONFIG` at `init` itself.
 fn rexview_with_init(init: &Path, rex: &Path, args: &[&str]) -> Output {
     let mut command = Command::new(env!("CARGO_BIN_EXE_rexview"));
-    command
-        .args(args)
-        .env("REX_CONFIG", init)
-        .env("REXVIEW_REX_PATH", rex);
+    command.args(args).env("REX_CONFIG", init).env("REXVIEW_REX_PATH", rex);
     sandbox_agents(&mut command, &init.with_file_name("agents"));
     command.output().unwrap()
 }
@@ -105,18 +93,11 @@ fn install_refuses_a_rex_config_that_names_rexviews_own_files() {
         std::fs::write(&init, "rex.bind(\"cmd+d\", \"pane.split\")\n").unwrap();
         let output = rexview_with_init(&init, &rex, &["install"]);
         assert!(!output.status.success(), "{output:?}");
-        assert!(
-            String::from_utf8_lossy(&output.stderr).contains("REX_CONFIG"),
-            "{output:?}"
-        );
+        assert!(String::from_utf8_lossy(&output.stderr).contains("REX_CONFIG"), "{output:?}");
         assert_eq!(read(&init), "rex.bind(\"cmd+d\", \"pane.split\")\n");
         std::fs::remove_file(&init).unwrap();
     }
-    assert_eq!(
-        std::fs::read_dir(config.path()).unwrap().count(),
-        0,
-        "nothing written"
-    );
+    assert_eq!(std::fs::read_dir(config.path()).unwrap().count(), 0, "nothing written");
 }
 
 #[test]
@@ -129,34 +110,20 @@ fn install_and_uninstall_leave_files_that_arent_rexviews() {
     std::fs::write(config.path().join("init.lua"), "keep()\n").unwrap();
     let output = rexview(config.path(), &rex, &["install"]);
     assert!(!output.status.success(), "{output:?}");
-    assert!(
-        String::from_utf8_lossy(&output.stderr).contains("isn't rexview's"),
-        "{output:?}"
-    );
+    assert!(String::from_utf8_lossy(&output.stderr).contains("isn't rexview's"), "{output:?}");
     assert_eq!(read(&config.path().join("rexview_open.lua")), mine);
-    assert_eq!(
-        read(&config.path().join("init.lua")),
-        "keep()\n",
-        "nothing written"
-    );
+    assert_eq!(read(&config.path().join("init.lua")), "keep()\n", "nothing written");
     assert!(!config.path().join("rexview.lua").exists());
 
     // Settings someone else wrote stay on uninstall too.
     std::fs::write(config.path().join("rexview.lua"), "-- my settings\n").unwrap();
-    std::fs::write(
-        config.path().join("init.lua"),
-        "keep()\nrequire(\"rexview\")\n",
-    )
-    .unwrap();
+    std::fs::write(config.path().join("init.lua"), "keep()\nrequire(\"rexview\")\n").unwrap();
     let output = rexview(config.path(), &rex, &["uninstall"]);
     assert!(output.status.success(), "{output:?}");
     assert_eq!(read(&config.path().join("init.lua")), "keep()\n");
     assert_eq!(read(&config.path().join("rexview.lua")), "-- my settings\n");
     assert_eq!(read(&config.path().join("rexview_open.lua")), mine);
-    assert!(
-        String::from_utf8_lossy(&output.stdout).contains("isn't rexview's"),
-        "{output:?}"
-    );
+    assert!(String::from_utf8_lossy(&output.stdout).contains("isn't rexview's"), "{output:?}");
 }
 
 #[test]
@@ -166,10 +133,7 @@ fn install_says_how_to_reload_when_rex_cannot() {
     assert!(output.status.success(), "{output:?}");
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains("rex config reload"), "{stderr}");
-    assert_eq!(
-        read(&config.path().join("init.lua")),
-        "require(\"rexview\")\n"
-    );
+    assert_eq!(read(&config.path().join("init.lua")), "require(\"rexview\")\n");
 }
 
 #[test]
@@ -192,11 +156,7 @@ fn install_keeps_the_link_rexview_was_run_by() {
     assert!(output.status.success(), "{output:?}");
     assert!(read(&config.path().join("rexview_open.lua")).contains(&line));
     std::fs::remove_file(config.path().join("rexview_open.lua")).unwrap();
-    let path = format!(
-        "{}:{}",
-        bin.path().display(),
-        std::env::var("PATH").unwrap()
-    );
+    let path = format!("{}:{}", bin.path().display(), std::env::var("PATH").unwrap());
     let mut command = Command::new("rexview");
     command
         .arg("install")
@@ -243,11 +203,7 @@ impl Home {
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(path, "").unwrap();
         }
-        std::fs::write(
-            dir.path().join("rex/init.lua"),
-            "keep()\nrequire(\"rexview\")\n",
-        )
-        .unwrap();
+        std::fs::write(dir.path().join("rex/init.lua"), "keep()\nrequire(\"rexview\")\n").unwrap();
         std::fs::create_dir(dir.path().join("bin")).unwrap();
         Self { dir }
     }
@@ -325,10 +281,7 @@ fn implode_removes_rexview_and_everything_it_keeps() {
         assert!(!home.path(gone).exists(), "{gone} is gone");
     }
     assert_eq!(read(&home.path("rex/init.lua")), "keep()\n");
-    assert!(
-        !rexview.exists() && !link.is_symlink(),
-        "rexview and its link are gone"
-    );
+    assert!(!rexview.exists() && !link.is_symlink(), "rexview and its link are gone");
     assert!(read(&home.path("bin/calls")).contains("config reload"));
 }
 
@@ -344,10 +297,7 @@ fn implode_asks_first_and_leaves_a_build() {
     let output = home.run(Path::new(env!("CARGO_BIN_EXE_rexview")), &["implode", "-y"]);
     assert!(output.status.success(), "{output:?}");
     assert!(!home.path("state/rexview").exists());
-    assert!(
-        Path::new(env!("CARGO_BIN_EXE_rexview")).exists(),
-        "a build stays"
-    );
+    assert!(Path::new(env!("CARGO_BIN_EXE_rexview")).exists(), "a build stays");
 }
 
 #[test]
@@ -358,16 +308,10 @@ fn implode_leaves_homebrews_rexview_to_homebrew() {
     std::os::unix::fs::symlink(&rexview, &link).unwrap();
     let output = home.run(&link, &["implode", "--yes"]);
     assert!(output.status.success(), "{output:?}");
-    assert!(
-        rexview.exists() && link.is_symlink(),
-        "Homebrew's files stay"
-    );
+    assert!(rexview.exists() && link.is_symlink(), "Homebrew's files stay");
     assert!(!home.path("state/rexview").exists());
     let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        stdout.contains("brew uninstall jong-kyung/tap/rexview"),
-        "{stdout}"
-    );
+    assert!(stdout.contains("brew uninstall jong-kyung/tap/rexview"), "{stdout}");
 }
 
 #[test]
@@ -378,11 +322,8 @@ fn implode_takes_xdg_directories_that_are_one() {
         std::fs::write(home.path(file), "").unwrap();
     }
     let rexview = home.copy_rexview("local/rexview");
-    let env = [
-        ("XDG_CONFIG_HOME", "shared"),
-        ("XDG_STATE_HOME", "shared"),
-        ("XDG_CACHE_HOME", "shared"),
-    ];
+    let env =
+        [("XDG_CONFIG_HOME", "shared"), ("XDG_STATE_HOME", "shared"), ("XDG_CACHE_HOME", "shared")];
     let output = home.run_with(&rexview, &["implode", "--yes"], &env);
     assert!(output.status.success(), "{output:?}");
     assert!(!home.path("shared/rexview").exists() && !rexview.exists());
@@ -411,18 +352,10 @@ fn install_keeps_the_permissions_of_rexs_configuration() {
     let output = rexview(config.path(), &rex, &["install"]);
     assert!(output.status.success(), "{output:?}");
     let mode = |name: &str| {
-        std::fs::metadata(config.path().join(name))
-            .unwrap()
-            .permissions()
-            .mode()
-            & 0o777
+        std::fs::metadata(config.path().join(name)).unwrap().permissions().mode() & 0o777
     };
     assert_eq!(mode("init.lua"), 0o640, "init.lua keeps its permissions");
-    assert_eq!(
-        mode("rexview_open.lua"),
-        0o644,
-        "a new file gets the usual ones"
-    );
+    assert_eq!(mode("rexview_open.lua"), 0o644, "a new file gets the usual ones");
 }
 
 #[test]
@@ -470,10 +403,7 @@ fn install_keeps_a_link_whose_file_is_gone_and_says_so() {
     std::os::unix::fs::symlink(&target, &init).unwrap();
     let output = rexview(config.path(), &rex, &["install"]);
     assert!(!output.status.success(), "{output:?}");
-    assert!(
-        String::from_utf8_lossy(&output.stderr).contains("doesn't exist"),
-        "{output:?}"
-    );
+    assert!(String::from_utf8_lossy(&output.stderr).contains("doesn't exist"), "{output:?}");
     assert!(init.is_symlink(), "the link stays");
     assert!(!target.exists());
     assert!(!config.path().join("rexview_open.lua").exists());
@@ -514,10 +444,7 @@ fn install_offers_the_skill_only_in_a_terminal_keeps_its_own_up_to_date_and_unin
     let output = rexview(config.path(), &rex, &["uninstall"]);
     assert!(output.status.success(), "{output:?}");
     let skill = read(&shared.join("SKILL.md"));
-    assert!(
-        skill.contains("--walkthrough-file") && !skill.contains("rex do"),
-        "{skill}"
-    );
+    assert!(skill.contains("--walkthrough-file") && !skill.contains("rex do"), "{skill}");
     assert!(link.is_symlink());
 
     std::fs::write(shared.join("notes.md"), "").unwrap();
@@ -541,10 +468,7 @@ fn the_skill_command_keeps_the_skill_to_rex_when_rexview_is_there_and_writes_the
     let output = rexview(config.path(), &rex, &["skill"]);
     assert!(output.status.success(), "{output:?}");
     let skill = read(&shared.join("SKILL.md"));
-    assert!(
-        skill.contains("rexview --walkthrough-file") && !skill.contains("rex do"),
-        "{skill}"
-    );
+    assert!(skill.contains("rexview --walkthrough-file") && !skill.contains("rex do"), "{skill}");
     let settings = agents.join("home/.config/rexview/config.jsonc");
     assert!(read(&settings).contains("\"$schema\""));
 
@@ -603,10 +527,7 @@ fn a_skill_reached_through_claude_codes_skills_is_linked_and_removed_once() {
     let output = rexview(config.path(), &rex, &["install"]);
     assert!(output.status.success(), "{output:?}");
     let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        !stdout.contains("linked") && !stdout.contains("isn't rexview's"),
-        "{stdout}"
-    );
+    assert!(!stdout.contains("linked") && !stdout.contains("isn't rexview's"), "{stdout}");
     let output = rexview(config.path(), &rex, &["skill", "--remove"]);
     assert!(output.status.success(), "{output:?}");
     let stdout = String::from_utf8_lossy(&output.stdout);

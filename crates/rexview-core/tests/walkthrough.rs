@@ -14,17 +14,11 @@ async fn review() -> (Repo, Vec<ChangedFile>) {
     repo.write("c.txt", "c\n");
     repo.write("Cargo.lock", "version = 1\n");
     repo.commit_all("base");
-    repo.write(
-        "a.txt",
-        replace_line(&replace_line(&lines(40), 2, "top"), 38, "bottom"),
-    );
+    repo.write("a.txt", replace_line(&replace_line(&lines(40), 2, "top"), 38, "bottom"));
     repo.write("b.txt", "b2\n");
     repo.write("c.txt", "c2\n");
     repo.write("Cargo.lock", "version = 2\n");
-    let files = read_state(repo.path(), None, Options::default())
-        .await
-        .unwrap()
-        .files;
+    let files = read_state(repo.path(), None, Options::default()).await.unwrap().files;
     (repo, files)
 }
 
@@ -72,11 +66,8 @@ async fn reports_unresolved_hunk_ids_with_the_real_ones() {
         "Unresolved hunk ids: x:staged:h9. This diff's hunk ids: a.txt:unstaged:h1, a.txt:unstaged:h2, b.txt:unstaged:h1, c.txt:unstaged:h1, Cargo.lock:unstaged:h1."
     );
     assert!(
-        check_hunk_ids(
-            &json!({ "support": [{ "hunkIds": ["c.txt:unstaged:h1"] }] }),
-            &files
-        )
-        .is_ok()
+        check_hunk_ids(&json!({ "support": [{ "hunkIds": ["c.txt:unstaged:h1"] }] }), &files)
+            .is_ok()
     );
 }
 
@@ -98,10 +89,7 @@ async fn hunk_ids_keep_whitespace_inside_file_paths() {
     repo.write("a  b.txt", "one\n");
     repo.commit_all("base");
     repo.write("a  b.txt", "two\n");
-    let files = read_state(repo.path(), None, Options::default())
-        .await
-        .unwrap()
-        .files;
+    let files = read_state(repo.path(), None, Options::default()).await.unwrap().files;
     let input = json!({ "chapters": [{ "id": "c", "stops": [{
         "hunkIds": [" a  b.txt:unstaged:h1 "], "prose": "p",
         "notes": [{ "hunkId": "a  b.txt:unstaged:h1", "body": "Spaced path." }]
@@ -116,19 +104,9 @@ async fn hunk_ids_keep_whitespace_inside_file_paths() {
 #[tokio::test]
 async fn generated_documents_name_hunks_by_prompt_aliases() {
     let (repo, files) = review().await;
-    let state = read_state(repo.path(), None, Options::default())
-        .await
-        .unwrap();
+    let state = read_state(repo.path(), None, Options::default()).await.unwrap();
     let request = prompt::request(&state, None, None, None);
-    let alias = |id: &str| {
-        request
-            .aliases
-            .iter()
-            .find(|(_, real)| *real == id)
-            .unwrap()
-            .0
-            .clone()
-    };
+    let alias = |id: &str| request.aliases.iter().find(|(_, real)| *real == id).unwrap().0.clone();
     let input = json!({
         "version": 4, "kind": "narrative", "title": "T", "focus": "F",
         "chapters": [{
@@ -152,8 +130,5 @@ async fn generated_documents_name_hunks_by_prompt_aliases() {
             .any(|id| id.starts_with("a.txt"))),
         "aliased hunks count as covered"
     );
-    assert!(
-        normalize(&input, &files).is_err(),
-        "aliases only resolve with the map"
-    );
+    assert!(normalize(&input, &files).is_err(), "aliases only resolve with the map");
 }

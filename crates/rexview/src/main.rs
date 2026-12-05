@@ -91,14 +91,8 @@ async fn run(cli: Cli) -> Result<()> {
     }
     let target = parse_target(&cli.target, &cwd).await?;
     let location = config::location();
-    let config = location
-        .as_deref()
-        .map(config::load)
-        .transpose()?
-        .unwrap_or_default();
-    let options = Options {
-        show_whitespace: config.show_whitespace,
-    };
+    let config = location.as_deref().map(config::load).transpose()?.unwrap_or_default();
+    let options = Options { show_whitespace: config.show_whitespace };
     let walkthrough =
         cli.writes_walkthrough(&config, || agent::Agent::any_available(agent::available));
     let (state, source) = if walkthrough {
@@ -126,17 +120,11 @@ async fn run(cli: Cli) -> Result<()> {
     };
     // The agent writes walkthroughs with -w or Rex's key and answers questions either way.
     let settings = config
-        .agent_settings(
-            cli.agent,
-            cli.model.clone(),
-            cli.effort.clone(),
-            agent::available,
-        )
+        .agent_settings(cli.agent, cli.model.clone(), cli.effort.clone(), agent::available)
         .with_context(|| match &location {
-            Some(path) => format!(
-                "invalid agent settings in {} or the command line",
-                path.display()
-            ),
+            Some(path) => {
+                format!("invalid agent settings in {} or the command line", path.display())
+            }
             None => "invalid agent settings".to_owned(),
         })?;
     let generator = walkthrough.then(|| generation::Generator {
@@ -158,20 +146,11 @@ async fn run(cli: Cli) -> Result<()> {
     };
     let viewed = tui::viewed::Viewed::load(tui::viewed::Viewed::default_store(), &state.root);
     let label = describe(source.as_ref(), &state);
-    let review = tui::Review {
-        state,
-        source,
-        label,
-        from_block: cli.from_block,
-    };
+    let review = tui::Review { state, source, label, from_block: cli.from_block };
     let setup = tui::Setup {
         config,
         config_path: location,
-        overrides: tui::Overrides {
-            agent: cli.agent,
-            model: cli.model,
-            effort: cli.effort,
-        },
+        overrides: tui::Overrides { agent: cli.agent, model: cli.model, effort: cli.effort },
         settings,
     };
     tui::run(review, setup, keymap, narrative, viewed, watcher).await
@@ -180,19 +159,12 @@ async fn run(cli: Cli) -> Result<()> {
 /// Names the review source for the top bar.
 fn describe(source: Option<&Source>, state: &rexview_core::repo::ReviewState) -> String {
     if let Some(pull_request) = &state.pull_request {
-        return format!(
-            "PR #{}: {}",
-            pull_request.reference.number, pull_request.title
-        );
+        return format!("PR #{}: {}", pull_request.reference.number, pull_request.title);
     }
     match source {
         None => "Local changes".to_owned(),
         Some(Source::Commit(reference)) => format!("Commit {reference}"),
-        Some(Source::Range {
-            base,
-            head,
-            symmetric,
-        }) => {
+        Some(Source::Range { base, head, symmetric }) => {
             format!("{base}{}{head}", if *symmetric { "..." } else { ".." })
         }
         Some(Source::Branch(reference)) => format!("Branch against {reference} with local changes"),

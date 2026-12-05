@@ -82,16 +82,11 @@ impl Config {
         effort: Option<String>,
         available: impl Fn(Agent) -> bool,
     ) -> Result<Settings> {
-        let configured = self
-            .agent
-            .unwrap_or_else(|| Agent::first_available(available));
+        let configured = self.agent.unwrap_or_else(|| Agent::first_available(available));
         let agent = agent.unwrap_or(configured);
         // The settings' model and effort are their agent's, so another agent ignores them.
         let (model, effort) = if agent == configured {
-            (
-                model.or_else(|| self.model.clone()),
-                effort.or_else(|| self.effort.clone()),
-            )
+            (model.or_else(|| self.model.clone()), effort.or_else(|| self.effort.clone()))
         } else {
             (model, effort)
         };
@@ -113,11 +108,7 @@ impl Config {
                 agent.efforts().join(", ")
             );
         }
-        Ok(Settings {
-            agent,
-            model,
-            effort,
-        })
+        Ok(Settings { agent, model, effort })
     }
 }
 
@@ -132,12 +123,9 @@ pub fn default_model(agent: Agent) -> Option<&'static str> {
 /// Where the config file lives. An `XDG_CONFIG_HOME` that is empty or relative is
 /// ignored, as the XDG specification asks.
 pub fn path(xdg_config_home: Option<OsString>, home: Option<OsString>) -> Option<PathBuf> {
-    let xdg = xdg_config_home
-        .map(PathBuf::from)
-        .filter(|path| path.is_absolute());
+    let xdg = xdg_config_home.map(PathBuf::from).filter(|path| path.is_absolute());
     let base = xdg.or_else(|| {
-        home.filter(|home| !home.is_empty())
-            .map(|home| Path::new(&home).join(".config"))
+        home.filter(|home| !home.is_empty()).map(|home| Path::new(&home).join(".config"))
     })?;
     Some(base.join("rexview").join("config.jsonc"))
 }
@@ -159,10 +147,7 @@ pub fn write_template(path: &Path) -> Result<bool> {
 
 /// The config file for this process's environment.
 pub fn location() -> Option<PathBuf> {
-    path(
-        std::env::var_os("XDG_CONFIG_HOME"),
-        std::env::var_os("HOME"),
-    )
+    path(std::env::var_os("XDG_CONFIG_HOME"), std::env::var_os("HOME"))
 }
 
 /// Reads the config file at `path`, or the defaults when there is none.
@@ -245,10 +230,7 @@ mod tests {
     fn finds_the_config_file() {
         let path =
             |xdg: Option<&str>, home: Option<&str>| path(xdg.map(Into::into), home.map(Into::into));
-        assert_eq!(
-            path(Some("/xdg"), Some("/home/me")),
-            Some("/xdg/rexview/config.jsonc".into())
-        );
+        assert_eq!(path(Some("/xdg"), Some("/home/me")), Some("/xdg/rexview/config.jsonc".into()));
         assert_eq!(
             path(Some("relative"), Some("/home/me")),
             Some("/home/me/.config/rexview/config.jsonc".into())
@@ -272,10 +254,7 @@ mod tests {
             }"#,
         )
         .unwrap();
-        assert_eq!(
-            config.keys["next_file"],
-            Binding::Many(vec!["n".into(), "f".into()])
-        );
+        assert_eq!(config.keys["next_file"], Binding::Many(vec!["n".into(), "f".into()]));
         assert_eq!(config.keys["quit"], Binding::One("q".into()));
         assert!(
             parse(r#"{"ui": {"theme": "dark"}}"#)
@@ -313,9 +292,7 @@ mod tests {
     fn the_command_line_overrides_agent_settings() {
         let config = parse(r#"{"agent": "pi", "model": "gpt", "effort": "low"}"#).unwrap();
         let settings = |agent, model: Option<&str>, effort: Option<&str>| {
-            config.agent_settings(agent, model.map(Into::into), effort.map(Into::into), |_| {
-                true
-            })
+            config.agent_settings(agent, model.map(Into::into), effort.map(Into::into), |_| true)
         };
         let pi = settings(None, None, None).unwrap();
         assert_eq!(
@@ -323,34 +300,20 @@ mod tests {
             (Agent::Pi, Some("gpt"), Some("low"))
         );
         let pi = settings(None, Some("other"), Some("off")).unwrap();
-        assert_eq!(
-            (pi.model.as_deref(), pi.effort.as_deref()),
-            (Some("other"), Some("off"))
-        );
+        assert_eq!((pi.model.as_deref(), pi.effort.as_deref()), (Some("other"), Some("off")));
         let pi = settings(Some(Agent::Pi), None, None).unwrap();
-        assert_eq!(
-            (pi.model.as_deref(), pi.effort.as_deref()),
-            (Some("gpt"), Some("low"))
-        );
+        assert_eq!((pi.model.as_deref(), pi.effort.as_deref()), (Some("gpt"), Some("low")));
         // Pi's model and thinking level aren't Claude's.
         let claude = settings(Some(Agent::Claude), None, None).unwrap();
-        assert_eq!(
-            (claude.model.as_deref(), claude.effort.as_deref()),
-            (Some("sonnet"), None)
-        );
+        assert_eq!((claude.model.as_deref(), claude.effort.as_deref()), (Some("sonnet"), None));
         let claude = settings(Some(Agent::Claude), Some("opus"), Some("max")).unwrap();
         assert_eq!(
             (claude.model.as_deref(), claude.effort.as_deref()),
             (Some("opus"), Some("max"))
         );
 
-        let error = settings(Some(Agent::Claude), None, Some("off"))
-            .unwrap_err()
-            .to_string();
-        assert!(
-            error.contains("claude does not take the effort \"off\""),
-            "{error}"
-        );
+        let error = settings(Some(Agent::Claude), None, Some("off")).unwrap_err().to_string();
+        assert!(error.contains("claude does not take the effort \"off\""), "{error}");
         assert!(parse(r#"{"agent": "opencode"}"#).is_err());
     }
 
@@ -361,17 +324,10 @@ mod tests {
         let pick = |agent, installed| config.agent_settings(agent, None, None, installed).unwrap();
         let claude = pick(None, only(&[Agent::Claude, Agent::Pi]));
         assert_eq!(
-            (
-                claude.agent,
-                claude.model.as_deref(),
-                claude.effort.as_deref()
-            ),
+            (claude.agent, claude.model.as_deref(), claude.effort.as_deref()),
             (Agent::Claude, Some("sonnet"), Some("high"))
         );
-        assert_eq!(
-            pick(None, only(&[Agent::Pi, Agent::Codex])).agent,
-            Agent::Codex
-        );
+        assert_eq!(pick(None, only(&[Agent::Pi, Agent::Codex])).agent, Agent::Codex);
         let pi = pick(Some(Agent::Pi), only(&[Agent::Claude]));
         assert_eq!((pi.agent, pi.effort), (Agent::Pi, None));
     }
@@ -391,10 +347,7 @@ mod tests {
         );
         // Another model's effort is Codex's to choose, unless the settings name one.
         let other = settings("", Some("gpt-5.5"));
-        assert_eq!(
-            (other.model.as_deref(), other.effort),
-            (Some("gpt-5.5"), None)
-        );
+        assert_eq!((other.model.as_deref(), other.effort), (Some("gpt-5.5"), None));
         let chosen = settings(r#"{"model": "gpt-5.5", "effort": "high"}"#, None);
         assert_eq!(
             (chosen.model.as_deref(), chosen.effort.as_deref()),
@@ -404,10 +357,7 @@ mod tests {
 
     #[test]
     fn the_settings_file_rexview_writes_changes_nothing_and_names_every_setting() {
-        assert_eq!(
-            format!("{:?}", parse(TEMPLATE).unwrap()),
-            format!("{:?}", Config::default())
-        );
+        assert_eq!(format!("{:?}", parse(TEMPLATE).unwrap()), format!("{:?}", Config::default()));
         let schema: serde_json::Value =
             serde_json::from_str(include_str!("../config.schema.json")).unwrap();
         for name in schema["properties"].as_object().unwrap().keys() {
@@ -415,14 +365,12 @@ mod tests {
         }
         let uncommented: String = TEMPLATE
             .lines()
-            .map(
-                |line| match line.trim_start().strip_prefix("//").map(str::trim_start) {
-                    Some(rest) if rest.starts_with('"') || rest.starts_with('}') => {
-                        format!("{rest}\n")
-                    }
-                    _ => format!("{line}\n"),
-                },
-            )
+            .map(|line| match line.trim_start().strip_prefix("//").map(str::trim_start) {
+                Some(rest) if rest.starts_with('"') || rest.starts_with('}') => {
+                    format!("{rest}\n")
+                }
+                _ => format!("{line}\n"),
+            })
             .collect();
         let config = parse(&uncommented).unwrap();
         assert_eq!(config.agent, Some(Agent::Codex));
@@ -450,11 +398,7 @@ mod tests {
         };
         let choices = |setting: &Value| {
             sorted(
-                setting["enum"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .map(|choice| choice.as_str().unwrap()),
+                setting["enum"].as_array().unwrap().iter().map(|choice| choice.as_str().unwrap()),
             )
         };
 
@@ -468,11 +412,7 @@ mod tests {
         }
         for name in ["diff_style", "show_whitespace", "theme", "agent"] {
             let config = parse(&json!({ name: settings[name]["default"] }).to_string()).unwrap();
-            assert_eq!(
-                format!("{config:?}"),
-                format!("{:?}", Config::default()),
-                "{name}"
-            );
+            assert_eq!(format!("{config:?}"), format!("{:?}", Config::default()), "{name}");
         }
         let efforts: std::collections::BTreeSet<&str> = Agent::value_variants()
             .iter()
@@ -480,11 +420,7 @@ mod tests {
             .collect();
         assert_eq!(choices(&settings["effort"]), sorted(efforts));
         // Each agent narrows the efforts to its own.
-        for (rule, agent) in schema["allOf"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .zip(Agent::value_variants())
+        for (rule, agent) in schema["allOf"].as_array().unwrap().iter().zip(Agent::value_variants())
         {
             assert_eq!(rule["if"]["properties"]["agent"]["const"], agent.name());
             assert_eq!(
@@ -496,10 +432,7 @@ mod tests {
         }
 
         let keys = &settings["keys"]["properties"];
-        assert_eq!(
-            names(keys),
-            sorted(Action::ALL.iter().map(|action| action.name()))
-        );
+        assert_eq!(names(keys), sorted(Action::ALL.iter().map(|action| action.name())));
         let keymap = Keymap::default();
         for action in Action::ALL {
             let key = &keys[action.name()];

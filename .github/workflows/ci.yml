@@ -32,6 +32,7 @@ jobs:
       # Installs the toolchain and components rust-toolchain.toml names.
       - run: rustup toolchain install
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: crate-ci/typos@530a344fe896d73d3051f14d9985d10463c95fba # v1.53.0
       - run: cargo fmt --check
       - run: cargo clippy --all-targets
 

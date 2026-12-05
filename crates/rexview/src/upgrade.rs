@@ -65,10 +65,8 @@ fn agent(timeout: Duration) -> ureq::Agent {
 
 /// The body at `url`, refused past `limit` bytes.
 fn get(agent: &ureq::Agent, url: &str, limit: u64) -> Result<Vec<u8>> {
-    let mut response = agent
-        .get(url)
-        .call()
-        .with_context(|| format!("Could not download {url}"))?;
+    let mut response =
+        agent.get(url).call().with_context(|| format!("Could not download {url}"))?;
     response
         .body_mut()
         .with_config()
@@ -177,17 +175,13 @@ fn replace(agent: &ureq::Agent, release: &Release, version: &Version, file: &Pat
     let sums = get(agent, &url("rexview-checksum.txt")?, MAX_METADATA)?;
     let expected = String::from_utf8_lossy(&sums)
         .lines()
-        .find_map(
-            |line| match line.split_whitespace().collect::<Vec<_>>()[..] {
-                [sum, file] if file == name => Some(sum.to_lowercase()),
-                _ => None,
-            },
-        )
+        .find_map(|line| match line.split_whitespace().collect::<Vec<_>>()[..] {
+            [sum, file] if file == name => Some(sum.to_lowercase()),
+            _ => None,
+        })
         .with_context(|| format!("The release's checksums have none of {name}."))?;
-    let actual: String = Sha256::digest(&archive)
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect();
+    let actual: String =
+        Sha256::digest(&archive).iter().map(|byte| format!("{byte:02x}")).collect();
     if actual != expected {
         bail!("{name} doesn't match its checksum, so rexview stays as it is.");
     }
@@ -201,10 +195,7 @@ fn replace(agent: &ureq::Agent, release: &Release, version: &Version, file: &Pat
         .tempfile_in(directory)
         .with_context(|| format!("Could not write in {}", directory.display()))?;
     staged.write_all(&binary)?;
-    std::fs::set_permissions(
-        staged.path(),
-        std::os::unix::fs::PermissionsExt::from_mode(0o755),
-    )?;
+    std::fs::set_permissions(staged.path(), std::os::unix::fs::PermissionsExt::from_mode(0o755))?;
     // Closed first, since a file still open for writing can't run.
     let staged = staged.into_temp_path();
     let said = Command::new(&staged)
@@ -220,9 +211,7 @@ fn replace(agent: &ureq::Agent, release: &Release, version: &Version, file: &Pat
     if said != format!("rexview {version}") {
         bail!("The release of {version} holds {said}, so rexview stays as it is.");
     }
-    staged
-        .persist(file)
-        .with_context(|| format!("Could not replace {}", file.display()))?;
+    staged.persist(file).with_context(|| format!("Could not replace {}", file.display()))?;
     Ok(())
 }
 
@@ -235,10 +224,7 @@ fn extract(archive: &[u8]) -> Result<Vec<u8>> {
             && entry.path()?.file_name() == Some("rexview".as_ref());
         if is_rexview {
             let mut binary = Vec::new();
-            entry
-                .by_ref()
-                .take(MAX_BINARY + 1)
-                .read_to_end(&mut binary)?;
+            entry.by_ref().take(MAX_BINARY + 1).read_to_end(&mut binary)?;
             if binary.len() as u64 > MAX_BINARY {
                 bail!("The rexview in the release is too large.");
             }
@@ -256,11 +242,7 @@ struct Checked {
 }
 
 fn checked_path() -> Option<PathBuf> {
-    Some(
-        crate::generation::default_cache()?
-            .parent()?
-            .join("upgrade.json"),
-    )
+    Some(crate::generation::default_cache()?.parent()?.join("upgrade.json"))
 }
 
 /// Looks for a newer release in the background, at most once a day, and sends what the
@@ -314,17 +296,11 @@ fn latest_checked() -> Option<Version> {
         Some(())
     };
     let before = saved.and_then(|saved| saved.latest);
-    save(&Checked {
-        at: now,
-        latest: before.clone(),
-    });
+    save(&Checked { at: now, latest: before.clone() });
     let latest = release(&agent(Duration::from_secs(10)), None)
         .ok()
         .map(|(version, _)| version.to_string())
         .or(before);
-    save(&Checked {
-        at: now,
-        latest: latest.clone(),
-    });
+    save(&Checked { at: now, latest: latest.clone() });
     parse(&latest)
 }

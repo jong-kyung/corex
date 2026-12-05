@@ -129,16 +129,8 @@ mod tests {
         assert!(writes(&["-w"], r#"{"walkthrough": false}"#, false));
         assert!(writes(&["--by-setting"], "{}", true));
         assert!(!writes(&["--by-setting"], "{}", false));
-        assert!(!writes(
-            &["--by-setting"],
-            r#"{"walkthrough": false}"#,
-            true
-        ));
-        assert!(!writes(
-            &["--by-setting", "--walkthrough-file", "w.json"],
-            "{}",
-            true
-        ));
+        assert!(!writes(&["--by-setting"], r#"{"walkthrough": false}"#, true));
+        assert!(!writes(&["--by-setting", "--walkthrough-file", "w.json"], "{}", true));
     }
 
     #[test]

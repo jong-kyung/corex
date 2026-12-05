@@ -22,10 +22,7 @@ pub struct Part {
 
 impl Part {
     fn plain(text: String) -> Self {
-        Self {
-            text,
-            look: Look::default(),
-        }
+        Self { text, look: Look::default() }
     }
 }
 
@@ -47,11 +44,7 @@ pub enum SoftBreak {
 
 /// `text` as lines `cells` wide.
 pub fn markdown(text: &str, cells: usize, soft_break: SoftBreak) -> Vec<Shown> {
-    let mut writer = Writer {
-        cells,
-        soft_break,
-        ..Writer::default()
-    };
+    let mut writer = Writer { cells, soft_break, ..Writer::default() };
     for event in Parser::new(text) {
         writer.take(event);
     }
@@ -79,10 +72,7 @@ fn push(line: &mut Vec<Part>, text: &str, look: Look) {
     match line.last_mut() {
         Some(last) if last.look == look => last.text.push_str(text),
         _ if text.is_empty() => {}
-        _ => line.push(Part {
-            text: text.to_owned(),
-            look,
-        }),
+        _ => line.push(Part { text: text.to_owned(), look }),
     }
 }
 
@@ -191,11 +181,9 @@ impl Writer {
             // A link shows only its text, which the terminal opens when clicked, so only a
             // secure web address links. Any other could open a file or an app unseen.
             Event::Start(Tag::Link { dest_url, .. } | Tag::Image { dest_url, .. }) => {
-                let secure = dest_url
-                    .get(..8)
-                    .is_some_and(|scheme| scheme.eq_ignore_ascii_case("https://"));
-                self.links
-                    .push(secure.then(|| Arc::from(dest_url.as_ref())))
+                let secure =
+                    dest_url.get(..8).is_some_and(|scheme| scheme.eq_ignore_ascii_case("https://"));
+                self.links.push(secure.then(|| Arc::from(dest_url.as_ref())))
             }
             Event::End(TagEnd::Link | TagEnd::Image) => {
                 self.links.pop();
@@ -223,10 +211,7 @@ impl Writer {
                 }
             }
             Event::Code(code) => {
-                let look = Look {
-                    code: true,
-                    ..self.look()
-                };
+                let look = Look { code: true, ..self.look() };
                 self.text(&code, look);
             }
             Event::SoftBreak if self.soft_break == SoftBreak::NewLine => self.flush(),
@@ -234,8 +219,7 @@ impl Writer {
             Event::HardBreak => self.flush(),
             Event::Rule => {
                 self.gap();
-                self.lines
-                    .push(Shown::Text(vec![Part::plain("───".to_owned())]));
+                self.lines.push(Shown::Text(vec![Part::plain("───".to_owned())]));
             }
             _ => {}
         }
@@ -292,10 +276,7 @@ fn wrap_parts(parts: &[Part], cells: usize) -> Vec<Vec<Part>> {
             if character == ' '
                 && let Some((_, look)) = styled.get(at).cloned()
             {
-                while styled
-                    .get(at)
-                    .is_some_and(|(character, _)| character.is_whitespace())
-                {
+                while styled.get(at).is_some_and(|(character, _)| character.is_whitespace()) {
                     at += 1;
                 }
                 push(&mut line, " ", look);
@@ -305,11 +286,7 @@ fn wrap_parts(parts: &[Part], cells: usize) -> Vec<Vec<Part>> {
                 at += 1;
             }
             if let Some((character, look)) = styled.get(at).cloned() {
-                let character = if character == KEPT_SPACE {
-                    ' '
-                } else {
-                    character
-                };
+                let character = if character == KEPT_SPACE { ' ' } else { character };
                 push(&mut line, character.encode_utf8(&mut [0; 4]), look);
                 at += 1;
             }
@@ -409,20 +386,8 @@ mod tests {
     #[test]
     fn items_keep_their_markers_with_blank_lines_between_them() {
         assert_eq!(
-            shown(
-                "1. First\n\n2. Second\n   more\n\n- \n- ```\n  code\n  ```\n- - nested",
-                20
-            ),
-            [
-                "1. First",
-                "2. Second more",
-                "",
-                "- ",
-                "- ",
-                "|    code",
-                "- ",
-                "  - nested"
-            ]
+            shown("1. First\n\n2. Second\n   more\n\n- \n- ```\n  code\n  ```\n- - nested", 20),
+            ["1. First", "2. Second more", "", "- ", "- ", "|    code", "- ", "  - nested"]
         );
     }
 
@@ -437,10 +402,7 @@ mod tests {
             [r"`\*` and `\\srv`, `**kwargs`, ``name``"]
         );
         assert_eq!(shown("# Pass `**kwargs`", 30), ["*Pass **`**kwargs`*"]);
-        assert_eq!(
-            shown("Set it to ` `, or `a  b`.", 40),
-            ["Set it to ` `, or `a  b`."]
-        );
+        assert_eq!(shown("Set it to ` `, or `a  b`.", 40), ["Set it to ` `, or `a  b`."]);
     }
 
     #[test]
@@ -456,15 +418,9 @@ mod tests {
 
     #[test]
     fn code_blocks_keep_their_text_and_fences() {
-        assert_eq!(
-            shown("```\n0123456789abcdef\n```", 12),
-            ["|  0123456789", "|  abcdef"]
-        );
+        assert_eq!(shown("```\n0123456789abcdef\n```", 12), ["|  0123456789", "|  abcdef"]);
         assert_eq!(shown("~~~\n`x` and **y**\n~~~", 20), ["|  `x` and **y**"]);
-        assert_eq!(
-            shown("````\n```\nin\n````\nout", 20),
-            ["|  ```", "|  in", "", "out"]
-        );
+        assert_eq!(shown("````\n```\nin\n````\nout", 20), ["|  ```", "|  in", "", "out"]);
         assert_eq!(
             shown("```py\ns = \"\"\"\n    ```\n\"\"\"\n```\nafter", 30),
             ["|  s = \"\"\"", "|      ```", "|  \"\"\"", "", "after"]

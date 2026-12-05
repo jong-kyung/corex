@@ -96,11 +96,8 @@ struct HunkIndex {
 impl HunkIndex {
     /// Indexes the hunks of `files`, which `aliases` may also name.
     fn new(files: &[ChangedFile], aliases: &HashMap<String, String>) -> Self {
-        let mut index = Self {
-            hunks: Vec::new(),
-            by_id: HashMap::new(),
-            generated: HashSet::new(),
-        };
+        let mut index =
+            Self { hunks: Vec::new(), by_id: HashMap::new(), generated: HashSet::new() };
         for file in files {
             for section in &file.sections {
                 for hunk in section_hunks(file, section) {
@@ -129,9 +126,7 @@ impl HunkIndex {
 /// those stops silently, so this lists the unknown ids next to the diff's real ids.
 pub fn check_hunk_ids(input: &Value, files: &[ChangedFile]) -> Result<()> {
     let index = HunkIndex::new(files, &HashMap::new());
-    let stops = items(input.get("chapters"))
-        .iter()
-        .flat_map(|chapter| items(chapter.get("stops")));
+    let stops = items(input.get("chapters")).iter().flat_map(|chapter| items(chapter.get("stops")));
     let groups = stops.chain(items(input.get("support")));
     let mut unresolved: Vec<String> = Vec::new();
     for hunk_id in groups.flat_map(|group| hunk_id_array(group.get("hunkIds"))) {
@@ -226,18 +221,13 @@ pub async fn diagnose_mismatch(root: &Path, input: &Value, has_files: bool) -> O
     let (hash, subject, committed) = (
         fields.next().unwrap_or_default(),
         fields.next().unwrap_or_default(),
-        fields
-            .next()
-            .and_then(|seconds| seconds.parse::<i64>().ok()),
+        fields.next().and_then(|seconds| seconds.parse::<i64>().ok()),
     );
     if hash.is_empty() {
         return Some("This walkthrough was anchored to uncommitted changes, but the working tree is now clean — they appear to have been reverted or discarded, so the walkthrough no longer matches.".to_owned());
     }
     // A commit from before the walkthrough was written means the changes never landed.
-    let authored = input
-        .get("generatedAt")
-        .and_then(Value::as_str)
-        .and_then(parse_timestamp);
+    let authored = input.get("generatedAt").and_then(Value::as_str).and_then(parse_timestamp);
     let committed_after = match (authored, committed) {
         (Some(authored), Some(committed)) => committed >= authored - 60,
         _ => true,
@@ -272,10 +262,7 @@ fn walkthrough_paths(input: &Value) -> Vec<String> {
                 add(&captures[1]);
             }
         }
-        for anchor in items(group.get("hunks"))
-            .iter()
-            .chain(items(group.get(extra)))
-        {
+        for anchor in items(group.get("hunks")).iter().chain(items(group.get(extra))) {
             add(string(anchor.get("path")));
             add(string(anchor.get("oldPath")));
         }
@@ -298,11 +285,8 @@ fn parse_timestamp(text: &str) -> Option<i64> {
         Regex::new(r"^(\d{4})-(\d{2})-(\d{2})(?:T(\d{2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?(Z|[+-]\d{2}:\d{2})?)?$").unwrap()
     });
     let captures = ISO.captures(text.trim())?;
-    let number = |index: usize| {
-        captures
-            .get(index)
-            .map_or(Ok(0), |part| part.as_str().parse::<i64>())
-    };
+    let number =
+        |index: usize| captures.get(index).map_or(Ok(0), |part| part.as_str().parse::<i64>());
     let (year, month, day) = (number(1).ok()?, number(2).ok()?, number(3).ok()?);
     let (hour, minute, second) = (number(4).ok()?, number(5).ok()?, number(6).ok()?);
     if !(1..=12).contains(&month)
@@ -374,10 +358,7 @@ fn normalize_chapters(
             };
             if item_ids.contains(&group.id)
                 || seen_groups.contains(&group.hunk_ids)
-                || group
-                    .hunk_ids
-                    .iter()
-                    .any(|hunk_id| covered.contains(hunk_id))
+                || group.hunk_ids.iter().any(|hunk_id| covered.contains(hunk_id))
             {
                 continue;
             }
@@ -394,11 +375,7 @@ fn normalize_chapters(
             seen_groups.insert(group.hunk_ids.clone());
             covered.extend(group.hunk_ids.iter().cloned());
             stop_count += 1;
-            stops.push(Stop {
-                group,
-                importance,
-                prose,
-            });
+            stops.push(Stop { group, importance, prose });
         }
         if stops.is_empty() {
             continue;
@@ -440,18 +417,11 @@ fn normalize_support(
         };
         if item_ids.contains(&group.id)
             || seen_groups.contains(&group.hunk_ids)
-            || group
-                .hunk_ids
-                .iter()
-                .any(|hunk_id| covered.contains(hunk_id))
+            || group.hunk_ids.iter().any(|hunk_id| covered.contains(hunk_id))
         {
             continue;
         }
-        let reason = match group
-            .hunk_ids
-            .iter()
-            .all(|hunk_id| index.generated.contains(hunk_id))
-        {
+        let reason = match group.hunk_ids.iter().all(|hunk_id| index.generated.contains(hunk_id)) {
             true => "Generated files".to_owned(),
             false => clean_text(item.get("reason"), "Other changes"),
         };
@@ -476,11 +446,7 @@ fn add_unreferenced_support(
 ) {
     let mut paths: Vec<&str> = Vec::new();
     let mut by_path: HashMap<&str, Vec<&WalkthroughHunk>> = HashMap::new();
-    for hunk in index
-        .hunks
-        .iter()
-        .filter(|hunk| !covered.contains(&hunk.id))
-    {
+    for hunk in index.hunks.iter().filter(|hunk| !covered.contains(&hunk.id)) {
         by_path
             .entry(hunk.path.as_str())
             .or_insert_with(|| {
@@ -509,12 +475,7 @@ fn add_unreferenced_support(
                     added: chunk.iter().map(|hunk| hunk.added).sum(),
                     deleted: chunk.iter().map(|hunk| hunk.deleted).sum(),
                 },
-                reason: if generated {
-                    "Generated files"
-                } else {
-                    "Other changes"
-                }
-                .to_owned(),
+                reason: if generated { "Generated files" } else { "Other changes" }.to_owned(),
                 note: None,
             });
         }
@@ -529,18 +490,14 @@ fn normalize_group(item: &Value, fallback_id: String, index: &HunkIndex) -> Opti
     if hunk_ids.is_empty() || hunk_ids.len() > MAX_HUNKS_PER_GROUP {
         return None;
     }
-    let hunks: Vec<&WalkthroughHunk> = hunk_ids
-        .iter()
-        .map(|hunk_id| index.get(hunk_id))
-        .collect::<Option<_>>()?;
+    let hunks: Vec<&WalkthroughHunk> =
+        hunk_ids.iter().map(|hunk_id| index.get(hunk_id)).collect::<Option<_>>()?;
     let hunk_ids: Vec<String> = hunks.iter().map(|hunk| hunk.id.clone()).collect();
 
     let mut notes: Vec<HunkNote> = Vec::new();
     for note in items(item.get("notes")) {
         let requested = read_hunk_id(note.get("hunkId"));
-        let hunk_id = index
-            .get(&requested)
-            .map_or(requested, |hunk| hunk.id.clone());
+        let hunk_id = index.get(&requested).map_or(requested, |hunk| hunk.id.clone());
         let body = clean_text(note.get("body"), "");
         let noted = notes.iter().any(|existing| existing.hunk_id == hunk_id);
         if !body.is_empty() && hunk_ids.contains(&hunk_id) && !noted {
@@ -560,10 +517,7 @@ fn normalize_group(item: &Value, fallback_id: String, index: &HunkIndex) -> Opti
 }
 
 fn items(value: Option<&Value>) -> &[Value] {
-    value
-        .and_then(Value::as_array)
-        .map(Vec::as_slice)
-        .unwrap_or_default()
+    value.and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default()
 }
 
 fn string(value: Option<&Value>) -> &str {
@@ -576,10 +530,7 @@ fn non_empty(text: String) -> Option<String> {
 
 /// Collapses whitespace runs into single spaces and trims.
 fn one_line(value: Option<&Value>) -> String {
-    string(value)
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
+    string(value).split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// One-line text without a trailing `...[truncated]` marker, or `fallback` when empty.
@@ -625,14 +576,8 @@ mod tests {
     #[test]
     fn parses_timestamps_like_javascript() {
         assert_eq!(parse_timestamp("1970-01-01T00:00:00Z"), Some(0));
-        assert_eq!(
-            parse_timestamp("2026-11-27T10:42:15.123Z"),
-            Some(1_795_776_135)
-        );
-        assert_eq!(
-            parse_timestamp("2026-11-27T19:42:15+09:00"),
-            Some(1_795_776_135)
-        );
+        assert_eq!(parse_timestamp("2026-11-27T10:42:15.123Z"), Some(1_795_776_135));
+        assert_eq!(parse_timestamp("2026-11-27T19:42:15+09:00"), Some(1_795_776_135));
         assert_eq!(parse_timestamp("2000-03-01"), Some(951_868_800));
         assert_eq!(parse_timestamp("yesterday"), None);
         assert_eq!(parse_timestamp("2026-13-01"), None);
@@ -659,9 +604,7 @@ mod tests {
         assert_eq!(clean_text(Some(&value), ""), "two lines and spaces");
         assert_eq!(clean_text(Some(&json!(42)), "Chapter"), "Chapter");
         assert_eq!(
-            clean_rich(Some(&json!(format!("  {}  ", "a".repeat(4_001)))))
-                .chars()
-                .count(),
+            clean_rich(Some(&json!(format!("  {}  ", "a".repeat(4_001))))).chars().count(),
             4_001
         );
         assert_eq!(

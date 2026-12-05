@@ -313,34 +313,19 @@ fn row_at(rows: &Rows, (place, wrapping): (usize, bool)) -> usize {
 
 /// The header a file's or card's rows belong to, if `row` is in one.
 fn header_in(rows: &Rows, row: usize) -> Option<usize> {
-    rows.rows
-        .get(..=row)?
-        .iter()
-        .enumerate()
-        .rev()
-        .find_map(|(above, row)| match row {
-            Row::File(_) | Row::Card { .. } => Some(Some(above)),
-            Row::StopTitle(_) | Row::SupportTitle | Row::Prose(_) => Some(None),
-            _ => None,
-        })?
+    rows.rows.get(..=row)?.iter().enumerate().rev().find_map(|(above, row)| match row {
+        Row::File(_) | Row::Card { .. } => Some(Some(above)),
+        Row::StopTitle(_) | Row::SupportTitle | Row::Prose(_) => Some(None),
+        _ => None,
+    })?
 }
 
 /// Whether two rows show the same thing, a card whether it is folded or not.
 fn same_row(a: &Row, b: &Row) -> bool {
     match (a, b) {
         (
-            Row::Card {
-                file,
-                section,
-                hunks,
-                ..
-            },
-            Row::Card {
-                file: other_file,
-                section: other_section,
-                hunks: other_hunks,
-                ..
-            },
+            Row::Card { file, section, hunks, .. },
+            Row::Card { file: other_file, section: other_section, hunks: other_hunks, .. },
         ) => (file, section, hunks) == (other_file, other_section, other_hunks),
         _ => a == b,
     }
@@ -356,12 +341,7 @@ fn fold_key<'a>(
 ) -> Option<(&'a str, &'a [String], bool)> {
     match rows.rows.get(header)? {
         Row::File(file) => Some((&files[*file].path, &[], marks.files[*file])),
-        Row::Card {
-            file,
-            hunks,
-            viewed,
-            ..
-        } => Some((&files[*file].path, hunks, *viewed)),
+        Row::Card { file, hunks, viewed, .. } => Some((&files[*file].path, hunks, *viewed)),
         _ => None,
     }
 }
@@ -369,16 +349,9 @@ fn fold_key<'a>(
 /// Moves a scroll position from `old` rows to `new` ones, keeping its offset within the
 /// selected item and staying inside that item.
 fn rebase(old: &Rows, new: &Rows, scroll: usize, selected: usize) -> usize {
-    let offset = old
-        .item_starts
-        .get(selected)
-        .map_or(0, |&start| scroll.saturating_sub(start));
+    let offset = old.item_starts.get(selected).map_or(0, |&start| scroll.saturating_sub(start));
     let start = new.item_starts.get(selected).copied().unwrap_or(0);
-    let end = new
-        .item_starts
-        .get(selected + 1)
-        .copied()
-        .unwrap_or(new.rows.len());
+    let end = new.item_starts.get(selected + 1).copied().unwrap_or(new.rows.len());
     (start + offset).min(end.saturating_sub(1).max(start))
 }
 
@@ -395,10 +368,8 @@ impl App {
         let code = rows::highlight(&state.files, &Highlighter::new(mode));
         let fingerprints: Vec<String> = state.files.iter().map(viewed::fingerprint).collect();
         // GitHub knows which files of a pull request the reviewer has viewed.
-        if let Some(on_github) = state
-            .pull_request
-            .as_ref()
-            .and_then(|pull_request| pull_request.viewed.as_ref())
+        if let Some(on_github) =
+            state.pull_request.as_ref().and_then(|pull_request| pull_request.viewed.as_ref())
         {
             for (file, fingerprint) in state.files.iter().zip(&fingerprints) {
                 viewed.set_file(file, fingerprint, on_github.contains(&file.path));
@@ -417,20 +388,11 @@ impl App {
             totals[slot] += *count;
             totals[3] += *count;
         }
-        let comments = state
-            .pull_request
-            .as_ref()
-            .map_or(&[][..], |pull_request| &pull_request.comments[..]);
+        let comments =
+            state.pull_request.as_ref().map_or(&[][..], |pull_request| &pull_request.comments[..]);
         let threads = comments::threads(comments);
-        let mut rows = rows::build(
-            &state.files,
-            &code,
-            style,
-            &marks,
-            &Folds::default(),
-            &[],
-            false,
-        );
+        let mut rows =
+            rows::build(&state.files, &code, style, &marks, &Folds::default(), &[], false);
         let cards = comments::Cards {
             comments,
             threads: &threads,
@@ -588,8 +550,7 @@ impl App {
             .map(|(file, fingerprint)| (file.path.as_str(), fingerprint.as_str()))
             .collect();
         next.folds = std::mem::take(&mut self.folds);
-        next.folds
-            .retain(|path| was.get(path).is_some_and(|was| now.get(path) == Some(was)));
+        next.folds.retain(|path| was.get(path).is_some_and(|was| now.get(path) == Some(was)));
         next.answers = std::mem::take(&mut self.answers);
         next.to_ask = std::mem::take(&mut self.to_ask);
         next.questions = self.questions;
@@ -611,11 +572,7 @@ impl App {
         self.search = None;
         self.first_files = narrative::first_files(&self.state.files, &walkthrough);
         // A guess before the first frame, which rewraps for the real width.
-        let width = if self.diff_area.width > 0 {
-            self.diff_area.width
-        } else {
-            80
-        };
+        let width = if self.diff_area.width > 0 { self.diff_area.width } else { 80 };
         self.walkthrough = Some(walkthrough);
         self.rows = self.build_walkthrough_rows(width).unwrap_or_default();
         self.visited = vec![false; self.rows.item_starts.len()];
@@ -637,11 +594,7 @@ impl App {
 
     pub fn open_composer(&mut self, purpose: Purpose, title: String, text: String) {
         let inline = purpose.inline();
-        self.composer = Some(Composer {
-            purpose,
-            title,
-            text,
-        });
+        self.composer = Some(Composer { purpose, title, text });
         self.rebuild_if_inline(inline);
     }
 
@@ -670,10 +623,9 @@ impl App {
         }
         if let Some(composer) = &mut self.composer {
             let text = text.replace("\r\n", "\n").replace('\r', "\n");
-            composer.text.extend(
-                text.chars()
-                    .filter(|c| matches!(c, '\t' | '\n') || !c.is_control()),
-            );
+            composer
+                .text
+                .extend(text.chars().filter(|c| matches!(c, '\t' | '\n') || !c.is_control()));
             let inline = composer.purpose.inline();
             self.rebuild_if_inline(inline);
         }
@@ -688,11 +640,7 @@ impl App {
         match key.code {
             KeyCode::Esc => self.composer = None,
             // Alt+enter breaks the line too, where the terminal can't tell shift+enter.
-            KeyCode::Enter
-                if key
-                    .modifiers
-                    .intersects(KeyModifiers::SHIFT | KeyModifiers::ALT) =>
-            {
+            KeyCode::Enter if key.modifiers.intersects(KeyModifiers::SHIFT | KeyModifiers::ALT) => {
                 composer.text.push('\n')
             }
             // A review's summary may be empty.
@@ -731,9 +679,7 @@ impl App {
     }
 
     pub fn waiting(&self, id: u64) -> bool {
-        self.answers
-            .iter()
-            .any(|asked| asked.id == id && asked.answer.is_none())
+        self.answers.iter().any(|asked| asked.id == id && asked.answer.is_none())
     }
 
     /// The code line in `row`, preferring the old side of a split pair when `old` is
@@ -857,26 +803,16 @@ impl App {
     /// The header held at the top of the diff while its file or card scrolls under it,
     /// as in Codiff, when the first row on screen isn't a header.
     pub fn sticky(&self) -> Option<usize> {
-        self.header_of(self.scroll)
-            .filter(|header| *header != self.scroll)
+        self.header_of(self.scroll).filter(|header| *header != self.scroll)
     }
 
     /// The row a cursor moved onto new rows rests on: the nearest one at or above `row`
     /// that takes it within the selected item, or else its first, so it stays in the item
     /// the sidebar shows.
     fn settle(&self, row: usize) -> usize {
-        let start = self
-            .rows
-            .item_starts
-            .get(self.selected)
-            .copied()
-            .unwrap_or(0);
-        let end = self
-            .rows
-            .item_starts
-            .get(self.selected + 1)
-            .copied()
-            .unwrap_or(self.rows.rows.len());
+        let start = self.rows.item_starts.get(self.selected).copied().unwrap_or(0);
+        let end =
+            self.rows.item_starts.get(self.selected + 1).copied().unwrap_or(self.rows.rows.len());
         match self.snap(row, false) {
             at if (start..end).contains(&at) => at,
             _ => self.snap(start, true),
@@ -919,12 +855,8 @@ impl App {
 
     /// Moves the cursor by `delta` rows, keeping a margin toward the edge it moves to.
     fn step_cursor(&mut self, delta: isize) {
-        let next = self.snap(
-            self.cursor
-                .saturating_add_signed(delta)
-                .min(self.last_row()),
-            delta > 0,
-        );
+        let next =
+            self.snap(self.cursor.saturating_add_signed(delta).min(self.last_row()), delta > 0);
         let delta = next as isize - self.cursor as isize;
         self.cursor = next;
         let (page, margin) = (self.page(), self.margin());
@@ -940,10 +872,7 @@ impl App {
 
     /// Moves the view and the cursor together, as half and whole pages do.
     fn page_by(&mut self, delta: isize) {
-        self.scroll = self
-            .scroll
-            .saturating_add_signed(delta)
-            .min(self.max_scroll());
+        self.scroll = self.scroll.saturating_add_signed(delta).min(self.max_scroll());
         // Up stays up, so a page of prose between two cards doesn't send it back.
         let row = self.snap(self.cursor.saturating_add_signed(delta), delta > 0);
         self.move_cursor(row);
@@ -952,10 +881,7 @@ impl App {
     /// Scrolls the view alone, as the wheel does, and pulls the cursor back on screen
     /// inside the margin.
     fn scroll_view(&mut self, delta: isize) {
-        self.scroll = self
-            .scroll
-            .saturating_add_signed(delta)
-            .min(self.max_scroll());
+        self.scroll = self.scroll.saturating_add_signed(delta).min(self.max_scroll());
         let margin = self.margin();
         let low = match self.scroll {
             0 => 0,
@@ -1002,10 +928,7 @@ impl App {
         if row >= self.rows.rows.len() {
             return None;
         }
-        self.rows
-            .item_starts
-            .partition_point(|&start| start <= row)
-            .checked_sub(1)
+        self.rows.item_starts.partition_point(|&start| start <= row).checked_sub(1)
     }
 
     fn select_file(&mut self, index: usize) {
@@ -1030,10 +953,7 @@ impl App {
     fn select_first(&mut self, mut items: impl Iterator<Item = usize>) {
         let starts = &self.rows.item_starts;
         let first = items.find(|&item| {
-            let end = starts
-                .get(item + 1)
-                .copied()
-                .unwrap_or(self.rows.rows.len());
+            let end = starts.get(item + 1).copied().unwrap_or(self.rows.rows.len());
             starts.get(item).is_some_and(|&start| start < end)
         });
         if let Some(item) = first {
@@ -1066,11 +986,7 @@ impl App {
         match key.code {
             KeyCode::Esc => self.close_search(),
             // Alt+enter goes back too, where the terminal can't tell shift+enter.
-            KeyCode::Enter
-                if key
-                    .modifiers
-                    .intersects(KeyModifiers::SHIFT | KeyModifiers::ALT) =>
-            {
+            KeyCode::Enter if key.modifiers.intersects(KeyModifiers::SHIFT | KeyModifiers::ALT) => {
                 self.step_found(false)
             }
             KeyCode::Enter => self.step_found(true),
@@ -1093,12 +1009,7 @@ impl App {
             .map(|found| {
                 let shown = |row: usize| self.rows.rows[row].clone();
                 let card = self.header_of(found.row).map(shown);
-                (
-                    shown(found.row),
-                    card,
-                    found.old_side,
-                    self.file_at(found.row),
-                )
+                (shown(found.row), card, found.old_side, self.file_at(found.row))
             });
         self.rebuild();
         let cursor = self.cursor;
@@ -1120,22 +1031,14 @@ impl App {
                 })
             });
             search.current = again.unwrap_or_else(|| {
-                search
-                    .found
-                    .iter()
-                    .position(|found| found.row >= cursor)
-                    .unwrap_or(0)
+                search.found.iter().position(|found| found.row >= cursor).unwrap_or(0)
             });
         }
         self.show_found();
     }
 
     fn step_found(&mut self, forward: bool) {
-        let Some(search) = self
-            .search
-            .as_mut()
-            .filter(|search| !search.found.is_empty())
-        else {
+        let Some(search) = self.search.as_mut().filter(|search| !search.found.is_empty()) else {
             return;
         };
         let count = search.found.len();
@@ -1147,11 +1050,8 @@ impl App {
     }
 
     fn show_found(&mut self) {
-        let Some(found) = self
-            .search
-            .as_ref()
-            .and_then(|search| search.found.get(search.current))
-            .cloned()
+        let Some(found) =
+            self.search.as_ref().and_then(|search| search.found.get(search.current)).cloned()
         else {
             return;
         };
@@ -1207,19 +1107,16 @@ impl App {
         };
         let starts = &self.rows.item_starts;
         let rows = starts.get(item).copied().unwrap_or(0)
-            ..starts
-                .get(item + 1)
-                .copied()
-                .unwrap_or(self.rows.rows.len());
+            ..starts.get(item + 1).copied().unwrap_or(self.rows.rows.len());
         // The cursor's line, or else the header it was on, such as a card's whose path
         // matched.
         let row = match (line, shown) {
             (Some(line), _) => rows
                 .into_iter()
                 .find(|&row| self.target_at(row, line.old_side).as_ref() == Some(&line)),
-            (None, Some(shown)) => rows
-                .into_iter()
-                .find(|&row| same_row(&self.rows.rows[row], &shown)),
+            (None, Some(shown)) => {
+                rows.into_iter().find(|&row| same_row(&self.rows.rows[row], &shown))
+            }
             (None, None) => None,
         };
         match row {
@@ -1244,10 +1141,7 @@ impl App {
     }
 
     fn pan(&mut self, delta: isize) {
-        self.scroll_x = self
-            .scroll_x
-            .saturating_add_signed(delta)
-            .min(self.max_scroll_x());
+        self.scroll_x = self.scroll_x.saturating_add_signed(delta).min(self.max_scroll_x());
     }
 
     fn step_hunk(&mut self, forward: bool) {
@@ -1272,10 +1166,7 @@ impl App {
     fn build_walkthrough_rows(&self, width: u16) -> Option<Rows> {
         let walkthrough = self.walkthrough.as_ref()?;
         let search = self.searching().map(Search::needle);
-        let folding = narrative::Folding {
-            folds: &self.folds,
-            search: search.as_deref(),
-        };
+        let folding = narrative::Folding { folds: &self.folds, search: search.as_deref() };
         let mut rows = narrative::build(
             &self.state.files,
             &self.code,
@@ -1341,11 +1232,7 @@ impl App {
             options: vec![
                 ('c', Chosen::Review(ReviewEvent::Comment), "Comment".into()),
                 ('a', Chosen::Review(ReviewEvent::Approve), "Approve".into()),
-                (
-                    'r',
-                    Chosen::Review(ReviewEvent::RequestChanges),
-                    "Request changes".into(),
-                ),
+                ('r', Chosen::Review(ReviewEvent::RequestChanges), "Request changes".into()),
             ],
         };
         self.chooser = Some(choice);
@@ -1466,10 +1353,7 @@ impl App {
                 let block = agent.block.as_str();
                 let id_tail = block.get(block.len().saturating_sub(4)..).unwrap_or(block);
                 let label = format!("{} …{id_tail}", agent.agent);
-                let outgoing = Outgoing {
-                    to: Some(agent),
-                    ..outgoing.clone()
-                };
+                let outgoing = Outgoing { to: Some(agent), ..outgoing.clone() };
                 (key, Chosen::Agent(outgoing), label)
             })
             .collect();
@@ -1477,10 +1361,8 @@ impl App {
     }
 
     pub fn sent_comments(&mut self, outgoing: &Outgoing, agent: &str) {
-        self.notice = Some(format!(
-            "Pasted {} into {agent}, to send from there.",
-            outgoing.amount()
-        ));
+        self.notice =
+            Some(format!("Pasted {} into {agent}, to send from there.", outgoing.amount()));
     }
 
     /// Whether the cursor is on a pull request's comment on its way to GitHub, which
@@ -1494,10 +1376,7 @@ impl App {
     }
 
     fn outdated_at_cursor(&self) -> bool {
-        matches!(
-            self.card_at_cursor(),
-            Some(Row::Comment { outdated: true, .. })
-        )
+        matches!(self.card_at_cursor(), Some(Row::Comment { outdated: true, .. }))
     }
 
     fn draft_at_cursor(&self) -> Option<u64> {
@@ -1520,11 +1399,7 @@ impl App {
         match purpose {
             Purpose::Ask(target) => self.ask_about(target, None, text),
             Purpose::NewDraft(target) => {
-                let section = self
-                    .state
-                    .pull_request
-                    .is_none()
-                    .then(|| self.section_of(&target));
+                let section = self.state.pull_request.is_none().then(|| self.section_of(&target));
                 let id = self.drafts.add(Draft {
                     id: 0,
                     path: target.path,
@@ -1577,9 +1452,7 @@ impl App {
 
     /// Whether a question about `target` or `draft` still waits, which says so.
     fn still_waiting(&mut self, target: &Target, draft: Option<u64>) -> bool {
-        let waiting = self
-            .asked_about(target, draft)
-            .is_some_and(|asked| asked.answer.is_none());
+        let waiting = self.asked_about(target, draft).is_some_and(|asked| asked.answer.is_none());
         if waiting {
             self.notice = Some(format!("Still waiting for {}.", self.agent));
         }
@@ -1655,25 +1528,18 @@ impl App {
 
     /// The header row of the walkthrough card that `row` is in, if any.
     fn card_at(&self, row: usize) -> Option<usize> {
-        self.header_of(row)
-            .filter(|header| matches!(self.rows.rows[*header], Row::Card { .. }))
+        self.header_of(row).filter(|header| matches!(self.rows.rows[*header], Row::Card { .. }))
     }
 
     fn toggle_file_viewed(&mut self, file: usize) {
         self.folds.clear(&self.state.files[file].path, &[]);
         let before = self.viewed.clone();
-        self.viewed
-            .toggle_file(&self.state.files[file], &self.fingerprints[file]);
+        self.viewed.toggle_file(&self.state.files[file], &self.fingerprints[file]);
         self.refresh_marks(&before);
     }
 
     fn marks(&self) -> Marks {
-        Marks::new(
-            &self.viewed,
-            &self.state.files,
-            &self.fingerprints,
-            &self.hunk_ids,
-        )
+        Marks::new(&self.viewed, &self.state.files, &self.fingerprints, &self.hunk_ids)
     }
 
     /// Recomputes the marks after the reviewer changed them from `before`, and queues
@@ -1700,11 +1566,8 @@ impl App {
     /// Notes a mark GitHub saved, so a refresh can tell when GitHub changes it again.
     pub fn saved_viewed(&mut self, path: &str, viewed: bool) {
         self.viewed_error = None;
-        if let Some(on_github) = self
-            .state
-            .pull_request
-            .as_mut()
-            .and_then(|pull_request| pull_request.viewed.as_mut())
+        if let Some(on_github) =
+            self.state.pull_request.as_mut().and_then(|pull_request| pull_request.viewed.as_mut())
         {
             match viewed {
                 true => on_github.insert(path.to_owned()),
@@ -1721,9 +1584,7 @@ impl App {
             self.marks = self.marks();
             self.rebuild();
         }
-        self.viewed_error = Some(format!(
-            "Could not sync Viewed for {path} with GitHub: {error}"
-        ));
+        self.viewed_error = Some(format!("Could not sync Viewed for {path} with GitHub: {error}"));
     }
 
     /// Marks or unmarks the file or card whose header is `row`, as its checkbox does.
@@ -1733,8 +1594,7 @@ impl App {
             Some(Row::Card { file, hunks, .. }) => {
                 self.folds.clear(&self.state.files[file].path, &hunks);
                 let before = self.viewed.clone();
-                self.viewed
-                    .toggle_hunks(&self.state.files[file], &self.fingerprints[file], &hunks);
+                self.viewed.toggle_hunks(&self.state.files[file], &self.fingerprints[file], &hunks);
                 self.refresh_marks(&before);
             }
             _ => {}
@@ -1759,10 +1619,7 @@ impl App {
     /// Rebuilds the rows after only the rows that wrap changed, as when the width changes
     /// or an answer comes in, keeping the cursor and the view on their lines.
     fn rebuild_keeping_lines(&mut self) {
-        let (cursor, scroll) = (
-            place(&self.rows, self.cursor),
-            place(&self.rows, self.scroll),
-        );
+        let (cursor, scroll) = (place(&self.rows, self.cursor), place(&self.rows, self.scroll));
         self.rebuild();
         self.cursor = row_at(&self.rows, cursor);
         self.scroll = row_at(&self.rows, scroll);
@@ -1779,9 +1636,7 @@ impl App {
                 let at = files.iter().position(|file| file.path == target.path);
                 let section = at.and_then(|at| {
                     let sections = &files[at].sections;
-                    sections
-                        .iter()
-                        .position(|section| section.kind == asked.section)
+                    sections.iter().position(|section| section.kind == asked.section)
                 });
                 at.zip(section).is_some_and(|place| {
                     comments::has_line(code, place, target.old_side, target.line, &target.text)
@@ -1807,9 +1662,9 @@ impl App {
                 self.attach_comments(&mut tree, true);
                 tree
             }
-            View::Walkthrough => self
-                .build_walkthrough_rows(self.rows.wrap_width)
-                .unwrap_or_default(),
+            View::Walkthrough => {
+                self.build_walkthrough_rows(self.rows.wrap_width).unwrap_or_default()
+            }
         };
         self.scroll = rebase(&self.rows, &active, self.scroll, self.selected);
         self.cursor = rebase(&self.rows, &active, self.cursor, self.selected);
@@ -1905,13 +1760,12 @@ impl App {
                     return;
                 }
                 let asking = match self.draft_at_cursor().and_then(|id| self.drafts.get(id)) {
-                    Some(draft) => Some((
-                        self.draft_target(draft),
-                        Some((draft.id, draft.body.clone())),
-                    )),
-                    None => self
-                        .target_at(self.cursor, self.cursor_old)
-                        .map(|target| (target, None)),
+                    Some(draft) => {
+                        Some((self.draft_target(draft), Some((draft.id, draft.body.clone()))))
+                    }
+                    None => {
+                        self.target_at(self.cursor, self.cursor_old).map(|target| (target, None))
+                    }
                 };
                 let Some((target, draft)) = asking else {
                     return;
@@ -1952,11 +1806,7 @@ impl App {
                     self.notice = Some("No comments to send.".to_owned());
                     return;
                 };
-                self.to_send = Some(Outgoing {
-                    count,
-                    text,
-                    to: None,
-                });
+                self.to_send = Some(Outgoing { count, text, to: None });
             }
             Action::OpenSettings => self.open_settings = true,
             Action::DeleteComment => match self.comment_at_cursor() {

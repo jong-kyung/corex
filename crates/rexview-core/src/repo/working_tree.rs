@@ -64,11 +64,7 @@ pub(super) async fn read(root: &Path, options: Options) -> Result<Vec<ChangedFil
         }
         if item.unstaged {
             let conflicted = item.status == Some(FileStatus::Conflicted);
-            let patch = if conflicted {
-                None
-            } else {
-                unstaged.remove(&item.path)
-            };
+            let patch = if conflicted { None } else { unstaged.remove(&item.path) };
             sections
                 .push(create_section(root, &item, SectionKind::Unstaged, patch, options).await?);
         }
@@ -149,10 +145,7 @@ fn parse_status(raw: &str) -> Vec<StatusItem> {
             item.status = Some(normalize_status(if item.staged { x } else { y }));
         }
     }
-    order
-        .into_iter()
-        .filter_map(|path| files.remove(&path))
-        .collect()
+    order.into_iter().filter_map(|path| files.remove(&path)).collect()
 }
 
 pub(super) fn normalize_status(code: char) -> FileStatus {
@@ -169,10 +162,7 @@ async fn list_untracked(root: &Path) -> Result<Vec<StatusItem>> {
     let mut file_args = [&base[..], &["--".into(), ".".into()]].concat();
     let mut directory_args = [&base[..], &["--directory".into(), "--".into()]].concat();
     for name in GENERATED_DIRECTORY_NAMES {
-        file_args.extend([
-            format!(":(exclude){name}/**"),
-            format!(":(exclude)**/{name}/**"),
-        ]);
+        file_args.extend([format!(":(exclude){name}/**"), format!(":(exclude)**/{name}/**")]);
         directory_args.extend([name.to_owned(), format!(":(glob)**/{name}/")]);
     }
 
@@ -201,11 +191,8 @@ async fn list_untracked(root: &Path) -> Result<Vec<StatusItem>> {
         directory,
         ..StatusItem::default()
     };
-    let mut items: Vec<StatusItem> = paths
-        .iter()
-        .take(MAX_UNTRACKED_ITEMS)
-        .map(|path| untracked(path, false))
-        .collect();
+    let mut items: Vec<StatusItem> =
+        paths.iter().take(MAX_UNTRACKED_ITEMS).map(|path| untracked(path, false)).collect();
     if paths.len() > MAX_UNTRACKED_ITEMS {
         let omitted = paths.len() - MAX_UNTRACKED_ITEMS;
         let mut placeholder =
@@ -213,20 +200,12 @@ async fn list_untracked(root: &Path) -> Result<Vec<StatusItem>> {
         placeholder.placeholder = Some(format!("{omitted} untracked files are not shown."));
         items.push(placeholder);
     }
-    items.extend(
-        directories
-            .into_iter()
-            .map(|directory| untracked(directory, true)),
-    );
+    items.extend(directories.into_iter().map(|directory| untracked(directory, true)));
     Ok(items)
 }
 
 fn whitespace_args(options: Options) -> &'static [&'static str] {
-    if options.show_whitespace {
-        &[]
-    } else {
-        &["--ignore-all-space"]
-    }
+    if options.show_whitespace { &[] } else { &["--ignore-all-space"] }
 }
 
 async fn read_patch_map(
@@ -253,22 +232,11 @@ async fn create_section(
     let id = format!(
         "{}:{}",
         item.path,
-        if kind == SectionKind::Staged {
-            "staged"
-        } else {
-            "unstaged"
-        }
+        if kind == SectionKind::Staged { "staged" } else { "unstaged" }
     );
-    let section =
-        |patch: String, binary: bool, load_state: LoadState, summary: Option<String>| Section {
-            id: id.clone(),
-            kind,
-            patch,
-            binary,
-            load_state,
-            summary,
-            identity: None,
-        };
+    let section = |patch: String, binary: bool, load_state: LoadState, summary: Option<String>| {
+        Section { id: id.clone(), kind, patch, binary, load_state, summary, identity: None }
+    };
     let needs_working_tree_baseline =
         item.status == Some(FileStatus::Conflicted) && item.conflict_stage.is_none();
 
@@ -287,10 +255,7 @@ async fn create_section(
                 LoadState::Binary,
                 Some("Binary file changed.".into()),
             );
-            Section {
-                identity: Some(patch),
-                ..binary
-            }
+            Section { identity: Some(patch), ..binary }
         } else {
             section(patch, false, LoadState::Ready, None)
         });
@@ -311,10 +276,7 @@ async fn create_section(
     let (binary, load_state, summary) = Content::summarize(&[&content]);
     if load_state != LoadState::Ready {
         let unread = section(String::new(), binary, load_state, summary);
-        return Ok(Section {
-            identity: file_identity(&root.join(&item.path)),
-            ..unread
-        });
+        return Ok(Section { identity: file_identity(&root.join(&item.path)), ..unread });
     }
     let patch = create_patch_for_new_file(&item.path, content.text.as_deref().unwrap_or_default());
     Ok(section(patch, false, LoadState::Ready, None))
@@ -352,26 +314,15 @@ async fn read_file_patch(
     if !conflicted {
         return Ok(raw);
     }
-    Ok(raw
-        .find("diff --git ")
-        .map(|start| raw[start..].to_owned())
-        .unwrap_or_default())
+    Ok(raw.find("diff --git ").map(|start| raw[start..].to_owned()).unwrap_or_default())
 }
 
 /// The size and modification time of a file whose content isn't shown, which change
 /// when it does.
 fn file_identity(path: &Path) -> Option<String> {
     let metadata = std::fs::symlink_metadata(path).ok()?;
-    let modified = metadata
-        .modified()
-        .ok()?
-        .duration_since(std::time::UNIX_EPOCH)
-        .ok()?;
-    Some(format!(
-        "{} bytes, modified {}",
-        metadata.len(),
-        modified.as_nanos()
-    ))
+    let modified = metadata.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?;
+    Some(format!("{} bytes, modified {}", metadata.len(), modified.as_nanos()))
 }
 
 fn read_working_tree_file(path: &Path) -> Content {
@@ -396,49 +347,28 @@ fn read_working_tree_file(path: &Path) -> Content {
         return Content::from_bytes(target.into_bytes());
     }
     if !metadata.is_file() {
-        return Content::unavailable(
-            LoadState::Error,
-            "Path is not a regular file.".into(),
-            false,
-        );
+        return Content::unavailable(LoadState::Error, "Path is not a regular file.".into(), false);
     }
     if metadata.len() > EAGER_TEXT_FILE_LIMIT {
         return Content::large(metadata.len(), "File");
     }
-    std::fs::read(path)
-        .map(Content::from_bytes)
-        .unwrap_or_else(|error| {
-            Content::unavailable(
-                LoadState::Error,
-                format!("Could not read file: {error}."),
-                false,
-            )
-        })
+    std::fs::read(path).map(Content::from_bytes).unwrap_or_else(|error| {
+        Content::unavailable(LoadState::Error, format!("Could not read file: {error}."), false)
+    })
 }
 
 /// Builds the one-hunk patch Codiff shows for an untracked file.
 fn create_patch_for_new_file(path: &str, contents: &str) -> String {
     let trimmed = contents.strip_suffix('\n').unwrap_or(contents);
     // Check the original contents so a file holding one blank line keeps that line.
-    let lines: Vec<&str> = if contents.is_empty() {
-        Vec::new()
-    } else {
-        trimmed.split('\n').collect()
-    };
-    let body = lines
-        .iter()
-        .map(|line| format!("+{line}"))
-        .collect::<Vec<_>>()
-        .join("\n");
+    let lines: Vec<&str> =
+        if contents.is_empty() { Vec::new() } else { trimmed.split('\n').collect() };
+    let body = lines.iter().map(|line| format!("+{line}")).collect::<Vec<_>>().join("\n");
     let header = format!(
         "diff --git a/{path} b/{path}\nnew file mode 100644\nindex 0000000..0000000\n--- /dev/null\n+++ b/{path}\n@@ -0,0 +1,{} @@",
         lines.len()
     );
-    let no_newline = if contents.ends_with('\n') {
-        ""
-    } else {
-        "\n\\ No newline at end of file"
-    };
+    let no_newline = if contents.ends_with('\n') { "" } else { "\n\\ No newline at end of file" };
     if body.is_empty() {
         format!("{header}{no_newline}\n")
     } else {
@@ -470,46 +400,11 @@ mod tests {
         assert_eq!(
             summary,
             [
-                (
-                    "new.rs",
-                    Some("old.rs"),
-                    Some(FileStatus::Renamed),
-                    true,
-                    false,
-                    None
-                ),
-                (
-                    "both.rs",
-                    None,
-                    Some(FileStatus::Modified),
-                    true,
-                    true,
-                    None
-                ),
-                (
-                    "conflict.rs",
-                    None,
-                    Some(FileStatus::Conflicted),
-                    false,
-                    true,
-                    Some(2)
-                ),
-                (
-                    "gone.rs",
-                    None,
-                    Some(FileStatus::Conflicted),
-                    false,
-                    true,
-                    Some(1)
-                ),
-                (
-                    "removed.rs",
-                    None,
-                    Some(FileStatus::Deleted),
-                    false,
-                    true,
-                    None
-                ),
+                ("new.rs", Some("old.rs"), Some(FileStatus::Renamed), true, false, None),
+                ("both.rs", None, Some(FileStatus::Modified), true, true, None),
+                ("conflict.rs", None, Some(FileStatus::Conflicted), false, true, Some(2)),
+                ("gone.rs", None, Some(FileStatus::Conflicted), false, true, Some(1)),
+                ("removed.rs", None, Some(FileStatus::Deleted), false, true, None),
             ]
         );
     }

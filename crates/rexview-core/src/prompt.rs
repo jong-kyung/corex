@@ -258,23 +258,18 @@ pub fn source_input(state: &ReviewState, source: Option<&Source>) -> Value {
             "url": reference.url(),
         });
         if let Some(description) = &pull_request.description {
-            input["description"] = json!(
-                match description.char_indices().nth(MAX_DESCRIPTION_CHARS) {
+            input["description"] =
+                json!(match description.char_indices().nth(MAX_DESCRIPTION_CHARS) {
                     Some((end, _)) => format!("{}\n...[truncated]", &description[..end]),
                     None => description.clone(),
-                }
-            );
+                });
         }
         return input;
     }
     match source {
         None => json!({ "type": "working-tree" }),
         Some(Source::Commit(reference)) => json!({ "type": "commit", "ref": reference }),
-        Some(Source::Range {
-            base,
-            head,
-            symmetric,
-        }) => {
+        Some(Source::Range { base, head, symmetric }) => {
             json!({ "type": "range", "baseRef": base, "headRef": head, "symmetric": symmetric })
         }
         Some(Source::Branch(reference)) => json!({ "type": "branch", "ref": reference }),
@@ -296,11 +291,7 @@ fn hunk_input(hunk: &WalkthroughHunk, alias: String, patch: String) -> Value {
     };
     let lines = |start: u32, count: u32| {
         let end = start + count.saturating_sub(1);
-        if start == end {
-            start.to_string()
-        } else {
-            format!("{start}-{end}")
-        }
+        if start == end { start.to_string() } else { format!("{start}-{end}") }
     };
     let range = patch_hunk.range;
     json!({
@@ -401,19 +392,11 @@ mod tests {
     }
 
     fn state(files: Vec<ChangedFile>) -> ReviewState {
-        ReviewState {
-            pull_request: None,
-            root: "/repo".into(),
-            files,
-        }
+        ReviewState { pull_request: None, root: "/repo".into(), files }
     }
 
     fn digest_of(request: &Request) -> Value {
-        let json = request
-            .prompt
-            .split("Repository change digest:\n")
-            .nth(1)
-            .unwrap();
+        let json = request.prompt.split("Repository change digest:\n").nth(1).unwrap();
         serde_json::from_str(json.trim()).unwrap()
     }
 
@@ -432,11 +415,7 @@ mod tests {
         assert_eq!(first["newLines"], "1");
         assert_eq!(first["patch"], "@@ -1,1 +1,1 @@\n-old\n+a");
         assert_eq!(digest["source"]["type"], "working-tree");
-        assert!(
-            request
-                .prompt
-                .contains("The digest has 2 files and 3 reviewable hunks.")
-        );
+        assert!(request.prompt.contains("The digest has 2 files and 3 reviewable hunks."));
         assert!(request.prompt.contains("Use at most 2 main-path stops"));
         assert!(!request.prompt.contains("Custom walkthrough instructions"));
     }
@@ -445,12 +424,8 @@ mod tests {
     fn cuts_patches_to_a_fair_share_of_the_section_budget() {
         let long = "x".repeat(6_000);
         let patch = format!("{}{}", hunk(1, &long), hunk(9, &long));
-        let request = request(
-            &state(vec![file("a.rs", &patch)]),
-            None,
-            Some("  Answer in Korean.  "),
-            None,
-        );
+        let request =
+            request(&state(vec![file("a.rs", &patch)]), None, Some("  Answer in Korean.  "), None);
         let digest = digest_of(&request);
         let hunks = &digest["files"][0]["sections"][0]["hunks"];
         let first = hunks[0]["patch"].as_str().unwrap();
@@ -458,11 +433,7 @@ mod tests {
         assert_eq!(first.chars().count(), 4_000);
         assert!(first.ends_with('…'));
         assert_eq!(second.chars().count(), 4_000);
-        assert!(
-            request
-                .prompt
-                .contains("Custom walkthrough instructions:\nAnswer in Korean.\n")
-        );
+        assert!(request.prompt.contains("Custom walkthrough instructions:\nAnswer in Korean.\n"));
     }
 
     #[test]
@@ -481,17 +452,10 @@ mod tests {
         let prompt = request(&state, None, None, Some(&previous)).prompt;
         let (before, digest) = prompt.split_once("Repository change digest:").unwrap();
         assert!(before.contains("Previous walkthrough to update:"));
-        assert!(
-            before.contains(r#""prose":"Old prose.","title":"Keep names""#),
-            "{before}"
-        );
+        assert!(before.contains(r#""prose":"Old prose.","title":"Keep names""#), "{before}");
         assert!(!prompt.contains("a.rs:unstaged:h1"));
         assert!(digest.contains(r#""id":"h1""#));
-        assert!(
-            !request(&state, None, None, None)
-                .prompt
-                .contains("Previous walkthrough")
-        );
+        assert!(!request(&state, None, None, None).prompt.contains("Previous walkthrough"));
     }
 
     #[test]
@@ -499,11 +463,7 @@ mod tests {
         use crate::repo::pull_request::PullRequest;
         use crate::source::PullRequestRef;
         let mut state = state(vec![file("a.rs", &hunk(1, "a"))]);
-        let reference = PullRequestRef {
-            owner: "o".into(),
-            repo: "r".into(),
-            number: 7,
-        };
+        let reference = PullRequestRef { owner: "o".into(), repo: "r".into(), number: 7 };
         state.pull_request = Some(PullRequest {
             reference: reference.clone(),
             title: "Name things".into(),
@@ -519,12 +479,7 @@ mod tests {
         assert_eq!(source["title"], "Name things");
         assert_eq!(source["headSha"], "abc");
         assert_eq!(source["url"], "https://github.com/o/r/pull/7");
-        assert!(
-            source["description"]
-                .as_str()
-                .unwrap()
-                .ends_with("x\n...[truncated]")
-        );
+        assert!(source["description"].as_str().unwrap().ends_with("x\n...[truncated]"));
     }
 
     #[test]
@@ -537,38 +492,26 @@ mod tests {
     #[test]
     fn gives_big_reviews_more_time() {
         let time = |state: &ReviewState, minimum| {
-            timeout(
-                state,
-                &request(state, None, None, None),
-                Duration::from_secs(minimum),
-            )
+            timeout(state, &request(state, None, None, None), Duration::from_secs(minimum))
         };
         let small = state(vec![file("a.rs", &hunk(1, "a"))]);
         assert_eq!(time(&small, 90), Duration::from_secs(90));
         assert_eq!(time(&small, 180), Duration::from_secs(180));
-        let files: Vec<ChangedFile> = (0..20)
-            .map(|n| file(&format!("f{n}.rs"), &hunk(1, "a")))
-            .collect();
+        let files: Vec<ChangedFile> =
+            (0..20).map(|n| file(&format!("f{n}.rs"), &hunk(1, "a"))).collect();
         // 12 extra files and 8 extra hunks.
         assert_eq!(time(&state(files), 90), Duration::from_secs(90 + 12 + 16));
-        let files: Vec<ChangedFile> = (0..200)
-            .map(|n| file(&format!("f{n}.rs"), &hunk(1, "a")))
-            .collect();
+        let files: Vec<ChangedFile> =
+            (0..200).map(|n| file(&format!("f{n}.rs"), &hunk(1, "a"))).collect();
         assert_eq!(time(&state(files), 90), Duration::from_secs(300));
     }
 
     #[test]
     fn the_schema_requires_every_key() {
         let schema = response_schema();
-        assert_eq!(
-            schema["required"],
-            json!(["chapters", "focus", "kind", "title", "version"])
-        );
+        assert_eq!(schema["required"], json!(["chapters", "focus", "kind", "title", "version"]));
         let stop = &schema["properties"]["chapters"]["items"]["properties"]["stops"]["items"];
-        assert_eq!(
-            stop["required"],
-            json!(["hunkIds", "id", "importance", "prose", "title"])
-        );
+        assert_eq!(stop["required"], json!(["hunkIds", "id", "importance", "prose", "title"]));
         assert_eq!(stop["additionalProperties"], json!(false));
     }
 }

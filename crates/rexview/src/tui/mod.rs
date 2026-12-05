@@ -105,18 +105,8 @@ pub async fn run(
     viewed: viewed::Viewed,
     watcher: Option<Watcher>,
 ) -> Result<()> {
-    let Setup {
-        config,
-        config_path,
-        overrides,
-        settings,
-    } = setup;
-    let Review {
-        state,
-        source,
-        label,
-        from_block,
-    } = review;
+    let Setup { config, config_path, overrides, settings } = setup;
+    let Review { state, source, label, from_block } = review;
     let style = config.diff_style;
     // Ask before raw mode starts, so the terminal's answer isn't read as keys.
     let mode = config.theme.mode().unwrap_or_else(highlight::Mode::detect);
@@ -134,17 +124,12 @@ pub async fn run(
             app.can_regenerate = matches!(narrative, Narrative::Agent(_));
             app.comments_prefix = config.review_comments_prefix.clone();
             app.author = author(&app.state.root).await;
-            app.in_rex = crate::rex::own_block().map(|own| app::InRex {
-                own,
-                from: from_block,
-            });
+            app.in_rex = crate::rex::own_block().map(|own| app::InRex { own, from: from_block });
             app.agent = settings.label();
             let mut session = Session {
                 watcher,
                 source,
-                options: Options {
-                    show_whitespace: config.show_whitespace,
-                },
+                options: Options { show_whitespace: config.show_whitespace },
                 diff_style: config.diff_style,
                 narrative,
                 generation: None,
@@ -239,11 +224,7 @@ impl Session {
         };
         let read = crate::config::load(config_path).and_then(|config| {
             let keymap = keys::Keymap::new(&config.keys)?;
-            let Overrides {
-                agent,
-                model,
-                effort,
-            } = self.overrides.clone();
+            let Overrides { agent, model, effort } = self.overrides.clone();
             let settings = config.agent_settings(agent, model, effort, crate::agent::available)?;
             Ok((config, keymap, settings))
         });
@@ -565,10 +546,9 @@ async fn event_loop(
     loop {
         if let Some((error, draft)) = session.take_sent(&mut app, true).await {
             failed.push(match draft {
-                Some(draft) => format!(
-                    "Could not send to GitHub: {error}. The comment was:\n{}",
-                    draft.body
-                ),
+                Some(draft) => {
+                    format!("Could not send to GitHub: {error}. The comment was:\n{}", draft.body)
+                }
                 None => format!("Could not send to GitHub: {error}."),
             });
         }
@@ -656,12 +636,7 @@ async fn review(
         // A refresh, or a theme from the settings, builds the review anew, which would drop
         // text being written or a choice being made, so they wait for them.
         let typing = app.composer.is_some() || app.chooser.is_some();
-        if !typing
-            && session
-                .settings_watcher
-                .as_ref()
-                .is_some_and(FileWatcher::changed)
-        {
+        if !typing && session.settings_watcher.as_ref().is_some_and(FileWatcher::changed) {
             session.apply_settings(app);
         }
         // A reading that is in goes first, so a refresh asked for meanwhile can start now.
@@ -686,11 +661,8 @@ async fn review(
                     .collect()
             };
             let unlinked: Vec<_> = session.linked.iter().flat_map(cells).collect();
-            let linked: Vec<_> = app
-                .links
-                .iter()
-                .map(|link| (cells(link), link.to.clone()))
-                .collect();
+            let linked: Vec<_> =
+                app.links.iter().map(|link| (cells(link), link.to.clone())).collect();
             (unlinked, linked)
         });
         if let Ok((unlinked, linked)) = &drawn {
@@ -788,10 +760,7 @@ fn hyperlink(
     draw(out, unlinked)?;
     // A link from a comment goes to the terminal only if nothing in it can end the
     // sequence early.
-    for (cells, to) in linked
-        .iter()
-        .filter(|(_, to)| !to.chars().any(char::is_control))
-    {
+    for (cells, to) in linked.iter().filter(|(_, to)| !to.chars().any(char::is_control)) {
         write!(out, "\x1b]8;;{to}\x1b\\")?;
         draw(out, cells)?;
         write!(out, "\x1b]8;;\x1b\\")?;
@@ -844,12 +813,7 @@ fn capture_input() -> std::io::Result<()> {
 }
 
 fn release_input() -> std::io::Result<()> {
-    execute!(
-        stdout(),
-        PopKeyboardEnhancementFlags,
-        DisableMouseCapture,
-        DisableBracketedPaste
-    )
+    execute!(stdout(), PopKeyboardEnhancementFlags, DisableMouseCapture, DisableBracketedPaste)
 }
 
 fn open_settings(terminal: &mut DefaultTerminal, app: &mut App, path: &Path) -> Result<()> {
@@ -858,10 +822,7 @@ fn open_settings(terminal: &mut DefaultTerminal, app: &mut App, path: &Path) -> 
         None => {
             let program = std::env::current_exe()?;
             match away(terminal, || {
-                std::process::Command::new(program)
-                    .arg("settings")
-                    .arg(path)
-                    .status()
+                std::process::Command::new(program).arg("settings").arg(path).status()
             })? {
                 Ok(status) if status.success() => Ok(()),
                 Ok(status) => Err(anyhow::anyhow!("the settings exited with {status}")),
@@ -883,11 +844,7 @@ fn away<T>(screen: &mut DefaultTerminal, run: impl FnOnce() -> T) -> Result<T> {
     execute!(stdout(), LeaveAlternateScreen)?;
     let ran = run();
     terminal::enable_raw_mode()?;
-    execute!(
-        stdout(),
-        EnterAlternateScreen,
-        terminal::Clear(terminal::ClearType::All)
-    )?;
+    execute!(stdout(), EnterAlternateScreen, terminal::Clear(terminal::ClearType::All))?;
     capture_input()?;
     // Emptying both buffers makes the next frame draw every cell. Terminal::clear would
     // do it too, but it first asks the terminal for the cursor, which not all answer.
@@ -920,13 +877,7 @@ fn status_report(state: &str, message: &str) -> String {
     // The message must be one line without control characters, within 2048 bytes.
     let message: String = message
         .chars()
-        .map(|character| {
-            if character.is_control() {
-                ' '
-            } else {
-                character
-            }
-        })
+        .map(|character| if character.is_control() { ' ' } else { character })
         .take(500)
         .collect();
     let message = base64::engine::general_purpose::STANDARD.encode(message);

@@ -14,10 +14,7 @@ use rexview_core::repo::ChangedFile;
 /// A fingerprint of everything the review shows for a file. FNV-1a is used because the
 /// value is stored on disk and must not change between builds.
 pub fn fingerprint(file: &ChangedFile) -> String {
-    let mut parts = vec![
-        file.old_path.clone().unwrap_or_default(),
-        format!("{:?}", file.status),
-    ];
+    let mut parts = vec![file.old_path.clone().unwrap_or_default(), format!("{:?}", file.status)];
     for section in &file.sections {
         parts.push(section.id.clone());
         parts.push(format!("{:?}", section.load_state));
@@ -88,26 +85,11 @@ pub struct Viewed {
 #[derive(Clone)]
 enum Mark {
     /// A whole file viewed or not, with the keys of its hunks, whose marks go.
-    File {
-        file: String,
-        hunks: Vec<String>,
-        fingerprint: String,
-        viewed: bool,
-    },
+    File { file: String, hunks: Vec<String>, fingerprint: String, viewed: bool },
     /// Some hunks of a file viewed or not, given by key.
-    Hunks {
-        file: String,
-        all: Vec<String>,
-        hunks: Vec<String>,
-        fingerprint: String,
-        viewed: bool,
-    },
+    Hunks { file: String, all: Vec<String>, hunks: Vec<String>, fingerprint: String, viewed: bool },
     /// A file's own marks put back as they were.
-    Put {
-        file: String,
-        hunks: Vec<String>,
-        marks: FileMarks,
-    },
+    Put { file: String, hunks: Vec<String>, marks: FileMarks },
 }
 
 impl Mark {
@@ -116,12 +98,7 @@ impl Mark {
             marks.get(key).is_some_and(|marked| marked == fingerprint)
         };
         match self {
-            Mark::File {
-                file,
-                hunks,
-                fingerprint,
-                viewed,
-            } => {
+            Mark::File { file, hunks, fingerprint, viewed } => {
                 for hunk in hunks {
                     marks.remove(hunk);
                 }
@@ -132,17 +109,8 @@ impl Mark {
             }
             // A file mark splits into hunk marks first, so unmarking one card keeps the
             // others, and marks merge back into a file mark once every hunk is marked.
-            Mark::Hunks {
-                file,
-                all,
-                hunks,
-                fingerprint,
-                viewed,
-            } => {
-                if marks
-                    .remove(file)
-                    .is_some_and(|marked| marked == *fingerprint)
-                {
+            Mark::Hunks { file, all, hunks, fingerprint, viewed } => {
+                if marks.remove(file).is_some_and(|marked| marked == *fingerprint) {
                     for hunk in all {
                         marks.insert(hunk.clone(), fingerprint.clone());
                     }
@@ -160,11 +128,7 @@ impl Mark {
                     marks.insert(file.clone(), fingerprint.clone());
                 }
             }
-            Mark::Put {
-                file,
-                hunks,
-                marks: put,
-            } => {
+            Mark::Put { file, hunks, marks: put } => {
                 marks.remove(file);
                 for hunk in hunks {
                     marks.remove(hunk);
@@ -193,27 +157,16 @@ impl Viewed {
         let root = root.to_string_lossy().into_owned();
         let read = store.as_deref().map(store::read::<AllMarks>).transpose();
         let (marks, problem) = match read {
-            Ok(all) => (
-                all.and_then(|mut all| all.remove(&root))
-                    .unwrap_or_default(),
-                None,
-            ),
+            Ok(all) => (all.and_then(|mut all| all.remove(&root)).unwrap_or_default(), None),
             Err(problem) => (BTreeMap::new(), Some(problem)),
         };
-        Self {
-            store,
-            root,
-            marks,
-            problem,
-            pending: Vec::new(),
-        }
+        Self { store, root, marks, problem, pending: Vec::new() }
     }
 
     /// Where viewed marks are saved: `$XDG_STATE_HOME/rexview`, or `~/.local/state/rexview`.
     pub fn default_store() -> Option<PathBuf> {
-        let xdg = std::env::var_os("XDG_STATE_HOME")
-            .map(PathBuf::from)
-            .filter(|path| path.is_absolute());
+        let xdg =
+            std::env::var_os("XDG_STATE_HOME").map(PathBuf::from).filter(|path| path.is_absolute());
         let home = std::env::var_os("HOME")
             .filter(|home| !home.is_empty())
             .map(|home| Path::new(&home).join(".local/state"));
@@ -221,19 +174,14 @@ impl Viewed {
     }
 
     fn marked(&self, key: &str, fingerprint: &str) -> bool {
-        self.marks
-            .get(key)
-            .is_some_and(|marked| marked == fingerprint)
+        self.marks.get(key).is_some_and(|marked| marked == fingerprint)
     }
 
     /// Whether the whole file is viewed, directly or through all of its hunks.
     pub fn file(&self, file: &ChangedFile, fingerprint: &str) -> bool {
         let hunks = hunk_ids(file);
         self.marked(&file_key(file), fingerprint)
-            || (!hunks.is_empty()
-                && hunks
-                    .iter()
-                    .all(|id| self.marked(&hunk_key(id), fingerprint)))
+            || (!hunks.is_empty() && hunks.iter().all(|id| self.marked(&hunk_key(id), fingerprint)))
     }
 
     /// Whether these hunks of the file are viewed.
@@ -380,8 +328,7 @@ impl Folds {
 
     /// Lets a fold go, so the file or card folds as its viewed mark says.
     pub fn clear(&mut self, path: &str, hunks: &[String]) {
-        self.0
-            .retain(|(at, ids), _| !(at == path && ids.as_slice() == hunks));
+        self.0.retain(|(at, ids), _| !(at == path && ids.as_slice() == hunks));
     }
 
     /// Keeps the folds of the files `keep` accepts by path.
@@ -421,19 +368,14 @@ mod tests {
     fn hunk_marks_merge_into_and_split_from_a_file_mark() {
         let file = file(TWO_HUNKS);
         let fingerprint = fingerprint(&file);
-        let (first, second) = (
-            vec!["a.rs:unstaged:h1".to_owned()],
-            vec!["a.rs:unstaged:h2".to_owned()],
-        );
+        let (first, second) =
+            (vec!["a.rs:unstaged:h1".to_owned()], vec!["a.rs:unstaged:h2".to_owned()]);
         let mut viewed = Viewed::in_memory();
 
         viewed.toggle_hunks(&file, &fingerprint, &first);
         assert!(viewed.hunks(&file, &fingerprint, &first) && !viewed.file(&file, &fingerprint));
         viewed.toggle_hunks(&file, &fingerprint, &second);
-        assert!(
-            viewed.file(&file, &fingerprint),
-            "all hunks make the file viewed"
-        );
+        assert!(viewed.file(&file, &fingerprint), "all hunks make the file viewed");
         assert_eq!(viewed.marks.len(), 1, "they merge into one file mark");
 
         viewed.toggle_hunks(&file, &fingerprint, &first);
@@ -454,11 +396,7 @@ mod tests {
         viewed.toggle_file(&before, &fingerprint(&before));
         let after = file("@@ -1 +1 @@\n-a\n+changed\n");
         assert!(!viewed.file(&after, &fingerprint(&after)));
-        assert_eq!(
-            fingerprint(&before),
-            fingerprint(&file(TWO_HUNKS)),
-            "fingerprints are stable"
-        );
+        assert_eq!(fingerprint(&before), fingerprint(&file(TWO_HUNKS)), "fingerprints are stable");
     }
 
     #[test]
@@ -534,10 +472,7 @@ mod tests {
         let mut viewed = Viewed::load(Some(store.clone()), Path::new("/repo"));
         assert!(viewed.problem.is_some());
         viewed.toggle_file(&file, &fingerprint(&file));
-        assert!(
-            viewed.file(&file, &fingerprint(&file)),
-            "the mark stays until rexview quits"
-        );
+        assert!(viewed.file(&file, &fingerprint(&file)), "the mark stays until rexview quits");
         assert_eq!(std::fs::read_to_string(&store).unwrap(), "[1, 2");
     }
 

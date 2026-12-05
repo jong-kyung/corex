@@ -48,11 +48,7 @@ pub struct DiffLine {
 impl HunkRange {
     /// The first old line this hunk covers. A pure insertion reports the line before it.
     pub fn old_start(&self) -> u32 {
-        if self.deletion_count == 0 {
-            self.deletion_start + 1
-        } else {
-            self.deletion_start
-        }
+        if self.deletion_count == 0 { self.deletion_start + 1 } else { self.deletion_start }
     }
 
     /// The old line just past this hunk.
@@ -95,12 +91,7 @@ impl PatchHunk {
             let new_number = (kind != LineKind::Deleted).then_some(new);
             old += u32::from(old_number.is_some());
             new += u32::from(new_number.is_some());
-            lines.push(DiffLine {
-                kind,
-                old: old_number,
-                new: new_number,
-                text: text.to_owned(),
-            });
+            lines.push(DiffLine { kind, old: old_number, new: new_number, text: text.to_owned() });
         }
         lines
     }
@@ -132,9 +123,7 @@ pub struct WalkthroughHunk {
 pub fn parse_hunk_header(line: &str) -> Option<HunkRange> {
     let captures = HUNK_HEADER.captures(line)?;
     let number = |index: usize, default: u32| {
-        captures
-            .get(index)
-            .map_or(Some(default), |value| value.as_str().parse().ok())
+        captures.get(index).map_or(Some(default), |value| value.as_str().parse().ok())
     };
     Some(HunkRange {
         deletion_start: number(1, 0)?,
@@ -192,10 +181,10 @@ pub fn section_hunks(file: &ChangedFile, section: &Section) -> Vec<WalkthroughHu
         added,
         deleted,
         hunk: None,
-        summary: section.summary.clone().or_else(|| {
-            file.generated
-                .then(|| generated_summary(&file.path).to_owned())
-        }),
+        summary: section
+            .summary
+            .clone()
+            .or_else(|| file.generated.then(|| generated_summary(&file.path).to_owned())),
     };
 
     if !patch_hunks.is_empty() && file.generated {
@@ -221,20 +210,13 @@ pub fn section_hunks(file: &ChangedFile, section: &Section) -> Vec<WalkthroughHu
             .collect();
     }
 
-    let renamed = file
-        .old_path
-        .as_ref()
-        .is_some_and(|old_path| *old_path != file.path)
+    let renamed = file.old_path.as_ref().is_some_and(|old_path| *old_path != file.path)
         && file.status == FileStatus::Renamed;
     let needs_synthetic = section.binary
         || section.load_state != LoadState::Ready
         || renamed
         || !section.patch.trim().is_empty();
-    if needs_synthetic {
-        vec![synthetic(0, 0)]
-    } else {
-        Vec::new()
-    }
+    if needs_synthetic { vec![synthetic(0, 0)] } else { Vec::new() }
 }
 
 #[cfg(test)]
@@ -303,11 +285,8 @@ mod tests {
     fn counts_blank_context_lines_without_a_leading_space() {
         // `diff.suppressBlankEmpty` drops the space before an empty context line.
         let hunk = &extract_patch_hunks("@@ -1,3 +1,3 @@\n a\n\n-b\n+B\n")[0];
-        let numbers: Vec<_> = hunk
-            .lines()
-            .iter()
-            .map(|line| (line.kind, line.old, line.new))
-            .collect();
+        let numbers: Vec<_> =
+            hunk.lines().iter().map(|line| (line.kind, line.old, line.new)).collect();
         assert_eq!(
             numbers,
             [

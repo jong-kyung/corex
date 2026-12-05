@@ -52,9 +52,7 @@ pub struct Repo {
 impl Repo {
     pub fn new() -> Self {
         isolate_git();
-        let repo = Self {
-            dir: TempDir::new().unwrap(),
-        };
+        let repo = Self { dir: TempDir::new().unwrap() };
         repo.git(&["init", "-q", "-b", "main"]);
         repo
     }
@@ -64,12 +62,7 @@ impl Repo {
     }
 
     pub fn git(&self, args: &[&str]) -> String {
-        let output = Command::new("git")
-            .arg("-C")
-            .arg(self.path())
-            .args(args)
-            .output()
-            .unwrap();
+        let output = Command::new("git").arg("-C").arg(self.path()).args(args).output().unwrap();
         assert!(
             output.status.success(),
             "git {args:?}: {}",
@@ -99,13 +92,7 @@ pub fn lines(count: usize) -> String {
 pub fn replace_line(text: &str, line: usize, replacement: &str) -> String {
     text.lines()
         .enumerate()
-        .map(|(index, current)| {
-            if index + 1 == line {
-                replacement
-            } else {
-                current
-            }
-        })
+        .map(|(index, current)| if index + 1 == line { replacement } else { current })
         .map(|current| format!("{current}\n"))
         .collect()
 }

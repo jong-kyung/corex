@@ -4,15 +4,8 @@ use rexview_core::repo::ChangedFile;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Entry {
-    Directory {
-        name: String,
-        depth: usize,
-    },
-    File {
-        index: usize,
-        name: String,
-        depth: usize,
-    },
+    Directory { name: String, depth: usize },
+    File { index: usize, name: String, depth: usize },
 }
 
 #[derive(Default)]
@@ -26,26 +19,21 @@ struct Node<'a> {
 /// so deep paths keep their names.
 pub fn build(files: &[ChangedFile], shown: &[bool]) -> Vec<Entry> {
     let mut root = Node::default();
-    for (index, file) in files
-        .iter()
-        .enumerate()
-        .filter(|(index, _)| shown.get(*index) != Some(&false))
+    for (index, file) in
+        files.iter().enumerate().filter(|(index, _)| shown.get(*index) != Some(&false))
     {
         let mut parts: Vec<&str> = file.path.split('/').collect();
         let name = parts.pop().unwrap_or_default();
         let mut node = &mut root;
         for part in parts {
-            let position = match node
-                .directories
-                .iter()
-                .position(|(directory, _)| *directory == part)
-            {
-                Some(position) => position,
-                None => {
-                    node.directories.push((part, Node::default()));
-                    node.directories.len() - 1
-                }
-            };
+            let position =
+                match node.directories.iter().position(|(directory, _)| *directory == part) {
+                    Some(position) => position,
+                    None => {
+                        node.directories.push((part, Node::default()));
+                        node.directories.len() - 1
+                    }
+                };
             node = &mut node.directories[position].1;
         }
         node.files.push((index, name));
@@ -70,11 +58,7 @@ fn walk(node: &Node, depth: usize, entries: &mut Vec<Entry>) {
         walk(child, depth + 1, entries);
     }
     for (index, name) in &node.files {
-        entries.push(Entry::File {
-            index: *index,
-            name: (*name).to_owned(),
-            depth,
-        });
+        entries.push(Entry::File { index: *index, name: (*name).to_owned(), depth });
     }
 }
 
@@ -128,15 +112,8 @@ mod tests {
         assert_eq!(
             build(&files, &shown),
             [
-                Entry::Directory {
-                    name: "crates/core/src/".into(),
-                    depth: 0
-                },
-                Entry::File {
-                    index: 1,
-                    name: "b.rs".into(),
-                    depth: 1
-                }
+                Entry::Directory { name: "crates/core/src/".into(), depth: 0 },
+                Entry::File { index: 1, name: "b.rs".into(), depth: 1 }
             ]
         );
     }

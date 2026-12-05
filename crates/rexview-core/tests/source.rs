@@ -23,54 +23,28 @@ async fn resolves_targets_like_codiff() {
     std::fs::create_dir(repo.path().join("sub")).unwrap();
 
     assert_eq!(source(&repo, &[]).await, None);
-    assert_eq!(
-        source(&repo, &["HEAD~1"]).await,
-        Some(Source::Commit("HEAD~1".into()))
-    );
-    assert_eq!(
-        source(&repo, &[&first[..8]]).await,
-        Some(Source::Commit(first[..8].into()))
-    );
-    assert_eq!(
-        source(&repo, &["topic"]).await,
-        Some(Source::Branch("topic".into()))
-    );
+    assert_eq!(source(&repo, &["HEAD~1"]).await, Some(Source::Commit("HEAD~1".into())));
+    assert_eq!(source(&repo, &[&first[..8]]).await, Some(Source::Commit(first[..8].into())));
+    assert_eq!(source(&repo, &["topic"]).await, Some(Source::Branch("topic".into())));
     assert_eq!(
         source(&repo, &["topic...main"]).await,
-        Some(Source::Range {
-            base: "topic".into(),
-            head: "main".into(),
-            symmetric: true
-        })
+        Some(Source::Range { base: "topic".into(), head: "main".into(), symmetric: true })
     );
     assert_eq!(
         source(&repo, &["topic..main"]).await,
-        Some(Source::Range {
-            base: "topic".into(),
-            head: "main".into(),
-            symmetric: false
-        })
+        Some(Source::Range { base: "topic".into(), head: "main".into(), symmetric: false })
     );
     // An unknown name in a repository is treated as a branch, which fails later with a clear error.
-    assert_eq!(
-        source(&repo, &["nope"]).await,
-        Some(Source::Branch("nope".into()))
-    );
+    assert_eq!(source(&repo, &["nope"]).await, Some(Source::Branch("nope".into())));
 
     let in_sub = parse(&repo, &["sub"]).await.unwrap();
-    assert_eq!(
-        (in_sub.repo, in_sub.source),
-        (repo.path().join("sub"), None)
-    );
+    assert_eq!((in_sub.repo, in_sub.source), (repo.path().join("sub"), None));
     let range_in_sub = parse(&repo, &["HEAD~1..HEAD", "sub"]).await.unwrap();
     assert_eq!(range_in_sub.repo, repo.path().join("sub"));
     let explicit = parse(&repo, &["topic", "./sub"]).await.unwrap();
     assert_eq!(
         (explicit.repo, explicit.source),
-        (
-            repo.path().join("./sub"),
-            Some(Source::Branch("topic".into()))
-        )
+        (repo.path().join("./sub"), Some(Source::Branch("topic".into())))
     );
 }
 
@@ -83,10 +57,7 @@ async fn unresolved_ranges_fail_unless_they_name_a_directory() {
 
     std::fs::create_dir(repo.path().join("v1..v2")).unwrap();
     let target = parse(&repo, &["v1..v2"]).await.unwrap();
-    assert_eq!(
-        (target.repo, target.source),
-        (repo.path().join("v1..v2"), None)
-    );
+    assert_eq!((target.repo, target.source), (repo.path().join("v1..v2"), None));
 }
 
 #[tokio::test]
@@ -96,12 +67,7 @@ async fn reads_pull_requests_from_the_upstream_of_a_fork_first() {
     repo.commit_all("base");
     // Each remote that should lose has an owner that sorts first, so a tie would pick it.
     repo.git(&["remote", "add", "origin", "git@github.com:A/fork.git"]);
-    repo.git(&[
-        "remote",
-        "add",
-        "upstream",
-        "https://github.com/Owner/Repo.git",
-    ]);
+    repo.git(&["remote", "add", "upstream", "https://github.com/Owner/Repo.git"]);
     let pull_request = |number| {
         Some(Source::PullRequest(PullRequestRef {
             owner: "Owner".into(),
@@ -109,20 +75,13 @@ async fn reads_pull_requests_from_the_upstream_of_a_fork_first() {
             number,
         }))
     };
-    assert_eq!(
-        source(&repo, &["#75"]).await,
-        pull_request(75),
-        "upstream first"
-    );
+    assert_eq!(source(&repo, &["#75"]).await, pull_request(75), "upstream first");
     assert_eq!(source(&repo, &["pr", "75"]).await, pull_request(75));
     assert_eq!(
         source(&repo, &["pr", "https://github.com/Owner/Repo/pull/9"]).await,
         pull_request(9)
     );
-    assert_eq!(
-        source(&repo, &["PULL-REQUEST", "#75"]).await,
-        pull_request(75)
-    );
+    assert_eq!(source(&repo, &["PULL-REQUEST", "#75"]).await, pull_request(75));
     for url in [
         "https://github.com/Owner/Repo/pull/9",
         "https://github.com/Owner/Repo/pull/9/files?w=1#diff",
@@ -132,27 +91,14 @@ async fn reads_pull_requests_from_the_upstream_of_a_fork_first() {
         assert_eq!(source(&repo, &[url]).await, pull_request(9), "{url}");
     }
     // A path after the pull request names the repository.
-    assert_eq!(
-        parse(&repo, &["#3", "."]).await.unwrap().source,
-        pull_request(3)
-    );
+    assert_eq!(parse(&repo, &["#3", "."]).await.unwrap().source, pull_request(3));
 
     for (args, error) in [
         (&["mr", "3"][..], "GitLab merge requests are not supported"),
-        (
-            &["https://gitlab.com/g/p/-/merge_requests/3"],
-            "GitLab merge requests are not supported",
-        ),
-        (
-            &["#3", "HEAD"],
-            "a pull request can't be reviewed together with another source",
-        ),
+        (&["https://gitlab.com/g/p/-/merge_requests/3"], "GitLab merge requests are not supported"),
+        (&["#3", "HEAD"], "a pull request can't be reviewed together with another source"),
     ] {
-        assert_eq!(
-            parse(&repo, args).await.unwrap_err().to_string(),
-            error,
-            "{args:?}"
-        );
+        assert_eq!(parse(&repo, args).await.unwrap_err().to_string(), error, "{args:?}");
     }
 
     let bare = Repo::new();
@@ -167,11 +113,7 @@ async fn reads_pull_requests_from_the_upstream_of_a_fork_first() {
     ] {
         clone.git(&["remote", "add", name, url]);
     }
-    assert_eq!(
-        source(&clone, &["#75"]).await,
-        pull_request(75),
-        "github before origin"
-    );
+    assert_eq!(source(&clone, &["#75"]).await, pull_request(75), "github before origin");
     clone.git(&["remote", "remove", "github"]);
     assert_eq!(
         source(&clone, &["#75"]).await,

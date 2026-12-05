@@ -196,10 +196,7 @@ fn restore() {
 
 fn list_models() -> Receiver<(Agent, Vec<String>)> {
     let (sender, receiver) = mpsc::channel();
-    for agent in Agent::PREFERRED
-        .into_iter()
-        .filter(|&agent| agent::available(agent))
-    {
+    for agent in Agent::PREFERRED.into_iter().filter(|&agent| agent::available(agent)) {
         let sender = sender.clone();
         std::thread::spawn(move || {
             let _ = sender.send((agent, agent::models(agent)));
@@ -305,10 +302,7 @@ impl Form {
 
     fn choices(&self, row: Row) -> Vec<Choice> {
         let named = |names: &[&str]| -> Vec<Choice> {
-            names
-                .iter()
-                .map(|name| ((*name).to_owned(), text(name)))
-                .collect()
+            names.iter().map(|name| ((*name).to_owned(), text(name))).collect()
         };
         let with_default = |default: String, rest: Vec<Choice>| {
             std::iter::once((default, None)).chain(rest).collect()
@@ -318,10 +312,9 @@ impl Form {
                 DiffStyle::Split.name().to_owned(),
                 named(&[DiffStyle::Unified.name()]),
             ),
-            Row::Whitespace => with_default(
-                "off".to_owned(),
-                vec![("on".to_owned(), Some(Value::Flag(true)))],
-            ),
+            Row::Whitespace => {
+                with_default("off".to_owned(), vec![("on".to_owned(), Some(Value::Flag(true)))])
+            }
             Row::Theme => with_default(
                 Theme::Auto.name().to_owned(),
                 named(&[Theme::Dark.name(), Theme::Light.name()]),
@@ -348,11 +341,7 @@ impl Form {
                 };
                 // A model typed in comes first, then the ones rexview knows and any more the
                 // CLI lists.
-                let listed = self
-                    .models
-                    .get(&agent)
-                    .map(Vec::as_slice)
-                    .unwrap_or_default();
+                let listed = self.models.get(&agent).map(Vec::as_slice).unwrap_or_default();
                 let mut models: Vec<&str> = agent::known_models(agent).to_vec();
                 for model in listed {
                     if !models.contains(&model.as_str()) {
@@ -366,10 +355,7 @@ impl Form {
                 }
                 with_default(
                     default,
-                    models
-                        .into_iter()
-                        .map(|model| (model.to_owned(), text(model)))
-                        .collect(),
+                    models.into_iter().map(|model| (model.to_owned(), text(model))).collect(),
                 )
             }
             Row::Effort => with_default("default".to_owned(), named(self.agent().efforts())),
@@ -425,9 +411,8 @@ impl Form {
             self.quit = true;
             return;
         }
-        let written = self
-            .apply(&self.edits)
-            .and_then(|(_, text)| crate::install::write(&self.path, &text));
+        let written =
+            self.apply(&self.edits).and_then(|(_, text)| crate::install::write(&self.path, &text));
         match written {
             Ok(()) => self.quit = true,
             Err(error) => self.notice = Some(Notice::Failed(format!("{error:#}"))),
@@ -516,10 +501,7 @@ impl Form {
             return;
         }
         let value = self.value(row);
-        let at = choices
-            .iter()
-            .position(|(_, choice)| *choice == value)
-            .unwrap_or(0);
+        let at = choices.iter().position(|(_, choice)| *choice == value).unwrap_or(0);
         let next = (at as isize + by).rem_euclid(choices.len() as isize) as usize;
         self.set(row, choices[next].1.clone());
     }
@@ -568,10 +550,7 @@ fn draw(frame: &mut Frame, form: &Form) {
     let area = frame.area();
     let room = usize::from(area.width).saturating_sub(LABEL_WIDTH + 7);
     let mut lines = vec![
-        Line::from(vec![
-            " Settings ".bold(),
-            Span::raw(form.path.display().to_string()).dim(),
-        ]),
+        Line::from(vec![" Settings ".bold(), Span::raw(form.path.display().to_string()).dim()]),
         Line::default(),
     ];
     let mut cursor = None;
@@ -625,11 +604,9 @@ fn draw(frame: &mut Frame, form: &Form) {
             Line::from(format!(" Discard {}? y/n", amount(form.changes()))).yellow()
         }
         Some(Notice::Done(done)) => Line::from(format!(" {done}")).green(),
-        Some(Notice::Failed(error)) => Line::from(format!(
-            " {}",
-            fit(error, usize::from(area.width).saturating_sub(2))
-        ))
-        .red(),
+        Some(Notice::Failed(error)) => {
+            Line::from(format!(" {}", fit(error, usize::from(area.width).saturating_sub(2)))).red()
+        }
         None => Line::default(),
     });
     let hints = match (&form.input, ROWS.get(form.row)) {
@@ -685,19 +662,11 @@ mod tests {
     fn a_choice_goes_into_the_file_beside_the_readers_comments_once_saved() {
         let (_home, mut form) = form(config::TEMPLATE);
         press(&mut form, "jjl");
-        assert_eq!(
-            file(&form),
-            config::TEMPLATE,
-            "nothing is written before Save"
-        );
+        assert_eq!(file(&form), config::TEMPLATE, "nothing is written before Save");
         assert_eq!(form.changes(), 1);
         press(&mut form, "^");
         assert!(form.quit);
-        assert!(
-            file(&form).contains("\"theme\": \"dark\""),
-            "{}",
-            file(&form)
-        );
+        assert!(file(&form).contains("\"theme\": \"dark\""), "{}", file(&form));
         assert!(file(&form).contains("// \"theme\": \"auto\","));
         let mut form = Form::open(form.path.clone(), Agent::Codex);
         press(&mut form, "jjh^");
@@ -728,11 +697,8 @@ mod tests {
             ratatui::Terminal::new(ratatui::backend::TestBackend::new(70, 16)).unwrap();
         terminal.draw(|frame| draw(frame, &clicked)).unwrap();
         let screen = terminal.backend().to_string();
-        let (line, text) = screen
-            .lines()
-            .enumerate()
-            .find(|(_, line)| line.contains("[ Save ]"))
-            .unwrap();
+        let (line, text) =
+            screen.lines().enumerate().find(|(_, line)| line.contains("[ Save ]")).unwrap();
         // Each line of the backend's text starts with a quote.
         let column = text[..text.find("[ Save ]").unwrap()].chars().count() - 1;
         clicked.click(column as u16 + 1, line as u16);
@@ -782,10 +748,7 @@ mod tests {
             "on · no agent found"
         );
         press(&mut form, "l^");
-        assert_eq!(
-            config::parse(&file(&form)).unwrap().walkthrough,
-            Some(false)
-        );
+        assert_eq!(config::parse(&file(&form)).unwrap().walkthrough, Some(false));
     }
 
     #[test]
@@ -796,10 +759,7 @@ mod tests {
         press(&mut form, "⏎^");
         let config = config::parse(&file(&form)).unwrap();
         assert_eq!(
-            (
-                config.walkthrough_prompt.as_deref(),
-                config.model.as_deref()
-            ),
+            (config.walkthrough_prompt.as_deref(), config.model.as_deref()),
             (Some("x"), None)
         );
     }
@@ -829,13 +789,9 @@ mod tests {
     #[test]
     fn the_models_are_the_typed_one_the_known_ones_and_the_listed_ones() {
         let (_home, mut form) = form(r#"{"model": "mine"}"#);
-        form.models
-            .insert(Agent::Codex, vec!["gpt-6.1-terra".into(), "gpt-5.5".into()]);
-        let labels: Vec<String> = form
-            .choices(Row::Model)
-            .into_iter()
-            .map(|(label, _)| label)
-            .collect();
+        form.models.insert(Agent::Codex, vec!["gpt-6.1-terra".into(), "gpt-5.5".into()]);
+        let labels: Vec<String> =
+            form.choices(Row::Model).into_iter().map(|(label, _)| label).collect();
         let known = agent::known_models(Agent::Codex);
         let expected: Vec<&str> = ["default, gpt-6.1-terra", "mine"]
             .into_iter()

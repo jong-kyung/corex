@@ -54,11 +54,9 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     };
     let [sidebar, main] =
         Layout::horizontal([Constraint::Length(sidebar_width), Constraint::Fill(1)]).areas(body);
-    let [diff, next] = Layout::vertical([
-        Constraint::Fill(1),
-        Constraint::Length(u16::from(walkthrough)),
-    ])
-    .areas(main);
+    let [diff, next] =
+        Layout::vertical([Constraint::Fill(1), Constraint::Length(u16::from(walkthrough))])
+            .areas(main);
 
     app.rewrap(diff.width);
     draw_top_bar(frame, app, top);
@@ -74,12 +72,8 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     app.diff_area = diff;
     // A resize or a style switch can shrink how far the code may scroll.
     app.scroll_x = app.scroll_x.min(app.max_scroll_x());
-    app.scroll = app.scroll.min(
-        app.rows
-            .rows
-            .len()
-            .saturating_sub(usize::from(diff.height).max(1)),
-    );
+    app.scroll =
+        app.scroll.min(app.rows.rows.len().saturating_sub(usize::from(diff.height).max(1)));
     app.reveal_cursor();
     let input = last_input_row(app);
     // The end of the text being written stays in sight, with the line it is about above
@@ -115,16 +109,9 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         draw_summary_box(frame, app, bottom);
     }
     if let Some(chooser) = &app.chooser {
-        let options: Vec<String> = chooser
-            .options
-            .iter()
-            .map(|(key, _, label)| format!("{key} {label}"))
-            .collect();
-        let area = Rect {
-            y: bottom.y.saturating_sub(3),
-            height: 3,
-            ..bottom
-        };
+        let options: Vec<String> =
+            chooser.options.iter().map(|(key, _, label)| format!("{key} {label}")).collect();
+        let area = Rect { y: bottom.y.saturating_sub(3), height: 3, ..bottom };
         frame.render_widget(Clear, area);
         frame.render_widget(
             Paragraph::new(format!(" {} · esc cancels", options.join(" · ")))
@@ -157,19 +144,11 @@ fn shown_links(app: &App, area: Rect) -> Vec<ShownLink> {
     let cells = usize::from(area.width);
     let skip = usize::from(app.sticky().is_some());
     let mut links = Vec::new();
-    for (offset, row) in app.rows.rows[app.scroll..]
-        .iter()
-        .enumerate()
-        .take(usize::from(area.height))
-        .skip(skip)
+    for (offset, row) in
+        app.rows.rows[app.scroll..].iter().enumerate().take(usize::from(area.height)).skip(skip)
     {
         for card in row.card_lines() {
-            let Row::Comment {
-                kind: CardLine::Text(parts),
-                old_side,
-                ..
-            } = card
-            else {
+            let Row::Comment { kind: CardLine::Text(parts), old_side, .. } = card else {
                 continue;
             };
             let start = half_start(cells, *old_side);
@@ -195,21 +174,12 @@ fn shown_links(app: &App, area: Rect) -> Vec<ShownLink> {
 }
 
 fn is_input(card: &Row) -> bool {
-    matches!(
-        card,
-        Row::Comment {
-            reference: CommentRef::Input,
-            ..
-        }
-    )
+    matches!(card, Row::Comment { reference: CommentRef::Input, .. })
 }
 
 fn last_input_row(app: &App) -> Option<usize> {
     app.composer.as_ref()?;
-    app.rows
-        .rows
-        .iter()
-        .rposition(|row| row.card_lines().any(is_input))
+    app.rows.rows.iter().rposition(|row| row.card_lines().any(is_input))
 }
 
 /// What the text being written under its line is for, and its keys, in the bottom bar.
@@ -217,19 +187,9 @@ fn draw_composer_hints(frame: &mut Frame, app: &App, area: Rect) {
     let Some(composer) = &app.composer else {
         return;
     };
-    let notice = app
-        .notice
-        .as_ref()
-        .map(|notice| format!(" {notice} ·"))
-        .unwrap_or_default();
-    let hints = format!(
-        "{notice} {} · enter · shift+enter new line · esc cancels",
-        composer.title
-    );
-    frame.render_widget(
-        Paragraph::new(fit(&hints, usize::from(area.width))).reversed(),
-        area,
-    );
+    let notice = app.notice.as_ref().map(|notice| format!(" {notice} ·")).unwrap_or_default();
+    let hints = format!("{notice} {} · enter · shift+enter new line · esc cancels", composer.title);
+    frame.render_widget(Paragraph::new(fit(&hints, usize::from(area.width))).reversed(), area);
 }
 
 fn put_input_cursor(frame: &mut Frame, app: &App, area: Rect, row: usize) {
@@ -255,24 +215,15 @@ fn draw_summary_box(frame: &mut Frame, app: &App, bottom: Rect) {
     let Some(composer) = &app.composer else {
         return;
     };
-    let area = Rect {
-        y: bottom.y.saturating_sub(3),
-        height: 3,
-        ..bottom
-    };
+    let area = Rect { y: bottom.y.saturating_sub(3), height: 3, ..bottom };
     let title = format!(" {} · enter · esc cancels ", composer.title);
     let room = usize::from(area.width.saturating_sub(3));
     let text = keep_end(&composer.text.replace('\n', "⏎"), room);
     frame.render_widget(Clear, area);
-    frame.render_widget(
-        Paragraph::new(text.clone()).block(Block::bordered().title(title)),
-        area,
-    );
+    frame.render_widget(Paragraph::new(text.clone()).block(Block::bordered().title(title)), area);
     let cursor = area.x + 1 + u16::try_from(width(&text)).unwrap_or(u16::MAX);
-    frame.set_cursor_position(Position::new(
-        cursor.min(area.right().saturating_sub(2)),
-        area.y + 1,
-    ));
+    frame
+        .set_cursor_position(Position::new(cursor.min(area.right().saturating_sub(2)), area.y + 1));
 }
 
 fn draw_top_bar(frame: &mut Frame, app: &App, area: Rect) {
@@ -330,21 +281,13 @@ fn draw_search(frame: &mut Frame, search: &Search, area: Rect) {
         usize::from(area.width).saturating_sub(width(label) + width(&count) + width(keys) + 1);
     let query = keep_end(&search.query, room);
     let line = format!("{label}{query}{count}{keys}");
-    frame.render_widget(
-        Paragraph::new(fit(&line, usize::from(area.width))).reversed(),
-        area,
-    );
+    frame.render_widget(Paragraph::new(fit(&line, usize::from(area.width))).reversed(), area);
     let x = u16::try_from(width(label) + width(&query)).unwrap_or(u16::MAX);
-    frame.set_cursor_position(Position::new(
-        area.x + x.min(area.width.saturating_sub(1)),
-        area.y,
-    ));
+    frame.set_cursor_position(Position::new(area.x + x.min(area.width.saturating_sub(1)), area.y));
 }
 
 fn draw_sidebar(frame: &mut Frame, app: &mut App, area: Rect) {
-    let block = Block::new()
-        .borders(Borders::RIGHT)
-        .border_style(Style::new().dim());
+    let block = Block::new().borders(Borders::RIGHT).border_style(Style::new().dim());
     let inner = block.inner(area);
     frame.render_widget(block, area);
     let [list, totals] =
@@ -377,9 +320,7 @@ fn draw_sidebar(frame: &mut Frame, app: &mut App, area: Rect) {
     if let Some(entry) = selected_entry
         && app.reveal_selection
     {
-        app.tree_scroll = app
-            .tree_scroll
-            .clamp(entry.saturating_sub(height - 1), entry);
+        app.tree_scroll = app.tree_scroll.clamp(entry.saturating_sub(height - 1), entry);
     }
     app.reveal_selection = false;
     app.tree_scroll = app.tree_scroll.min(entries.saturating_sub(height));
@@ -402,17 +343,10 @@ fn draw_sidebar(frame: &mut Frame, app: &mut App, area: Rect) {
                 Entry::File { index, name, depth } => {
                     let file = &app.state.files[*index];
                     let viewed = app.marks.files[*index];
-                    let status = if viewed {
-                        "✓".dim()
-                    } else {
-                        status_letter(file.status)
-                    };
+                    let status = if viewed { "✓".dim() } else { status_letter(file.status) };
                     let label = format!("{}{status} {name}", "  ".repeat(*depth));
                     let line = with_counts(&label, app.counts[*index], width);
-                    highlight(
-                        if viewed { line.dim() } else { line },
-                        *index == app.selected,
-                    )
+                    highlight(if viewed { line.dim() } else { line }, *index == app.selected)
                 }
             })
             .collect(),
@@ -432,11 +366,8 @@ fn draw_sidebar(frame: &mut Frame, app: &mut App, area: Rect) {
                     with_counts(&format!("    {name}"), *count, width).dim()
                 }
                 Outline::Support { item } => {
-                    let label = format!(
-                        "{}{} Supporting changes",
-                        visited_mark(app, *item),
-                        item + 1
-                    );
+                    let label =
+                        format!("{}{} Supporting changes", visited_mark(app, *item), item + 1);
                     highlight(Line::from(fit(&label, width)), *item == app.selected)
                 }
             })
@@ -473,11 +404,8 @@ fn draw_diff(frame: &mut Frame, app: &App, area: Rect) {
         .enumerate()
         .take(usize::from(area.height))
         .map(|(offset, row)| {
-            let found: Vec<(&Found, bool)> = app
-                .search
-                .iter()
-                .flat_map(|search| search.on_row(app.scroll + offset))
-                .collect();
+            let found: Vec<(&Found, bool)> =
+                app.search.iter().flat_map(|search| search.on_row(app.scroll + offset)).collect();
             row_line(app, row, width, &found)
         })
         .collect();
@@ -542,14 +470,7 @@ fn row_line(app: &App, row: &Row, width: usize, found: &[(&Found, bool)]) -> Lin
         Row::StopTitle(index) => stop_title(app, *index, width),
         Row::SupportTitle => Line::from(fit(" Support", width)).bold(),
         Row::Prose(text) => prose(text, &on_side(found, None)),
-        Row::Card {
-            file,
-            section,
-            count,
-            viewed,
-            folded,
-            ..
-        } => card_header(
+        Row::Card { file, section, count, viewed, folded, .. } => card_header(
             app,
             *file,
             *section,
@@ -584,13 +505,7 @@ fn row_line(app: &App, row: &Row, width: usize, found: &[(&Found, bool)]) -> Lin
 /// another half.
 fn card_half(row: &Row, cells: usize) -> Vec<Span<'static>> {
     let blank = |cells: usize| Span::raw(" ".repeat(cells));
-    let Row::Comment {
-        reference,
-        text,
-        kind,
-        ..
-    } = row
-    else {
+    let Row::Comment { reference, text, kind, .. } = row else {
         return vec![blank(cells)];
     };
     if *kind == CardLine::Gap {
@@ -627,10 +542,8 @@ fn card_half(row: &Row, cells: usize) -> Vec<Span<'static>> {
 /// Marks the cursor's row: the line numbers on its side are reversed, and a row without
 /// them shows a bar in its first cell, or reverses that cell when it holds text.
 fn draw_cursor(frame: &mut Frame, app: &App, area: Rect) {
-    let Some(offset) = app
-        .cursor
-        .checked_sub(app.scroll)
-        .filter(|offset| *offset < usize::from(area.height))
+    let Some(offset) =
+        app.cursor.checked_sub(app.scroll).filter(|offset| *offset < usize::from(area.height))
     else {
         return;
     };
@@ -675,11 +588,7 @@ fn stop_title(app: &App, index: usize, width: usize) -> Line<'static> {
     else {
         return Line::from("");
     };
-    let title = stop
-        .group
-        .title
-        .clone()
-        .unwrap_or_else(|| stop.group.id.clone());
+    let title = stop.group.title.clone().unwrap_or_else(|| stop.group.id.clone());
     let badge = match stop.importance {
         Importance::Critical => Some(Span::raw("CRITICAL").fg(DELETED).bold()),
         Importance::Context => Some(Span::raw("CONTEXT").dim()),
@@ -714,23 +623,14 @@ fn prose(text: &str, found: &[(Range<usize>, bool)]) -> Line<'static> {
     let mut start = 0;
     for (index, part) in text.split('`').enumerate() {
         let span = Span::raw(part.to_owned());
-        let span = if index % 2 == 1 {
-            span.fg(Color::Cyan)
-        } else {
-            span
-        };
+        let span = if index % 2 == 1 { span.fg(Color::Cyan) } else { span };
         // The matches within this part, which starts `start` bytes into the text as it
         // shows, without backticks.
         let end = start + part.len();
         let within: Vec<(Range<usize>, bool)> = found
             .iter()
             .filter(|(at, _)| at.start < end && at.end > start)
-            .map(|(at, current)| {
-                (
-                    at.start.max(start) - start..at.end.min(end) - start,
-                    *current,
-                )
-            })
+            .map(|(at, current)| (at.start.max(start) - start..at.end.min(end) - start, *current))
             .collect();
         match within.is_empty() {
             true => spans.push(span),
@@ -774,16 +674,13 @@ fn header(
     }
     // Matches in the title, which starts after the arrow and its space.
     let shift = arrow.len() + 1;
-    let found: Vec<(Range<usize>, bool)> = found
-        .iter()
-        .map(|(at, current)| (at.start + shift..at.end + shift, *current))
-        .collect();
+    let found: Vec<(Range<usize>, bool)> =
+        found.iter().map(|(at, current)| (at.start + shift..at.end + shift, *current)).collect();
     let label = line.spans.remove(0);
     for (at, span) in set_apart(label, &found).into_iter().enumerate() {
         line.spans.insert(at, span);
     }
-    line.spans
-        .extend([Span::raw(CHECKBOX_GAP), Span::raw(checkbox)]);
+    line.spans.extend([Span::raw(CHECKBOX_GAP), Span::raw(checkbox)]);
     let line = line.bg(palette.header);
     if viewed { line.dim() } else { line }
 }
@@ -847,10 +744,7 @@ fn draw_stepper(frame: &mut Frame, app: &App, area: Rect) {
             .min(total - usize::from(area.width)),
         false => 0,
     };
-    frame.render_widget(
-        Paragraph::new(Line::from(spans)).scroll((0, skip as u16)),
-        area,
-    );
+    frame.render_widget(Paragraph::new(Line::from(spans)).scroll((0, skip as u16)), area);
 }
 
 /// What comes after the selected walkthrough item.
@@ -862,11 +756,7 @@ fn draw_next(frame: &mut Frame, app: &App, area: Rect) {
     let next = app.selected + 1;
     let (text, file) = match stops.get(next) {
         Some((_, stop)) => {
-            let title = stop
-                .group
-                .title
-                .clone()
-                .unwrap_or_else(|| stop.group.id.clone());
+            let title = stop.group.title.clone().unwrap_or_else(|| stop.group.id.clone());
             let file = app.first_files.get(next).cloned().unwrap_or_default();
             (format!(" Next: {title}"), file)
         }
@@ -877,10 +767,7 @@ fn draw_next(frame: &mut Frame, app: &App, area: Rect) {
     };
     let width = usize::from(area.width);
     let room = width.saturating_sub(super::text::width(&file) + 2);
-    let line = Line::from(vec![
-        Span::raw(fit(&text, room)).bold(),
-        Span::raw(file).dim(),
-    ]);
+    let line = Line::from(vec![Span::raw(fit(&text, room)).bold(), Span::raw(file).dim()]);
     frame.render_widget(Paragraph::new(line), area);
 }
 
@@ -893,14 +780,7 @@ fn file_header(
     let file = &app.state.files[index];
     let viewed = app.marks.files[index];
     let folded = app.folds.folded(&file.path, &[], viewed);
-    header(
-        &file_title(file),
-        app.counts[index],
-        (viewed, folded),
-        width,
-        &app.palette,
-        found,
-    )
+    header(&file_title(file), app.counts[index], (viewed, folded), width, &app.palette, found)
 }
 
 fn number(value: Option<u32>, width: usize) -> String {
@@ -920,12 +800,9 @@ fn code_spans(
     found: &[(Range<usize>, bool)],
 ) -> Vec<Span<'static>> {
     let (sign, sign_color, line, word) = match code.line.kind {
-        LineKind::Added => (
-            '+',
-            Some(palette.added_sign),
-            Some(palette.added_line),
-            Some(palette.added_word),
-        ),
+        LineKind::Added => {
+            ('+', Some(palette.added_sign), Some(palette.added_line), Some(palette.added_word))
+        }
         LineKind::Deleted => (
             '-',
             Some(palette.deleted_sign),
@@ -956,17 +833,10 @@ fn code_spans(
     let mut skipped = 0;
     let text = code.line.text.strip_suffix('\r').unwrap_or(&code.line.text);
     'line: for (at, character) in text.char_indices() {
-        while colors
-            .get(color_at)
-            .is_some_and(|(range, _)| range.end <= at)
-        {
+        while colors.get(color_at).is_some_and(|(range, _)| range.end <= at) {
             color_at += 1;
         }
-        while code
-            .changed
-            .get(changed_at)
-            .is_some_and(|range| range.end <= at)
-        {
+        while code.changed.get(changed_at).is_some_and(|range| range.end <= at) {
             changed_at += 1;
         }
         let mut style = base;
@@ -976,17 +846,11 @@ fn code_spans(
             style = style.fg(*color);
         }
         if let Some(color) = word
-            && code
-                .changed
-                .get(changed_at)
-                .is_some_and(|range| range.contains(&at))
+            && code.changed.get(changed_at).is_some_and(|range| range.contains(&at))
         {
             style = style.bg(color);
         }
-        while found
-            .get(found_at)
-            .is_some_and(|(range, _)| range.end <= at)
-        {
+        while found.get(found_at).is_some_and(|(range, _)| range.end <= at) {
             found_at += 1;
         }
         if let Some((range, current)) = found.get(found_at)
@@ -1062,11 +926,8 @@ fn unified_line(
     scroll_x: usize,
     found: &[(Range<usize>, bool)],
 ) -> Line<'static> {
-    let gutter = format!(
-        "{} {} ",
-        number(code.line.old, number_width),
-        number(code.line.new, number_width)
-    );
+    let gutter =
+        format!("{} {} ", number(code.line.old, number_width), number(code.line.new, number_width));
     let room = width.saturating_sub(gutter.len());
     let mut spans = vec![Span::raw(gutter).dim()];
     spans.extend(code_spans(code, false, palette, room, scroll_x, found));
@@ -1086,13 +947,8 @@ fn split_side(
     let Some(code) = code else {
         return vec![Span::raw(" ".repeat(width))];
     };
-    let gutter = format!(
-        "{} ",
-        number(
-            if old { code.line.old } else { code.line.new },
-            number_width
-        )
-    );
+    let gutter =
+        format!("{} ", number(if old { code.line.old } else { code.line.new }, number_width));
     let room = width.saturating_sub(gutter.len());
     let mut spans = vec![Span::raw(gutter).dim()];
     spans.extend(code_spans(code, old, palette, room, scroll_x, found));
@@ -1195,11 +1051,7 @@ fn draw_hints(frame: &mut Frame, app: &App, area: Rect) {
         line.push_span(Span::raw(clip(&format!(" {problem} "), room)).red());
     }
     match &app.status {
-        Some(Status::Generating {
-            agent,
-            progress,
-            started,
-        }) => {
+        Some(Status::Generating { agent, progress, started }) => {
             let doing = match progress {
                 Progress::Waiting => "starting",
                 Progress::Thinking => "thinking",
@@ -1211,11 +1063,7 @@ fn draw_hints(frame: &mut Frame, app: &App, area: Rect) {
         }
         Some(Status::Failed(error)) => {
             line.push_span(
-                Span::raw(clip(
-                    &format!(" {error} "),
-                    width.saturating_sub(line.width()),
-                ))
-                .red(),
+                Span::raw(clip(&format!(" {error} "), width.saturating_sub(line.width()))).red(),
             );
         }
         None => {}
@@ -1262,11 +1110,7 @@ fn draw_help(frame: &mut Frame, app: &mut App) {
         .iter()
         .map(|action| {
             let keys = keymap.labels(*action).join(", ");
-            let keys = if keys.is_empty() {
-                "(unbound)".to_owned()
-            } else {
-                keys
-            };
+            let keys = if keys.is_empty() { "(unbound)".to_owned() } else { keys };
             Line::from(vec![
                 Span::raw(format!(" {} ", fit(&keys, 20))).bold(),
                 Span::raw(action.description()),
@@ -1291,18 +1135,12 @@ fn draw_help(frame: &mut Frame, app: &mut App) {
     } else {
         " Keys ".to_owned()
     };
-    let [_, middle, _] = Layout::vertical([
-        Constraint::Fill(1),
-        Constraint::Length(height),
-        Constraint::Fill(1),
-    ])
-    .areas(area);
-    let [_, popup, _] = Layout::horizontal([
-        Constraint::Fill(1),
-        Constraint::Length(64),
-        Constraint::Fill(1),
-    ])
-    .areas(middle);
+    let [_, middle, _] =
+        Layout::vertical([Constraint::Fill(1), Constraint::Length(height), Constraint::Fill(1)])
+            .areas(area);
+    let [_, popup, _] =
+        Layout::horizontal([Constraint::Fill(1), Constraint::Length(64), Constraint::Fill(1)])
+            .areas(middle);
     frame.render_widget(Clear, popup);
     let help = Paragraph::new(lines)
         .block(Block::bordered().title(title))
@@ -1322,12 +1160,7 @@ mod tests {
 
     fn code_line(kind: LineKind, text: &str) -> CodeLine {
         CodeLine {
-            line: DiffLine {
-                kind,
-                old: Some(1),
-                new: Some(1),
-                text: text.to_owned(),
-            },
+            line: DiffLine { kind, old: Some(1), new: Some(1), text: text.to_owned() },
             colors: Vec::new(),
             old_colors: None,
             changed: Vec::new(),
@@ -1342,30 +1175,17 @@ mod tests {
     fn long_lines_cost_only_what_fits() {
         // A minified line: one color range per two characters.
         let mut line = code_line(LineKind::Added, &"a;".repeat(10_000));
-        line.colors = (0..10_000)
-            .map(|token| (token * 2..token * 2 + 2, Color::Red))
-            .collect();
+        line.colors = (0..10_000).map(|token| (token * 2..token * 2 + 2, Color::Red)).collect();
         let palette = Palette::new(Mode::Dark);
         let started = Instant::now();
         for _ in 0..20 {
+            assert_eq!(text(&code_spans(&line, false, &palette, 80, 0, &[])).chars().count(), 80);
             assert_eq!(
-                text(&code_spans(&line, false, &palette, 80, 0, &[]))
-                    .chars()
-                    .count(),
-                80
-            );
-            assert_eq!(
-                text(&code_spans(&line, false, &palette, 80, 19_950, &[]))
-                    .chars()
-                    .count(),
+                text(&code_spans(&line, false, &palette, 80, 19_950, &[])).chars().count(),
                 80
             );
         }
-        assert!(
-            started.elapsed().as_secs_f64() < 1.0,
-            "took {:?}",
-            started.elapsed()
-        );
+        assert!(started.elapsed().as_secs_f64() < 1.0, "took {:?}", started.elapsed());
     }
 
     #[test]
@@ -1377,14 +1197,7 @@ mod tests {
     #[test]
     fn carriage_returns_inside_a_line_stay_visible() {
         let palette = Palette::new(Mode::Dark);
-        let spans = code_spans(
-            &code_line(LineKind::Context, "a\rb\r"),
-            false,
-            &palette,
-            6,
-            0,
-            &[],
-        );
+        let spans = code_spans(&code_line(LineKind::Context, "a\rb\r"), false, &palette, 6, 0, &[]);
         assert_eq!(text(&spans), " a·b  ");
     }
 }

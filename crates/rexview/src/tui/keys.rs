@@ -78,16 +78,8 @@ impl Action {
     /// The name used in `keys`, and its default keys and help text.
     fn spec(self) -> (&'static str, &'static [&'static str], &'static str) {
         match self {
-            Action::MoveDown => (
-                "move_down",
-                &["j", "down"],
-                "move down, or select the next file",
-            ),
-            Action::MoveUp => (
-                "move_up",
-                &["k", "up"],
-                "move up, or select the previous file",
-            ),
+            Action::MoveDown => ("move_down", &["j", "down"], "move down, or select the next file"),
+            Action::MoveUp => ("move_up", &["k", "up"], "move up, or select the previous file"),
             Action::ScrollLeft => ("scroll_left", &["h", "left"], "scroll the code left"),
             Action::ScrollRight => ("scroll_right", &["l", "right"], "scroll the code right"),
             Action::HalfPageDown => ("half_page_down", &["ctrl+d"], "scroll half a page down"),
@@ -97,42 +89,32 @@ impl Action {
             Action::Top => ("top", &["g", "home"], "jump to the top"),
             Action::Bottom => ("bottom", &["G", "end"], "jump to the bottom"),
             Action::NextFile => ("next_file", &["n"], "next file, or stop in a walkthrough"),
-            Action::PreviousFile => (
-                "previous_file",
-                &["p"],
-                "previous file, or stop in a walkthrough",
-            ),
+            Action::PreviousFile => {
+                ("previous_file", &["p"], "previous file, or stop in a walkthrough")
+            }
             Action::SearchDiffs => ("search_diffs", &["/"], "find text in the diffs"),
             Action::NextHunk => ("next_hunk", &["]"], "next hunk"),
             Action::PreviousHunk => ("previous_hunk", &["["], "previous hunk"),
-            Action::ToggleViewed => (
-                "toggle_viewed",
-                &["v"],
-                "mark the selected file or stop as viewed",
-            ),
-            Action::ToggleCollapse => (
-                "toggle_collapse",
-                &["z"],
-                "collapse or expand the file or card",
-            ),
+            Action::ToggleViewed => {
+                ("toggle_viewed", &["v"], "mark the selected file or stop as viewed")
+            }
+            Action::ToggleCollapse => {
+                ("toggle_collapse", &["z"], "collapse or expand the file or card")
+            }
             Action::Refresh => ("refresh", &["r"], "read the changes again"),
             Action::Ask => ("ask", &["a"], "ask the agent about the cursor's line"),
             Action::ToggleDiffStyle => ("toggle_diff_style", &["s"], "switch split and unified"),
             Action::SwitchSide => ("switch_side", &["o"], "move the cursor to the other side"),
             Action::Comment => ("comment", &["c"], "comment on the cursor's line"),
             Action::DeleteComment => ("delete_comment", &["d"], "delete the draft or answer"),
-            Action::SubmitReview => (
-                "submit_review",
-                &["S"],
-                "submit a review of the pull request",
-            ),
+            Action::SubmitReview => {
+                ("submit_review", &["S"], "submit a review of the pull request")
+            }
             Action::SendComments => ("send_comments", &["m"], "send the comments to an agent"),
             Action::OpenSettings => ("open_settings", &[","], "change the settings"),
-            Action::ToggleFocus => (
-                "toggle_focus",
-                &["tab", "shift+tab"],
-                "move between files and diff",
-            ),
+            Action::ToggleFocus => {
+                ("toggle_focus", &["tab", "shift+tab"], "move between files and diff")
+            }
             Action::ToggleSidebar => ("toggle_sidebar", &["b"], "show or hide the sidebar"),
             Action::Help => ("help", &["?"], "show this help"),
             Action::Quit => ("quit", &["q"], "quit"),
@@ -173,46 +155,28 @@ impl Default for Keymap {
 
 impl Keymap {
     pub fn new(overrides: &HashMap<String, Binding>) -> Result<Self> {
-        if let Some(name) = overrides
-            .keys()
-            .find(|name| Action::ALL.iter().all(|action| action.name() != *name))
+        if let Some(name) =
+            overrides.keys().find(|name| Action::ALL.iter().all(|action| action.name() != *name))
         {
             let known: Vec<&str> = Action::ALL.iter().map(|action| action.name()).collect();
-            bail!(
-                "keys.{name}: unknown action; the actions are {}",
-                known.join(", ")
-            );
+            bail!("keys.{name}: unknown action; the actions are {}", known.join(", "));
         }
-        let mut keymap = Self {
-            actions: HashMap::new(),
-            labels: HashMap::new(),
-            left_off: Vec::new(),
-        };
+        let mut keymap =
+            Self { actions: HashMap::new(), labels: HashMap::new(), left_off: Vec::new() };
         for listed in [true, false] {
             for action in Action::ALL {
                 let keys = match (listed, overrides.get(action.name())) {
                     (true, Some(Binding::One(key))) => vec![key.clone()],
                     (true, Some(Binding::Many(keys))) => keys.clone(),
-                    (false, None) => action
-                        .spec()
-                        .1
-                        .iter()
-                        .map(|key| (*key).to_owned())
-                        .collect(),
+                    (false, None) => action.spec().1.iter().map(|key| (*key).to_owned()).collect(),
                     _ => continue,
                 };
                 let mut kept = Vec::new();
-                for label in keys
-                    .iter()
-                    .map(|key| key.trim())
-                    .filter(|key| !key.is_empty())
-                {
+                for label in keys.iter().map(|key| key.trim()).filter(|key| !key.is_empty()) {
                     let key = match parse_key(label) {
                         Ok(key) => key,
                         Err(error) => {
-                            keymap
-                                .left_off
-                                .push(format!("keys.{}: {error}", action.name()));
+                            keymap.left_off.push(format!("keys.{}: {error}", action.name()));
                             continue;
                         }
                     };
@@ -243,9 +207,7 @@ impl Keymap {
     }
 
     pub fn action(&self, event: KeyEvent) -> Option<Action> {
-        self.actions
-            .get(&normalize((event.code, event.modifiers)))
-            .copied()
+        self.actions.get(&normalize((event.code, event.modifiers))).copied()
     }
 
     /// The keys of `action` as written, in order. Empty when it is unbound.
@@ -273,14 +235,10 @@ fn normalize((code, mut modifiers): Key) -> Key {
 pub fn parse_key(text: &str) -> Result<Key, String> {
     let text = text.trim();
     if text.starts_with("prefix+") {
-        return Err(format!(
-            "{text:?} uses a prefix key, which rexview doesn't support"
-        ));
+        return Err(format!("{text:?} uses a prefix key, which rexview doesn't support"));
     }
     if text.contains("..") {
-        return Err(format!(
-            "{text:?} is a key range, which rexview doesn't support"
-        ));
+        return Err(format!("{text:?} is a key range, which rexview doesn't support"));
     }
     let (modifier_text, key_text) = match text.strip_suffix("++") {
         Some(modifiers) => (modifiers, "+"),
@@ -288,9 +246,7 @@ pub fn parse_key(text: &str) -> Result<Key, String> {
         None => text.rsplit_once('+').unwrap_or(("", text)),
     };
     let mut modifiers = KeyModifiers::empty();
-    let tokens = modifier_text
-        .split('+')
-        .filter(|_| !modifier_text.is_empty());
+    let tokens = modifier_text.split('+').filter(|_| !modifier_text.is_empty());
     for token in tokens {
         modifiers |= match token.trim().to_lowercase().as_str() {
             "ctrl" | "control" => KeyModifiers::CONTROL,
@@ -373,40 +329,22 @@ mod tests {
     fn parses_herdr_style_keys() {
         let none = KeyModifiers::NONE;
         assert_eq!(parse_key("j"), Ok((KeyCode::Char('j'), none)));
-        assert_eq!(
-            parse_key("G"),
-            Ok((KeyCode::Char('g'), KeyModifiers::SHIFT))
-        );
-        assert_eq!(
-            parse_key("shift+g"),
-            Ok((KeyCode::Char('g'), KeyModifiers::SHIFT))
-        );
+        assert_eq!(parse_key("G"), Ok((KeyCode::Char('g'), KeyModifiers::SHIFT)));
+        assert_eq!(parse_key("shift+g"), Ok((KeyCode::Char('g'), KeyModifiers::SHIFT)));
         assert_eq!(
             parse_key("ctrl+alt+d"),
-            Ok((
-                KeyCode::Char('d'),
-                KeyModifiers::CONTROL | KeyModifiers::ALT
-            ))
+            Ok((KeyCode::Char('d'), KeyModifiers::CONTROL | KeyModifiers::ALT))
         );
         assert_eq!(parse_key("shift+tab"), Ok((KeyCode::BackTab, none)));
         assert_eq!(
             parse_key("ctrl+alt+é"),
-            Ok((
-                KeyCode::Char('é'),
-                KeyModifiers::CONTROL | KeyModifiers::ALT
-            ))
+            Ok((KeyCode::Char('é'), KeyModifiers::CONTROL | KeyModifiers::ALT))
         );
         assert_eq!(
             parse_key("ctrl+alt+semicolon"),
-            Ok((
-                KeyCode::Char(';'),
-                KeyModifiers::CONTROL | KeyModifiers::ALT
-            ))
+            Ok((KeyCode::Char(';'), KeyModifiers::CONTROL | KeyModifiers::ALT))
         );
-        assert_eq!(
-            parse_key("ctrl++"),
-            Ok((KeyCode::Char('+'), KeyModifiers::CONTROL))
-        );
+        assert_eq!(parse_key("ctrl++"), Ok((KeyCode::Char('+'), KeyModifiers::CONTROL)));
         assert_eq!(parse_key("?"), Ok((KeyCode::Char('?'), none)));
         assert_eq!(parse_key("pagedown"), Ok((KeyCode::PageDown, none)));
         assert_eq!(parse_key("f5"), Ok((KeyCode::F(5), none)));
@@ -437,10 +375,7 @@ mod tests {
             keymap.action(key(KeyCode::Char('G'), KeyModifiers::SHIFT)),
             Some(Action::Bottom)
         );
-        assert_eq!(
-            keymap.action(key(KeyCode::Char('?'), KeyModifiers::SHIFT)),
-            Some(Action::Help)
-        );
+        assert_eq!(keymap.action(key(KeyCode::Char('?'), KeyModifiers::SHIFT)), Some(Action::Help));
         assert_eq!(
             keymap.action(key(KeyCode::BackTab, KeyModifiers::SHIFT)),
             Some(Action::ToggleFocus)
@@ -462,10 +397,7 @@ mod tests {
     }
 
     fn overrides(entries: &[(&str, Binding)]) -> HashMap<String, Binding> {
-        entries
-            .iter()
-            .map(|(name, binding)| ((*name).to_owned(), binding.clone()))
-            .collect()
+        entries.iter().map(|(name, binding)| ((*name).to_owned(), binding.clone())).collect()
     }
 
     #[test]
@@ -479,10 +411,7 @@ mod tests {
             keymap.action(key(KeyCode::Char('x'), KeyModifiers::NONE)),
             Some(Action::NextFile)
         );
-        assert_eq!(
-            keymap.action(key(KeyCode::Char('n'), KeyModifiers::NONE)),
-            None
-        );
+        assert_eq!(keymap.action(key(KeyCode::Char('n'), KeyModifiers::NONE)), None);
         assert!(keymap.labels(Action::SwitchSide).is_empty());
 
         // The cursor keys are rebound like any other, under the names of what they do.
@@ -492,10 +421,7 @@ mod tests {
             keymap.action(key(KeyCode::Char('n'), KeyModifiers::CONTROL)),
             Some(Action::MoveDown)
         );
-        assert_eq!(
-            keymap.action(key(KeyCode::Char('j'), KeyModifiers::NONE)),
-            None
-        );
+        assert_eq!(keymap.action(key(KeyCode::Char('j'), KeyModifiers::NONE)), None);
 
         let error =
             |entries: &[(&str, Binding)]| Keymap::new(&overrides(entries)).unwrap_err().to_string();
@@ -517,10 +443,7 @@ mod tests {
 
         let keymap = Keymap::new(&overrides(&[
             ("next_file", Binding::One("x".into())),
-            (
-                "quit",
-                Binding::Many(vec!["x".into(), "prefix+q".into(), "Q".into()]),
-            ),
+            ("quit", Binding::Many(vec!["x".into(), "prefix+q".into(), "Q".into()])),
         ]))
         .unwrap();
         assert_eq!(

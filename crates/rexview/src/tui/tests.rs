@@ -27,13 +27,7 @@ fn section(id: &str, kind: SectionKind, patch: &str) -> Section {
 }
 
 fn file(path: &str, status: FileStatus, sections: Vec<Section>) -> ChangedFile {
-    ChangedFile {
-        path: path.into(),
-        old_path: None,
-        status,
-        generated: false,
-        sections,
-    }
+    ChangedFile { path: path.into(), old_path: None, status, generated: false, sections }
 }
 
 /// Four files in review order: a binary, a file with staged and unstaged edits, a file
@@ -81,11 +75,7 @@ fn review() -> ReviewState {
             )],
         ),
     ];
-    ReviewState {
-        pull_request: None,
-        root: PathBuf::from("/work/rexview"),
-        files,
-    }
+    ReviewState { pull_request: None, root: PathBuf::from("/work/rexview"), files }
 }
 
 fn app(style: DiffStyle) -> App {
@@ -155,20 +145,11 @@ fn s_switches_split_and_unified_and_keeps_the_cursors_line() {
     let mut app = app(DiffStyle::Split);
     render(&mut app, 110, 30);
     press(&mut app, KeyCode::Char('s'));
-    assert_eq!(
-        render(&mut app, 110, 30),
-        render(&mut self::app(DiffStyle::Unified), 110, 30)
-    );
+    assert_eq!(render(&mut app, 110, 30), render(&mut self::app(DiffStyle::Unified), 110, 30));
     press(&mut app, KeyCode::Char('s'));
-    assert_eq!(
-        render(&mut app, 110, 30),
-        render(&mut self::app(DiffStyle::Split), 110, 30)
-    );
+    assert_eq!(render(&mut app, 110, 30), render(&mut self::app(DiffStyle::Split), 110, 30));
 
-    let label = |app: &App| {
-        app.target_at(app.cursor, app.cursor_old)
-            .map(|line| line.label())
-    };
+    let label = |app: &App| app.target_at(app.cursor, app.cursor_old).map(|line| line.label());
     let done = (0..app.rows.rows.len())
         .find(|&row| {
             app.target_at(row, false).map(|line| line.label()) == Some("src/main.rs:42".into())
@@ -177,12 +158,7 @@ fn s_switches_split_and_unified_and_keeps_the_cursors_line() {
     move_to(&mut app, done);
     for _ in 0..2 {
         press(&mut app, KeyCode::Char('s'));
-        assert_eq!(
-            label(&app).as_deref(),
-            Some("src/main.rs:42"),
-            "{:?}",
-            app.style
-        );
+        assert_eq!(label(&app).as_deref(), Some("src/main.rs:42"), "{:?}", app.style);
     }
     // From the old side, the unchanged line keeps its place too.
     press(&mut app, KeyCode::Char('o'));
@@ -200,11 +176,8 @@ fn s_switches_split_and_unified_and_keeps_the_cursors_line() {
 
 #[test]
 fn empty_review() {
-    let state = ReviewState {
-        pull_request: None,
-        root: PathBuf::from("/work/rexview"),
-        files: Vec::new(),
-    };
+    let state =
+        ReviewState { pull_request: None, root: PathBuf::from("/work/rexview"), files: Vec::new() };
     let mut app = App::new(
         state,
         "Local changes".into(),
@@ -240,10 +213,7 @@ fn keys_move_between_files_and_hunks() {
     assert_eq!((app.scroll, app.selected), (starts[1], 1));
     press(&mut app, KeyCode::Char('j'));
     press(&mut app, KeyCode::Char('p'));
-    assert_eq!(
-        app.scroll, starts[1],
-        "p goes to the start of the current file first"
-    );
+    assert_eq!(app.scroll, starts[1], "p goes to the start of the current file first");
     press(&mut app, KeyCode::Char('p'));
     assert_eq!(app.scroll, starts[0]);
 
@@ -276,10 +246,7 @@ fn mouse_selects_files_and_scrolls() {
     };
     // The tree starts at row 1: `assets/`, `logo.png`, `src/`, `lib.rs`, `main.rs`.
     app.handle_mouse(click(5));
-    assert_eq!(
-        (app.selected, app.focus, app.scroll),
-        (2, Focus::Files, app.rows.item_starts[2])
-    );
+    assert_eq!((app.selected, app.focus, app.scroll), (2, Focus::Files, app.rows.item_starts[2]));
 
     let wheel = MouseEvent {
         kind: MouseEventKind::ScrollUp,
@@ -310,32 +277,20 @@ fn wheel_scrolling_the_tree_is_not_undone_by_the_selection() {
     // Four of the six tree rows fit, so the tree scrolls at most two rows.
     let mut app = app(DiffStyle::Split);
     render(&mut app, 110, 11);
-    let at = |kind, row| MouseEvent {
-        kind,
-        column: 2,
-        row,
-        modifiers: KeyModifiers::NONE,
-    };
+    let at = |kind, row| MouseEvent { kind, column: 2, row, modifiers: KeyModifiers::NONE };
     app.handle_mouse(at(MouseEventKind::Down(MouseButton::Left), 2));
     assert_eq!(app.selected, 0);
     render(&mut app, 110, 11);
 
     app.handle_mouse(at(MouseEventKind::ScrollDown, 2));
     render(&mut app, 110, 11);
-    assert_eq!(
-        app.tree_scroll, 2,
-        "the tree stays where the wheel moved it"
-    );
+    assert_eq!(app.tree_scroll, 2, "the tree stays where the wheel moved it");
 }
 
 #[test]
 fn committed_sections_are_labeled_apart_from_local_ones() {
     let committed = section("a.rs:0123", SectionKind::Commit, "@@ -1 +1 @@\n-a\n+b\n");
-    let local = section(
-        "a.rs:unstaged",
-        SectionKind::Unstaged,
-        "@@ -1 +1 @@\n-b\n+c\n",
-    );
+    let local = section("a.rs:unstaged", SectionKind::Unstaged, "@@ -1 +1 @@\n-b\n+c\n");
     let state = ReviewState {
         pull_request: None,
         root: PathBuf::from("/work/rexview"),
@@ -385,28 +340,17 @@ fn long_lines_scroll_sideways_to_their_end() {
         Viewed::in_memory(),
     );
     let screen = render(&mut app, 80, 10);
-    assert!(
-        !screen.contains("FIN"),
-        "the end of the line is cut off at first"
-    );
+    assert!(!screen.contains("FIN"), "the end of the line is cut off at first");
 
     for _ in 0..30 {
         press(&mut app, KeyCode::Char('l'));
     }
     let max = app.scroll_x;
-    assert!(
-        max > 0 && max == app.max_scroll_x(),
-        "scrolling stops at the longest line"
-    );
+    assert!(max > 0 && max == app.max_scroll_x(), "scrolling stops at the longest line");
     let screen = render(&mut app, 80, 10);
     assert!(screen.contains("FIN") && screen.contains(&format!("→{max}")));
 
-    let at = |kind, modifiers| MouseEvent {
-        kind,
-        column: 60,
-        row: 4,
-        modifiers,
-    };
+    let at = |kind, modifiers| MouseEvent { kind, column: 60, row: 4, modifiers };
     app.handle_mouse(at(MouseEventKind::ScrollUp, KeyModifiers::SHIFT));
     assert_eq!(app.scroll_x, max - 8);
     app.handle_mouse(at(MouseEventKind::ScrollLeft, KeyModifiers::NONE));
@@ -429,10 +373,7 @@ fn configured_keys_drive_actions_and_hints() {
         Viewed::in_memory(),
     );
     let screen = render(&mut app, 110, 12);
-    assert!(
-        screen.contains(" x/p file "),
-        "the hint shows the configured key"
-    );
+    assert!(screen.contains(" x/p file "), "the hint shows the configured key");
     assert!(!screen.contains("help"), "an unbound action drops its hint");
 
     press(&mut app, KeyCode::Char('n'));
@@ -459,25 +400,15 @@ fn help_scrolls_in_short_terminals() {
         row: 5,
         modifiers: KeyModifiers::NONE,
     });
-    assert_eq!(
-        (app.help_scroll, app.scroll),
-        (1, 0),
-        "the wheel scrolls the help, not the diff"
-    );
+    assert_eq!((app.help_scroll, app.scroll), (1, 0), "the wheel scrolls the help, not the diff");
     app.help_scroll = 0;
-    assert!(
-        !screen.contains("quit, always"),
-        "the last line starts below the screen"
-    );
+    assert!(!screen.contains("quit, always"), "the last line starts below the screen");
 
     for _ in 0..30 {
         press(&mut app, KeyCode::Char('j'));
     }
     let screen = render(&mut app, 110, 14);
-    assert!(
-        app.show_help && screen.contains("quit, always"),
-        "scrolling reaches the last line"
-    );
+    assert!(app.show_help && screen.contains("quit, always"), "scrolling reaches the last line");
     assert_eq!(
         app.help_scroll,
         super::keys::Action::ALL.len() + 1 - 12,
@@ -519,18 +450,10 @@ fn changed_lines_get_syntax_colors_and_marked_words() {
 
     let row = |needle: &str| locate(buffer, needle);
     let (x, y) = row("quantity");
-    assert_eq!(
-        buffer[(x, y)].bg,
-        palette.added_word,
-        "the changed word is marked"
-    );
+    assert_eq!(buffer[(x, y)].bg, palette.added_word, "the changed word is marked");
     let (x, y) = row("+let");
     assert_eq!(buffer[(x, y)].fg, palette.added_sign);
-    assert_eq!(
-        buffer[(x + 1, y)].bg,
-        palette.added_line,
-        "unchanged words keep the line color"
-    );
+    assert_eq!(buffer[(x + 1, y)].bg, palette.added_line, "unchanged words keep the line color");
     assert!(
         matches!(buffer[(x + 1, y)].fg, ratatui::style::Color::Rgb(..)),
         "code gets syntax colors"
@@ -608,10 +531,7 @@ fn walkthrough_view() {
 fn walkthrough_keys_move_by_stop() {
     let mut app = walkthrough_app();
     render(&mut app, 110, 12);
-    assert_eq!(
-        (app.selected, app.visited.clone()),
-        (0, vec![true, false, false, false])
-    );
+    assert_eq!((app.selected, app.visited.clone()), (0, vec![true, false, false, false]));
 
     press(&mut app, KeyCode::Char('n'));
     assert_eq!(app.selected, 1);
@@ -630,10 +550,7 @@ fn walkthrough_keys_move_by_stop() {
 fn clicking_a_stop_in_the_outline_selects_it() {
     let mut app = walkthrough_app();
     let screen = render(&mut app, 110, 34);
-    let row = screen
-        .lines()
-        .position(|line| line.contains("3 Explain"))
-        .unwrap() as u16;
+    let row = screen.lines().position(|line| line.contains("3 Explain")).unwrap() as u16;
     app.handle_mouse(MouseEvent {
         kind: MouseEventKind::Down(MouseButton::Left),
         column: 3,
@@ -662,10 +579,7 @@ fn long_walkthrough_notes_wrap_instead_of_being_cut() {
         Viewed::in_memory(),
     );
     let screen = render(&mut app, 80, 30);
-    assert!(
-        screen.contains("FINALWORD."),
-        "the end of the note shows:\n{screen}"
-    );
+    assert!(screen.contains("FINALWORD."), "the end of the note shows:\n{screen}");
 }
 
 #[test]
@@ -686,10 +600,7 @@ fn prose_wraps_to_narrow_panes_without_losing_characters() {
     );
     // A 30-column terminal leaves a 20-cell main pane, less the prose indent.
     let screen = render(&mut app, 30, 20);
-    assert!(
-        screen.contains("RST"),
-        "the end of the word wraps instead of being cut:\n{screen}"
-    );
+    assert!(screen.contains("RST"), "the end of the word wraps instead of being cut:\n{screen}");
 }
 
 #[test]
@@ -765,10 +676,7 @@ fn folding_leaves_viewed_alone_and_lapses_when_the_file_changes() {
     assert!(!app.marks.files[1], "folding marks nothing");
     assert!(app.rows.rows.len() < rows);
     assert!(screen.contains("▸ src/lib.rs") && screen.contains("[ ] Viewed"));
-    assert_eq!(
-        app.cursor, app.rows.item_starts[1],
-        "the cursor rests on the header"
-    );
+    assert_eq!(app.cursor, app.rows.item_starts[1], "the cursor rests on the header");
 
     // A refresh keeps the fold of a file that didn't change, and lets go of one that did.
     app.reload(review());
@@ -789,10 +697,7 @@ fn the_header_of_the_file_being_read_stays_at_the_top() {
     app.cursor = main + 4;
     let screen = render(&mut app, 110, 12);
     let top = screen.lines().nth(1).unwrap();
-    assert!(
-        top.contains("▾ src/main.rs") && top.contains("[ ] Viewed"),
-        "{screen}"
-    );
+    assert!(top.contains("▾ src/main.rs") && top.contains("[ ] Viewed"), "{screen}");
 
     // Clicking its checkbox marks the file, as on the header itself.
     app.handle_mouse(MouseEvent {
@@ -850,11 +755,7 @@ fn status_reports_follow_the_program_status_protocol() {
         "\x1b]7501;state=working:app=rexview:msg=V3JpdGluZyBhIHdhbGt0aHJvdWdo\x1b\\"
     );
     let long = super::status_report("error", &"é".repeat(2_000));
-    let message = long
-        .split("msg=")
-        .nth(1)
-        .unwrap()
-        .trim_end_matches("\x1b\\");
+    let message = long.split("msg=").nth(1).unwrap().trim_end_matches("\x1b\\");
     assert!(message.len() <= 2_732, "the message stays within the limit");
 }
 
@@ -903,10 +804,7 @@ fn a_long_failure_leaves_room_for_the_change_notice() {
     app.changed = true;
     let screen = render(&mut app, 100, 20);
     let bottom = screen.lines().last().unwrap();
-    assert!(
-        bottom.contains("Local changes detected: r refreshes"),
-        "{bottom}"
-    );
+    assert!(bottom.contains("Local changes detected: r refreshes"), "{bottom}");
 }
 
 #[test]
@@ -916,20 +814,12 @@ fn asking_about_the_line_under_the_cursor() {
     render(&mut app, 110, 30);
     press(&mut app, KeyCode::Char('n'));
     press(&mut app, KeyCode::Char('a'));
-    assert!(
-        app.composer.is_none(),
-        "a file header has no line to ask about"
-    );
+    assert!(app.composer.is_none(), "a file header has no line to ask about");
     while app.target_at(app.cursor, false).is_none() {
         press(&mut app, KeyCode::Char('j'));
     }
     press(&mut app, KeyCode::Char('a'));
-    let target = &app
-        .composer
-        .as_ref()
-        .expect("a opens the composer")
-        .target()
-        .unwrap();
+    let target = &app.composer.as_ref().expect("a opens the composer").target().unwrap();
     assert_eq!(target.label(), "src/lib.rs:1 (old)", "the staged deletion");
     assert_eq!(target.section, 0);
 
@@ -948,10 +838,7 @@ fn asking_about_the_line_under_the_cursor() {
     let card = |app: &mut App| {
         let screen = render(app, 110, 30);
         let lines: Vec<String> = screen.lines().map(str::to_owned).collect();
-        let line = lines
-            .iter()
-            .position(|line| line.contains("-pub mod a;"))
-            .unwrap();
+        let line = lines.iter().position(|line| line.contains("-pub mod a;")).unwrap();
         lines[line + 1..].to_vec()
     };
     let below = card(&mut app);
@@ -962,19 +849,10 @@ fn asking_about_the_line_under_the_cursor() {
     assert!(render(&mut app, 110, 30).contains("Asking claude: "));
 
     let id = app.answers[0].id;
-    app.answer(
-        id,
-        Ok("This change replaces module a with b.\n\n- One\n  - Two".into()),
-    );
+    app.answer(id, Ok("This change replaces module a with b.\n\n- One\n  - Two".into()));
     let below = card(&mut app);
-    assert!(
-        below[3].contains("┃ This change replaces module a with b."),
-        "{below:?}"
-    );
-    assert!(
-        below[5].contains("┃ - One") && below[6].contains("┃   - Two"),
-        "{below:?}"
-    );
+    assert!(below[3].contains("┃ This change replaces module a with b."), "{below:?}");
+    assert!(below[5].contains("┃ - One") && below[6].contains("┃   - Two"), "{below:?}");
     assert!(!render(&mut app, 110, 30).contains("Asking claude"));
 
     let card = app
@@ -1027,11 +905,7 @@ fn each_line_keeps_its_last_question_until_its_code_changes() {
     app.answer(first, Ok("one".into()));
     app.notice = None;
     ask(&mut app, "pub mod a;", "second");
-    let questions: Vec<&str> = app
-        .answers
-        .iter()
-        .map(|asked| asked.question.as_str())
-        .collect();
+    let questions: Vec<&str> = app.answers.iter().map(|asked| asked.question.as_str()).collect();
     assert_eq!(questions, ["elsewhere", "second"]);
     app.answer(first, Ok("late".into()));
     assert!(!render(&mut app, 110, 30).contains("late"));
@@ -1040,27 +914,17 @@ fn each_line_keeps_its_last_question_until_its_code_changes() {
     let mut state = review();
     state.files[1].sections[1].patch = "@@ -1 +1,2 @@\n pub mod b;\n+pub mod d;\n".into();
     app.reload(state);
-    let questions: Vec<&str> = app
-        .answers
-        .iter()
-        .map(|asked| asked.question.as_str())
-        .collect();
+    let questions: Vec<&str> = app.answers.iter().map(|asked| asked.question.as_str()).collect();
     assert_eq!(questions, ["second"]);
     let screen = render(&mut app, 110, 30);
-    assert!(
-        screen.contains("◆ claude") && screen.contains("┃ second"),
-        "{screen}"
-    );
+    assert!(screen.contains("◆ claude") && screen.contains("┃ second"), "{screen}");
 }
 
 #[test]
 fn clicking_code_asks_about_that_side_of_the_line() {
     let mut app = app(DiffStyle::Split);
     let screen = render(&mut app, 120, 30);
-    let row = screen
-        .lines()
-        .position(|line| line.contains("pub mod a;"))
-        .unwrap() as u16;
+    let row = screen.lines().position(|line| line.contains("pub mod a;")).unwrap() as u16;
     let click = |app: &mut App, column: u16| {
         app.handle_mouse(MouseEvent {
             kind: MouseEventKind::Down(MouseButton::Left),
@@ -1068,9 +932,7 @@ fn clicking_code_asks_about_that_side_of_the_line() {
             row,
             modifiers: KeyModifiers::NONE,
         });
-        app.composer
-            .take()
-            .map(|composer| composer.target().unwrap().label())
+        app.composer.take().map(|composer| composer.target().unwrap().label())
     };
     let (left, right) = (app.diff_area.x + 4, app.diff_area.right() - 4);
     assert_eq!(click(&mut app, left).as_deref(), Some("src/lib.rs:1 (old)"));
@@ -1105,11 +967,7 @@ fn the_cursor_moves_and_the_view_keeps_a_margin() {
     for (step, &cursor) in takes.iter().enumerate().skip(1).take(page) {
         press(&mut app, KeyCode::Char('j'));
         assert_eq!(app.cursor, cursor);
-        assert_eq!(
-            app.scroll,
-            (cursor + 3 + 1).saturating_sub(page),
-            "after {step} steps"
-        );
+        assert_eq!(app.scroll, (cursor + 3 + 1).saturating_sub(page), "after {step} steps");
     }
     // Back up: the view follows only once the cursor nears the top.
     let scroll = app.scroll;
@@ -1135,11 +993,7 @@ fn the_sidebar_follows_the_cursor_to_the_last_file() {
     let mut app = app(DiffStyle::Unified);
     render(&mut app, 110, 30);
     press(&mut app, KeyCode::Char('G'));
-    assert_eq!(
-        app.selected,
-        app.state.files.len() - 1,
-        "README.md, which can't reach the top"
-    );
+    assert_eq!(app.selected, app.state.files.len() - 1, "README.md, which can't reach the top");
     press(&mut app, KeyCode::Char('p'));
     assert_eq!(
         app.cursor,
@@ -1164,19 +1018,14 @@ fn o_moves_the_cursor_between_sides_of_a_split_diff() {
     );
     press(&mut app, KeyCode::Char('o'));
     press(&mut app, KeyCode::Char('a'));
-    assert_eq!(
-        app.composer.take().unwrap().target().unwrap().label(),
-        "src/lib.rs:1 (old)"
-    );
+    assert_eq!(app.composer.take().unwrap().target().unwrap().label(), "src/lib.rs:1 (old)");
 
     // The reversed line numbers show the side.
     let mut terminal = Terminal::new(TestBackend::new(120, 30)).unwrap();
     terminal.draw(|frame| view::draw(frame, &mut app)).unwrap();
     let y = app.diff_area.y + (app.cursor - app.scroll) as u16;
     let reversed = |x: u16| {
-        terminal.backend().buffer()[(x, y)]
-            .modifier
-            .contains(ratatui::style::Modifier::REVERSED)
+        terminal.backend().buffer()[(x, y)].modifier.contains(ratatui::style::Modifier::REVERSED)
     };
     let right = app.diff_area.x + app.diff_area.width.saturating_sub(1) / 2 + 1;
     assert!(reversed(app.diff_area.x) && !reversed(right));
@@ -1206,10 +1055,7 @@ fn viewed_in_a_walkthrough_follows_the_cursor() {
     let screen = render(&mut app, 110, 40);
     assert!(screen.contains("▾ src/lib.rs · staged") && screen.contains("▸ src/lib.rs · unstaged"));
     assert!(
-        matches!(
-            app.rows.rows[app.cursor],
-            super::rows::Row::Card { viewed: true, .. }
-        ),
+        matches!(app.rows.rows[app.cursor], super::rows::Row::Card { viewed: true, .. }),
         "the cursor rests on the collapsed card"
     );
 }
@@ -1219,30 +1065,21 @@ fn a_context_line_on_the_old_side_keeps_its_old_number() {
     let mut app = app(DiffStyle::Split);
     let screen = render(&mut app, 120, 40);
     // `let a = 1;` is line 40 before the change and 41 after it.
-    let row = screen
-        .lines()
-        .position(|line| line.contains("let a = 1;"))
-        .unwrap() as u16;
+    let row = screen.lines().position(|line| line.contains("let a = 1;")).unwrap() as u16;
     app.handle_mouse(MouseEvent {
         kind: MouseEventKind::Down(MouseButton::Left),
         column: app.diff_area.x + 4,
         row,
         modifiers: KeyModifiers::NONE,
     });
-    assert_eq!(
-        app.composer.unwrap().target().unwrap().label(),
-        "src/main.rs:40 (old)"
-    );
+    assert_eq!(app.composer.unwrap().target().unwrap().label(), "src/main.rs:40 (old)");
 }
 
 #[test]
 fn clicks_stay_in_an_open_popup() {
     let mut app = app(DiffStyle::Unified);
     let screen = render(&mut app, 110, 30);
-    let row = screen
-        .lines()
-        .position(|line| line.contains("pub mod a;"))
-        .unwrap() as u16;
+    let row = screen.lines().position(|line| line.contains("pub mod a;")).unwrap() as u16;
     let click = MouseEvent {
         kind: MouseEventKind::Down(MouseButton::Left),
         column: 60,
@@ -1255,15 +1092,8 @@ fn clicks_stay_in_an_open_popup() {
     app.show_help = false;
     app.handle_mouse(click);
     let draft = app.composer.as_ref().unwrap().target().unwrap().clone();
-    app.handle_mouse(MouseEvent {
-        row: row + 1,
-        ..click
-    });
-    assert_eq!(
-        *app.composer.unwrap().target().unwrap(),
-        draft,
-        "an open question keeps its draft"
-    );
+    app.handle_mouse(MouseEvent { row: row + 1, ..click });
+    assert_eq!(*app.composer.unwrap().target().unwrap(), draft, "an open question keeps its draft");
 }
 
 #[test]
@@ -1281,18 +1111,11 @@ fn whole_file_marks_of_a_pull_request_wait_for_github() {
     use rexview_core::source::PullRequestRef;
     let mut app = app(DiffStyle::Unified);
     press(&mut app, KeyCode::Char('v'));
-    assert!(
-        app.viewed_sync.is_empty(),
-        "a local review has nothing to sync"
-    );
+    assert!(app.viewed_sync.is_empty(), "a local review has nothing to sync");
 
     let mut app = walkthrough_app();
     app.state.pull_request = Some(PullRequest {
-        reference: PullRequestRef {
-            owner: "o".into(),
-            repo: "r".into(),
-            number: 7,
-        },
+        reference: PullRequestRef { owner: "o".into(), repo: "r".into(), number: 7 },
         title: "T".into(),
         description: None,
         head_sha: "abc".into(),
@@ -1321,23 +1144,14 @@ fn whole_file_marks_of_a_pull_request_wait_for_github() {
     assert_eq!((change.path.as_str(), change.viewed), ("src/lib.rs", true));
 
     // GitHub refuses, so the file goes back to its one marked card.
-    app.restore_viewed(
-        "src/lib.rs",
-        &change.before,
-        "Resource not accessible".into(),
-    );
-    assert!(
-        !app.marks.files[1] && app.viewed_sync.is_empty(),
-        "undoing isn't sent back"
-    );
+    app.restore_viewed("src/lib.rs", &change.before, "Resource not accessible".into());
+    assert!(!app.marks.files[1] && app.viewed_sync.is_empty(), "undoing isn't sent back");
     let cards: Vec<bool> = app
         .rows
         .rows
         .iter()
         .filter_map(|row| match row {
-            super::rows::Row::Card {
-                file: 1, viewed, ..
-            } => Some(*viewed),
+            super::rows::Row::Card { file: 1, viewed, .. } => Some(*viewed),
             _ => None,
         })
         .collect();
@@ -1363,11 +1177,7 @@ fn pull_request_app(comments: Vec<rexview_core::repo::pull_request::ReviewCommen
     use rexview_core::source::PullRequestRef;
     let mut state = review();
     state.pull_request = Some(PullRequest {
-        reference: PullRequestRef {
-            owner: "o".into(),
-            repo: "r".into(),
-            number: 7,
-        },
+        reference: PullRequestRef { owner: "o".into(), repo: "r".into(), number: 7 },
         title: "T".into(),
         description: None,
         head_sha: "abc".into(),
@@ -1415,27 +1225,14 @@ fn review_threads_show_under_their_line() {
     ]);
     let screen = render(&mut app, 110, 40);
     let lines: Vec<&str> = screen.lines().collect();
-    let hello = lines
-        .iter()
-        .position(|line| line.contains("println!(\"hello\")"))
-        .unwrap();
+    let hello = lines.iter().position(|line| line.contains("println!(\"hello\")")).unwrap();
     let card: Vec<&str> = lines[hello + 1..hello + 7]
         .iter()
-        .map(|line| {
-            line.trim_end_matches(['"', ' '])
-                .trim_start_matches(['"', ' ', '│'])
-        })
+        .map(|line| line.trim_end_matches(['"', ' ']).trim_start_matches(['"', ' ', '│']))
         .collect();
     assert_eq!(
         card,
-        [
-            "┃ alice",
-            "┃ Why louder?",
-            "┃ It was fine.",
-            "",
-            "┃ bob",
-            "┃ Users asked."
-        ],
+        ["┃ alice", "┃ Why louder?", "┃ It was fine.", "", "┃ bob", "┃ Users asked."],
         "{screen}"
     );
 }
@@ -1454,10 +1251,7 @@ fn a_pull_requests_comment_goes_to_github_on_enter_and_comes_back_when_refused()
         .unwrap();
     move_to(&mut app, hello);
     press(&mut app, KeyCode::Char('c'));
-    assert_eq!(
-        app.composer.as_ref().unwrap().title,
-        "Comment on src/main.rs:2"
-    );
+    assert_eq!(app.composer.as_ref().unwrap().title, "Comment on src/main.rs:2");
     for character in "Why louder?".chars() {
         press(&mut app, KeyCode::Char(character));
     }
@@ -1545,12 +1339,7 @@ fn a_comment_on_its_way_to_github_stays_on_its_way() {
     press(&mut app, KeyCode::Char('c'));
     press(&mut app, KeyCode::Char('x'));
     press(&mut app, KeyCode::Enter);
-    let card = app
-        .rows
-        .rows
-        .iter()
-        .position(|row| matches!(row, Row::Comment { .. }))
-        .unwrap();
+    let card = app.rows.rows.iter().position(|row| matches!(row, Row::Comment { .. })).unwrap();
     move_to(&mut app, card);
     for key in ['d', 'a', 'm'] {
         press(&mut app, KeyCode::Char(key));
@@ -1571,16 +1360,8 @@ fn local_drafts_are_asked_about_and_deleted() {
         press(&mut app, KeyCode::Char(character));
     }
     press(&mut app, KeyCode::Enter);
-    assert!(
-        app.send.is_empty(),
-        "a local review sends nothing to GitHub"
-    );
-    let card = app
-        .rows
-        .rows
-        .iter()
-        .position(|row| matches!(row, Row::Comment { .. }))
-        .unwrap();
+    assert!(app.send.is_empty(), "a local review sends nothing to GitHub");
+    let card = app.rows.rows.iter().position(|row| matches!(row, Row::Comment { .. })).unwrap();
     move_to(&mut app, card);
 
     // a asks the agent the draft as it is, and the answer goes under the draft.
@@ -1592,16 +1373,10 @@ fn local_drafts_are_asked_about_and_deleted() {
     app.answer(id, Ok("Users asked for it.".into()));
     let screen = render(&mut app, 110, 40);
     let lines: Vec<&str> = screen.lines().collect();
-    let draft = lines
-        .iter()
-        .position(|line| line.contains("· draft"))
-        .unwrap();
+    let draft = lines.iter().position(|line| line.contains("· draft")).unwrap();
     assert!(lines[draft + 1].contains("┃ Why louder?"), "{screen}");
     assert!(lines[draft + 2].contains("┃ ◆ claude"), "{screen}");
-    assert!(
-        lines[draft + 3].contains("┃ Users asked for it."),
-        "{screen}"
-    );
+    assert!(lines[draft + 3].contains("┃ Users asked for it."), "{screen}");
 
     // The answer goes with its draft.
     press(&mut app, KeyCode::Char('d'));
@@ -1651,20 +1426,14 @@ fn a_review_is_chosen_and_sent_with_its_summary() {
     render(&mut app, 110, 40);
     press(&mut app, KeyCode::Char('S'));
     let screen = render(&mut app, 110, 40);
-    assert!(
-        screen.contains("Submit a review") && screen.contains("r Request changes"),
-        "{screen}"
-    );
+    assert!(screen.contains("Submit a review") && screen.contains("r Request changes"), "{screen}");
     press(&mut app, KeyCode::Char('r'));
     assert!(app.chooser.is_none());
     // The summary may be empty.
     press(&mut app, KeyCode::Enter);
     assert_eq!(
         app.send,
-        [super::app::Send::Review {
-            event: ReviewEvent::RequestChanges,
-            body: String::new(),
-        }]
+        [super::app::Send::Review { event: ReviewEvent::RequestChanges, body: String::new() }]
     );
     let send = app.send.pop_front().unwrap();
     app.sent(send, None);
@@ -1875,10 +1644,7 @@ fn a_click_on_a_line_still_waiting_asks_nothing_new() {
     let mut app = app(DiffStyle::Split);
     app.agent = "claude".into();
     let screen = render(&mut app, 120, 30);
-    let row = screen
-        .lines()
-        .position(|line| line.contains("pub mod a;"))
-        .unwrap() as u16;
+    let row = screen.lines().position(|line| line.contains("pub mod a;")).unwrap() as u16;
     let click = |app: &mut App| {
         app.handle_mouse(MouseEvent {
             kind: MouseEventKind::Down(MouseButton::Left),
@@ -1894,15 +1660,9 @@ fn a_click_on_a_line_still_waiting_asks_nothing_new() {
     press(&mut app, KeyCode::Enter);
     let first = app.answers[0].id;
     click(&mut app);
-    assert!(
-        app.composer.is_none(),
-        "no second question while the first waits"
-    );
+    assert!(app.composer.is_none(), "no second question while the first waits");
     assert_eq!(app.notice.as_deref(), Some("Still waiting for claude."));
-    assert_eq!(
-        app.answers.iter().map(|asked| asked.id).collect::<Vec<_>>(),
-        [first]
-    );
+    assert_eq!(app.answers.iter().map(|asked| asked.id).collect::<Vec<_>>(), [first]);
 }
 
 #[test]
@@ -1928,19 +1688,15 @@ fn every_checkbox_sits_at_the_right_end_whatever_the_counts() {
         Viewed::in_memory(),
     );
     let screen = render(&mut app, 110, 30);
-    let header = screen
-        .lines()
-        .find(|line| line.contains("│▾ big.rs"))
-        .unwrap();
+    let header = screen.lines().find(|line| line.contains("│▾ big.rs")).unwrap();
     assert!(header.ends_with("+120 -0  [ ] Viewed\""), "{header}");
 }
 
 #[test]
 fn a_resize_leaves_the_cursor_on_its_line_below_an_answer() {
-    for (mut app, widths) in [
-        (app(DiffStyle::Unified), [70, 150, 110]),
-        (walkthrough_app(), [60, 200, 110]),
-    ] {
+    for (mut app, widths) in
+        [(app(DiffStyle::Unified), [70, 150, 110]), (walkthrough_app(), [60, 200, 110])]
+    {
         app.agent = "claude".into();
         render(&mut app, 110, 40);
         ask_on(&mut app, SectionKind::Staged, "pub mod a;", "why");
@@ -1962,42 +1718,25 @@ fn an_answers_markdown_shows_without_its_marks() {
     render(&mut app, 110, 30);
     ask_on(&mut app, SectionKind::Staged, "pub mod a;", "why");
     let id = app.answers[0].id;
-    app.answer(
-        id,
-        Ok("Use `run()` and **care**.\n```\nlet x = `y`;\n```".into()),
-    );
+    app.answer(id, Ok("Use `run()` and **care**.\n```\nlet x = `y`;\n```".into()));
     let mut terminal = Terminal::new(TestBackend::new(110, 30)).unwrap();
     terminal.draw(|frame| view::draw(frame, &mut app)).unwrap();
     let buffer = terminal.backend().buffer();
     let find = |needle: &str| locate(buffer, needle);
     let (x, y) = find("Use run() and care.");
     let at = |offset: u16| &buffer[(x + offset, y)];
-    assert_eq!(
-        at(0).fg,
-        ratatui::style::Color::Reset,
-        "the answer's own color"
-    );
+    assert_eq!(at(0).fg, ratatui::style::Color::Reset, "the answer's own color");
     assert_eq!(at(4).fg, ratatui::style::Color::Cyan, "code");
-    assert!(
-        at(14).modifier.contains(ratatui::style::Modifier::BOLD),
-        "bold"
-    );
+    assert!(at(14).modifier.contains(ratatui::style::Modifier::BOLD), "bold");
     let (x, y) = find("  let x = `y`;");
-    assert_eq!(
-        buffer[(x + 2, y)].fg,
-        ratatui::style::Color::Cyan,
-        "code block"
-    );
+    assert_eq!(buffer[(x + 2, y)].fg, ratatui::style::Color::Cyan, "code block");
 }
 
 fn locate(buffer: &ratatui::buffer::Buffer, needle: &str) -> (u16, u16) {
     (0..buffer.area.height)
         .find_map(|y| {
-            let line: String = (0..buffer.area.width)
-                .map(|x| buffer[(x, y)].symbol())
-                .collect();
-            line.find(needle)
-                .map(|at| (line[..at].chars().count() as u16, y))
+            let line: String = (0..buffer.area.width).map(|x| buffer[(x, y)].symbol()).collect();
+            line.find(needle).map(|at| (line[..at].chars().count() as u16, y))
         })
         .unwrap_or_else(|| panic!("{needle} isn't on screen"))
 }
@@ -2009,21 +1748,13 @@ fn a_local_review_takes_comments_and_sends_them_to_an_agent() {
     let comment = |app: &mut App, kind: SectionKind, line: &str, body: &str| {
         move_on(app, kind, line);
         press(app, KeyCode::Char('c'));
-        assert!(
-            app.composer.is_some(),
-            "c writes a comment on a local review"
-        );
+        assert!(app.composer.is_some(), "c writes a comment on a local review");
         for character in body.chars() {
             press(app, KeyCode::Char(character));
         }
         press(app, KeyCode::Enter);
     };
-    comment(
-        &mut app,
-        SectionKind::Unstaged,
-        "    println!(\"hello\");",
-        "Why louder?",
-    );
+    comment(&mut app, SectionKind::Unstaged, "    println!(\"hello\");", "Why louder?");
     comment(&mut app, SectionKind::Staged, "pub mod b;", "Keep a?");
     assert!(render(&mut app, 110, 40).contains("┃ Why louder?"));
 
@@ -2032,21 +1763,12 @@ fn a_local_review_takes_comments_and_sends_them_to_an_agent() {
         .rows
         .iter()
         .position(|row| {
-            matches!(
-                row,
-                Row::Comment {
-                    reference: super::comments::CommentRef::Draft(_),
-                    ..
-                }
-            )
+            matches!(row, Row::Comment { reference: super::comments::CommentRef::Draft(_), .. })
         })
         .unwrap();
     move_to(&mut app, card);
     press(&mut app, KeyCode::Char('S'));
-    assert_eq!(
-        app.notice.as_deref(),
-        Some("Reviews are for pull requests.")
-    );
+    assert_eq!(app.notice.as_deref(), Some("Reviews are for pull requests."));
 
     press(&mut app, KeyCode::Char('m'));
     assert_eq!(app.to_send.as_ref().unwrap().count, 2);
@@ -2085,10 +1807,7 @@ fn a_local_review_takes_comments_and_sends_them_to_an_agent() {
 
 /// The app as Rex runs it, which sends comments to an agent.
 fn in_rex(mut app: App) -> App {
-    app.in_rex = Some(super::app::InRex {
-        own: "block:own".into(),
-        from: None,
-    });
+    app.in_rex = Some(super::app::InRex { own: "block:own".into(), from: None });
     app
 }
 
@@ -2115,10 +1834,7 @@ fn comments_go_nowhere_outside_rex() {
     press(&mut app, KeyCode::Enter);
     press(&mut app, KeyCode::Char('m'));
     assert!(app.to_send.is_none());
-    assert_eq!(
-        app.notice.as_deref(),
-        Some("Comments go to an agent in Rex.")
-    );
+    assert_eq!(app.notice.as_deref(), Some("Comments go to an agent in Rex."));
 }
 
 #[test]
@@ -2156,11 +1872,7 @@ fn a_sent_line_leaves_out_its_carriage_return() {
         files: vec![file(
             "dos.txt",
             FileStatus::Modified,
-            vec![section(
-                "dos.txt:unstaged",
-                SectionKind::Unstaged,
-                "@@ -1 +1 @@\n-a\r\n+b\r\n",
-            )],
+            vec![section("dos.txt:unstaged", SectionKind::Unstaged, "@@ -1 +1 @@\n-a\r\n+b\r\n")],
         )],
     };
     let mut app = in_rex(App::new(
@@ -2210,19 +1922,11 @@ fn asking_about_a_local_comment_sends_its_own_section() {
     press(&mut app, KeyCode::Char('c'));
     press(&mut app, KeyCode::Char('x'));
     press(&mut app, KeyCode::Enter);
-    let card = app
-        .rows
-        .rows
-        .iter()
-        .position(|row| matches!(row, Row::Comment { .. }))
-        .unwrap();
+    let card = app.rows.rows.iter().position(|row| matches!(row, Row::Comment { .. })).unwrap();
     move_to(&mut app, card);
     press(&mut app, KeyCode::Char('a'));
     let target = &app.answers.last().unwrap().target;
-    assert_eq!(
-        app.state.files[1].sections[target.section].kind,
-        SectionKind::Unstaged
-    );
+    assert_eq!(app.state.files[1].sections[target.section].kind, SectionKind::Unstaged);
 }
 
 #[test]
@@ -2273,38 +1977,21 @@ fn a_card_in_split_style_shows_in_its_lines_half() {
     let divider = last(row("-pub mod a;"), '│');
     let both = row("new side");
     let at = |text: &str| both.find(text).map(|byte| both[..byte].chars().count());
-    assert!(
-        at("old side") < Some(divider) && at("new side") > Some(divider),
-        "{screen}"
-    );
+    assert!(at("old side") < Some(divider) && at("new side") > Some(divider), "{screen}");
     let rest = row("┃ is in");
-    assert!(
-        column(rest, '┃') < divider && last(rest, '│') == divider,
-        "{screen}"
-    );
+    assert!(column(rest, '┃') < divider && last(rest, '│') == divider, "{screen}");
 
     // On cards side by side, the cursor is on its side's card.
-    let beside = app
-        .rows
-        .rows
-        .iter()
-        .position(|row| matches!(row, Row::Beside(_)))
-        .unwrap();
+    let beside = app.rows.rows.iter().position(|row| matches!(row, Row::Beside(_))).unwrap();
     move_to(&mut app, beside);
     app.cursor_old = false;
     let screen = render(&mut app, width, 40);
-    let both = screen
-        .lines()
-        .find(|line| line.contains("· draft"))
-        .unwrap();
+    let both = screen.lines().find(|line| line.contains("· draft")).unwrap();
     assert_eq!(column(both, '▌'), divider + 1, "{screen}");
     press(&mut app, KeyCode::Char('o'));
     press(&mut app, KeyCode::Char('d'));
     let screen = render(&mut app, width, 40);
-    assert!(
-        screen.contains("new side") && !screen.contains("old side"),
-        "{screen}"
-    );
+    assert!(screen.contains("new side") && !screen.contains("old side"), "{screen}");
 }
 
 #[test]
@@ -2352,10 +2039,7 @@ fn text_is_written_under_its_line_in_its_half() {
     terminal.draw(|frame| view::draw(frame, &mut app)).unwrap();
     let screen = terminal.backend().to_string();
     let lines: Vec<&str> = screen.lines().collect();
-    let code = lines
-        .iter()
-        .position(|line| line.contains("+pub mod b;"))
-        .unwrap();
+    let code = lines.iter().position(|line| line.contains("+pub mod b;")).unwrap();
     let divider = lines[code].rfind('│').unwrap();
     let right = |line: &str| line[divider..].to_owned();
     assert!(right(lines[code + 1]).contains("┃ Jong"), "{screen}");
@@ -2391,10 +2075,7 @@ fn text_longer_than_the_view_keeps_its_end_in_sight() {
     let screen = terminal.backend().to_string();
     assert!(screen.contains("┃ the end"), "{screen}");
     let cursor = terminal.get_cursor_position().unwrap();
-    let row = screen
-        .lines()
-        .position(|line| line.contains("┃ the end"))
-        .unwrap();
+    let row = screen.lines().position(|line| line.contains("┃ the end")).unwrap();
     assert_eq!(usize::from(cursor.y), row, "{screen}");
 }
 
@@ -2476,12 +2157,7 @@ fn a_link_in_a_comment_is_found_where_its_text_shows() {
     };
     assert_eq!(&*link.to, "https://e.com/r");
     // Each line of the backend's text starts with a quote.
-    let line: Vec<char> = screen
-        .lines()
-        .nth(usize::from(link.y))
-        .unwrap()
-        .chars()
-        .collect();
+    let line: Vec<char> = screen.lines().nth(usize::from(link.y)).unwrap().chars().collect();
     let x = usize::from(link.x) + 1;
     let shown: String = line[x..x + usize::from(link.width)].iter().collect();
     assert_eq!(shown, "the repro", "{screen}");
@@ -2523,9 +2199,7 @@ fn a_search_in_a_walkthrough_finds_its_prose_paths_and_code() {
     assert_eq!(found(&app), ["code"]);
     let cursor = app.cursor;
     assert_eq!(
-        app.target_at(cursor, false)
-            .map(|target| target.text)
-            .as_deref(),
+        app.target_at(cursor, false).map(|target| target.text).as_deref(),
         Some("pub mod c;")
     );
     press(&mut app, KeyCode::Esc);
@@ -2549,10 +2223,7 @@ fn a_search_in_a_walkthrough_opens_folded_cards_with_matches() {
 
     search(&mut app, "hello");
     let screen = render(&mut app, 110, 40);
-    assert!(
-        screen.contains("1/1") && screen.contains("println!(\"hello\")"),
-        "{screen}"
-    );
+    assert!(screen.contains("1/1") && screen.contains("println!(\"hello\")"), "{screen}");
     let found = app.cursor;
 
     press(&mut app, KeyCode::Esc);
@@ -2573,12 +2244,7 @@ fn closing_a_search_stays_on_the_card_whose_path_matched() {
         _ => None,
     };
     let found = card(&app);
-    assert!(
-        found
-            .as_deref()
-            .is_some_and(|title| title.ends_with("unstaged")),
-        "{found:?}"
-    );
+    assert!(found.as_deref().is_some_and(|title| title.ends_with("unstaged")), "{found:?}");
     press(&mut app, KeyCode::Esc);
     assert_eq!(card(&app), found);
 }
@@ -2647,19 +2313,13 @@ fn a_match_in_a_walkthroughs_prose_is_set_apart_beside_its_code_span() {
     search(&mut app, "to c");
     terminal.draw(|frame| view::draw(frame, &mut app)).unwrap();
     let screen = terminal.backend().to_string();
-    let y = screen
-        .lines()
-        .position(|line| line.contains("Moves from a to c in two steps."))
-        .unwrap();
+    let y =
+        screen.lines().position(|line| line.contains("Moves from a to c in two steps.")).unwrap();
     let line = screen.lines().nth(y).unwrap().strip_prefix('"').unwrap();
     let x = line[..line.find("to c").unwrap()].chars().count() as u16;
     let buffer = terminal.backend().buffer();
     for offset in 0..4 {
-        assert_eq!(
-            buffer[(x + offset, y as u16)].bg,
-            ratatui::style::Color::Yellow,
-            "{screen}"
-        );
+        assert_eq!(buffer[(x + offset, y as u16)].bg, ratatui::style::Color::Yellow, "{screen}");
     }
     assert_eq!(buffer[(x + 4, y as u16)].bg, ratatui::style::Color::Reset);
 }
@@ -2709,10 +2369,7 @@ fn a_search_shows_the_files_it_finds_and_moves_between_its_matches() {
     terminal.draw(|frame| view::draw(frame, &mut app)).unwrap();
     let screen = terminal.backend().to_string();
     assert!(screen.contains("Find in diffs: MOD  1/4"), "{screen}");
-    assert!(
-        !screen.contains("main.rs") && !screen.contains("README.md"),
-        "{screen}"
-    );
+    assert!(!screen.contains("main.rs") && !screen.contains("README.md"), "{screen}");
     let text = |app: &App| app.target_at(app.cursor, false).map(|target| target.text);
     assert_eq!(text(&app).as_deref(), Some("pub mod a;"));
     // The cell of a line's "mod", past the quote each line of the backend's text starts
@@ -2724,11 +2381,7 @@ fn a_search_shows_the_files_it_finds_and_moves_between_its_matches() {
         &terminal.backend().buffer()[(x as u16, y as u16)]
     };
     assert_eq!(cell("-pub mod a;").bg, ratatui::style::Color::Yellow);
-    assert!(
-        cell("+pub mod b;")
-            .modifier
-            .contains(ratatui::style::Modifier::REVERSED)
-    );
+    assert!(cell("+pub mod b;").modifier.contains(ratatui::style::Modifier::REVERSED));
 
     press(&mut app, KeyCode::Enter);
     assert_eq!(text(&app).as_deref(), Some("pub mod b;"));
@@ -2766,10 +2419,7 @@ fn a_search_finds_paths_and_opens_folded_files() {
 
     search(&mut app, "zzz");
     let screen = render(&mut app, 110, 30);
-    assert!(
-        screen.contains("No matches in diffs") && screen.contains("0/0"),
-        "{screen}"
-    );
+    assert!(screen.contains("No matches in diffs") && screen.contains("0/0"), "{screen}");
 }
 
 #[test]
@@ -2798,13 +2448,8 @@ fn a_match_past_the_edge_of_a_long_line_comes_into_view() {
     render(&mut app, 110, 30);
     search(&mut app, "needle");
     let screen = render(&mut app, 110, 30);
-    let diff = screen
-        .lines()
-        .filter(|line| !line.contains("Find in diffs"));
-    assert!(
-        diff.into_iter().any(|line| line.contains("needle")),
-        "{screen}"
-    );
+    let diff = screen.lines().filter(|line| !line.contains("Find in diffs"));
+    assert!(diff.into_iter().any(|line| line.contains("needle")), "{screen}");
 }
 
 #[test]
@@ -2829,10 +2474,7 @@ fn a_match_in_a_path_is_set_apart_in_its_header() {
     terminal.draw(|frame| view::draw(frame, &mut app)).unwrap();
     let screen = terminal.backend().to_string();
     assert!(screen.contains("1/1"), "{screen}");
-    let y = screen
-        .lines()
-        .position(|line| line.contains("▾ src/lib.rs"))
-        .unwrap();
+    let y = screen.lines().position(|line| line.contains("▾ src/lib.rs")).unwrap();
     let line = screen.lines().nth(y).unwrap().strip_prefix('"').unwrap();
     let x = line[..line.find("lib.rs").unwrap()].chars().count();
     let cell = &terminal.backend().buffer()[(x as u16, y as u16)];
@@ -2889,8 +2531,5 @@ fn a_box_over_the_diff_leaves_no_link_to_click_beneath_it() {
     press(&mut app, KeyCode::Char('x'));
     press(&mut app, KeyCode::Char('S'));
     render(&mut app, 110, 40);
-    assert!(
-        app.chooser.is_some() && app.links.is_empty(),
-        "under the review's choices"
-    );
+    assert!(app.chooser.is_some() && app.links.is_empty(), "under the review's choices");
 }

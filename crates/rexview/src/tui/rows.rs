@@ -87,13 +87,7 @@ impl Row {
     }
 
     pub fn is_gap(&self) -> bool {
-        matches!(
-            self,
-            Row::Comment {
-                kind: CardLine::Gap,
-                ..
-            }
-        )
+        matches!(self, Row::Comment { kind: CardLine::Gap, .. })
     }
 }
 
@@ -169,14 +163,10 @@ pub fn highlight(files: &[ChangedFile], highlighter: &Highlighter) -> Code {
 /// Colors each side of a hunk as continuous text, so multi-line constructs keep their
 /// colors, and marks changed words between each deleted line and its added pair.
 fn code_lines(path: &str, lines: Vec<DiffLine>, highlighter: &Highlighter) -> Vec<CodeLine> {
-    let old_side = lines
-        .iter()
-        .filter(|line| line.kind != LineKind::Added)
-        .map(|line| line.text.as_str());
-    let new_side = lines
-        .iter()
-        .filter(|line| line.kind != LineKind::Deleted)
-        .map(|line| line.text.as_str());
+    let old_side =
+        lines.iter().filter(|line| line.kind != LineKind::Added).map(|line| line.text.as_str());
+    let new_side =
+        lines.iter().filter(|line| line.kind != LineKind::Deleted).map(|line| line.text.as_str());
     let mut old_colors = highlighter.lines(path, old_side).into_iter();
     let mut new_colors = highlighter.lines(path, new_side).into_iter();
     let mut code: Vec<CodeLine> = lines
@@ -304,8 +294,7 @@ pub fn build(
                 out.rows.push(Row::Section(section.kind));
             }
             if !has_text(section) || hunks.is_empty() {
-                out.rows
-                    .push(Row::Note(note(file, section.summary.as_deref())));
+                out.rows.push(Row::Note(note(file, section.summary.as_deref())));
                 continue;
             }
             let mut next_old = 1;
@@ -319,10 +308,7 @@ pub fn build(
                 for code_line in &hunk.lines {
                     let line = &code_line.line;
                     out.longest_line = out.longest_line.max(width(&sanitize(&line.text)));
-                    largest = [line.old, line.new]
-                        .into_iter()
-                        .flatten()
-                        .fold(largest, u32::max);
+                    largest = [line.old, line.new].into_iter().flatten().fold(largest, u32::max);
                 }
                 push_lines(&mut out.rows, hunk.lines.clone(), style);
             }

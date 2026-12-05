@@ -58,10 +58,7 @@ fn install(release: &Path, home: &Path, env: &[(&str, &str)]) -> Output {
         .env_remove("REXVIEW_INSTALL_DIR")
         .env_remove("REXVIEW_VERSION")
         .env("HOME", home)
-        .env(
-            "REXVIEW_DOWNLOAD_URL",
-            format!("file://{}", release.display()),
-        )
+        .env("REXVIEW_DOWNLOAD_URL", format!("file://{}", release.display()))
         .envs(env.iter().copied())
         .output()
         .unwrap()
@@ -86,13 +83,7 @@ fn installs_nothing_that_fails_its_checksum() {
     let sums = std::fs::read_to_string(release.path().join("rexview-checksum.txt")).unwrap();
     let wrong: String = sums
         .lines()
-        .map(|line| {
-            format!(
-                "{}  {}\n",
-                "0".repeat(64),
-                line.split_whitespace().nth(1).unwrap()
-            )
-        })
+        .map(|line| format!("{}  {}\n", "0".repeat(64), line.split_whitespace().nth(1).unwrap()))
         .collect();
     write_checksums(release.path(), &wrong);
     let home = TempDir::new().unwrap();
@@ -112,18 +103,10 @@ fn keeps_the_installed_rexview_when_the_new_one_doesnt_run() {
     std::fs::write(&installed, "#!/bin/sh\necho rexview 0.0.1\n").unwrap();
     let output = install(release.path(), home.path(), &[]);
     assert!(!output.status.success(), "{output:?}");
-    assert!(
-        String::from_utf8_lossy(&output.stderr).contains("doesn't run"),
-        "{output:?}"
-    );
-    assert_eq!(
-        std::fs::read_to_string(&installed).unwrap(),
-        "#!/bin/sh\necho rexview 0.0.1\n"
-    );
-    let left: Vec<_> = std::fs::read_dir(&bin)
-        .unwrap()
-        .map(|entry| entry.unwrap().file_name())
-        .collect();
+    assert!(String::from_utf8_lossy(&output.stderr).contains("doesn't run"), "{output:?}");
+    assert_eq!(std::fs::read_to_string(&installed).unwrap(), "#!/bin/sh\necho rexview 0.0.1\n");
+    let left: Vec<_> =
+        std::fs::read_dir(&bin).unwrap().map(|entry| entry.unwrap().file_name()).collect();
     assert_eq!(left, ["rexview"], "nothing staged is left");
 }
 
@@ -132,16 +115,9 @@ fn installs_no_rexview_of_another_version_than_asked_for() {
     let home = TempDir::new().unwrap();
     let installed = home.path().join(".local/bin/rexview");
     let release = release_of(b"#!/bin/sh\necho rexview 0.0.9\n");
-    let output = install(
-        release.path(),
-        home.path(),
-        &[("REXVIEW_VERSION", "v1.2.3")],
-    );
+    let output = install(release.path(), home.path(), &[("REXVIEW_VERSION", "v1.2.3")]);
     assert!(!output.status.success(), "{output:?}");
-    assert!(
-        String::from_utf8_lossy(&output.stderr).contains("1.2.3"),
-        "{output:?}"
-    );
+    assert!(String::from_utf8_lossy(&output.stderr).contains("1.2.3"), "{output:?}");
     assert!(!installed.exists());
 
     // Without a version asked for, it must still be rexview.
@@ -159,16 +135,9 @@ fn installs_nothing_when_the_checksum_cant_be_worked_out() {
     let tools = TempDir::new().unwrap();
     let failing = tools.path().join("sha256sum");
     std::fs::write(&failing, "#!/bin/sh\nexit 1\n").unwrap();
-    std::fs::set_permissions(
-        &failing,
-        std::os::unix::fs::PermissionsExt::from_mode(0o755),
-    )
-    .unwrap();
-    let path = format!(
-        "{}:{}",
-        tools.path().display(),
-        std::env::var("PATH").unwrap()
-    );
+    std::fs::set_permissions(&failing, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+        .unwrap();
+    let path = format!("{}:{}", tools.path().display(), std::env::var("PATH").unwrap());
     let home = TempDir::new().unwrap();
     let output = install(release.path(), home.path(), &[("PATH", &path)]);
     assert!(!output.status.success(), "{output:?}");
@@ -180,18 +149,12 @@ fn installs_nothing_the_checksum_file_has_no_line_for() {
     let release = release();
     let sums = std::fs::read_to_string(release.path().join("rexview-checksum.txt")).unwrap();
     // Every line but this machine's, whose archive name each other one ends like.
-    let others: String = sums
-        .lines()
-        .map(|line| line.replace(".tar.gz", ".zip") + "\n")
-        .collect();
+    let others: String = sums.lines().map(|line| line.replace(".tar.gz", ".zip") + "\n").collect();
     write_checksums(release.path(), &others);
     let home = TempDir::new().unwrap();
     let output = install(release.path(), home.path(), &[]);
     assert!(!output.status.success(), "{output:?}");
-    assert!(
-        String::from_utf8_lossy(&output.stderr).contains("no checksum"),
-        "{output:?}"
-    );
+    assert!(String::from_utf8_lossy(&output.stderr).contains("no checksum"), "{output:?}");
     assert!(!home.path().join(".local/bin").exists());
 }
 
@@ -231,8 +194,5 @@ fn only_rexs_own_rex_sets_rexview_up_in_rex() {
     assert!(takes_as_rex(None, rex.path()));
     assert!(!takes_as_rex(None, other.path()));
     assert!(!takes_as_rex(None, none.path()));
-    assert!(
-        takes_as_rex(Some(rex.path()), none.path()),
-        "in a Rex terminal"
-    );
+    assert!(takes_as_rex(Some(rex.path()), none.path()), "in a Rex terminal");
 }
