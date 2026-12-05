@@ -497,7 +497,8 @@ impl App {
     /// the search stay.
     pub fn reload_details(&mut self, state: ReviewState) {
         let line = self.target_at(self.cursor, self.cursor_old);
-        let shown = self.rows.rows.get(self.cursor).cloned();
+        // A code row doesn't say its file, so only a comment's row is looked for again.
+        let shown = self.rows.rows.get(self.cursor).filter(|_| line.is_none()).cloned();
         let header = self.header_of(self.cursor).map(|row| self.rows.rows[row].clone());
         let pull_request = state.pull_request.as_ref();
         if let Some(on_github) = pull_request.and_then(|pull_request| pull_request.viewed.as_ref())

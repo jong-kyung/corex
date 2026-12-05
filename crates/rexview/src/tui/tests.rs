@@ -1231,6 +1231,31 @@ fn a_file_github_marks_viewed_folds_with_the_cursor_on_its_header() {
 }
 
 #[test]
+fn a_folded_files_cursor_goes_to_its_header_even_with_the_same_line_elsewhere() {
+    let mut app = pull_request_app(Vec::new());
+    // Another file with the same change, so its rows read the same.
+    let mut twin = app.state.files.iter().find(|file| file.path == "README.md").unwrap().clone();
+    twin.path = "docs/README.md".into();
+    app.state.files.push(twin);
+    app.reload(app.state.clone());
+    app.state.pull_request.as_mut().unwrap().viewed = Some(Default::default());
+    render(&mut app, 110, 40);
+    move_on_text(&mut app, "# rexview");
+    let Row::File(file) = app.rows.rows[app.header_of(app.cursor).unwrap()] else {
+        panic!("the cursor is in a file");
+    };
+    let mut details = app.state.clone();
+    let path = app.state.files[file].path.clone();
+    details.pull_request.as_mut().unwrap().viewed = Some([path.clone()].into());
+    app.reload_details(details);
+    assert!(
+        matches!(app.rows.rows[app.cursor], Row::File(at) if app.state.files[at].path == path),
+        "{:?}",
+        app.rows.rows.get(app.cursor)
+    );
+}
+
+#[test]
 fn new_details_leave_the_cursor_on_a_comment() {
     let mut app = pull_request_app(vec![review_comment(1, None, "alice", "Why louder?")]);
     render(&mut app, 110, 40);
