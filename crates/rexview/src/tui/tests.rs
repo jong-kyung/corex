@@ -1327,9 +1327,10 @@ fn a_refused_comment_waits_for_a_search_or_a_choice() {
     press(&mut app, KeyCode::Char('h'));
     app.send_failed(send.clone(), Some(&went), "HTTP 502".into());
     assert!(app.composer.is_none());
-    // Enter goes to the search, not to the comment.
+    // Enter goes to the search, not to the comment, which waits off the screen.
     press(&mut app, KeyCode::Enter);
-    assert!(app.send.is_empty());
+    assert!(app.composer.is_none());
+    assert!(!render(&mut app, 110, 40).contains("· sending"));
     press(&mut app, KeyCode::Esc);
     assert_eq!(app.composer.as_ref().unwrap().text, "x");
 
@@ -1349,6 +1350,30 @@ fn a_refused_comment_waits_for_a_search_or_a_choice() {
     });
     assert_eq!(app.cursor, cursor);
     press(&mut app, KeyCode::Esc);
+    assert_eq!(app.composer.as_ref().unwrap().text, "x");
+
+    // The help waits it too, and the key that closes the help doesn't go to it.
+    press(&mut app, KeyCode::Enter);
+    let send = app.send.pop_front().unwrap();
+    let went = app.drafts.drafts[0].clone();
+    press(&mut app, KeyCode::Char('?'));
+    app.send_failed(send, Some(&went), "HTTP 502".into());
+    assert!(app.composer.is_none());
+    press(&mut app, KeyCode::Char('q'));
+    assert_eq!(app.composer.as_ref().unwrap().text, "x");
+
+    // A walkthrough that opens closes the search, and the comment comes back.
+    press(&mut app, KeyCode::Enter);
+    let send = app.send.pop_front().unwrap();
+    let went = app.drafts.drafts[0].clone();
+    press(&mut app, KeyCode::Char('/'));
+    app.send_failed(send, Some(&went), "HTTP 502".into());
+    let hunk = format!("{}:h1", app.state.files[0].sections[0].id);
+    let input = serde_json::json!({ "chapters": [{ "id": "c", "stops": [
+        { "hunkIds": [hunk], "prose": "All of it." }
+    ] }] });
+    let walkthrough = rexview_core::walkthrough::normalize(&input, &app.state.files).unwrap();
+    app.open_walkthrough(walkthrough);
     assert_eq!(app.composer.as_ref().unwrap().text, "x");
 }
 

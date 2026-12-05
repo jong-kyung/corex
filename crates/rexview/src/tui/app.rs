@@ -565,6 +565,8 @@ impl App {
         // A search open through the refresh goes back to its current match.
         next.show_found();
         *self = next;
+        // A refresh closes the help, which a refused comment may wait for.
+        self.write_refused();
     }
 
     /// Shows `walkthrough` in place of the file tree.
@@ -584,6 +586,8 @@ impl App {
         (self.scroll, self.scroll_x, self.selected, self.tree_scroll) = (0, 0, 0, 0);
         self.cursor = self.snap(0, true);
         self.reveal_selection = true;
+        // The search a refused comment waited for is gone.
+        self.write_refused();
     }
 
     /// Whether an agent may start on the walkthrough again: one is set up, there are
@@ -663,9 +667,7 @@ impl App {
             _ => return,
         }
         self.rebuild_if_inline(inline);
-        if self.composer.is_none() {
-            self.write_refused();
-        }
+        self.write_refused();
     }
 
     /// Takes the answer to question `id`, unless a newer question replaced it or its card
@@ -1303,7 +1305,7 @@ impl App {
     }
 
     fn taking_input(&self) -> bool {
-        self.composer.is_some() || self.search.is_some() || self.chooser.is_some()
+        self.composer.is_some() || self.search.is_some() || self.chooser.is_some() || self.show_help
     }
 
     /// Writes the next comment GitHub refused under its line again, to send with Enter.
@@ -1738,7 +1740,10 @@ impl App {
             match self.keymap.action(key) {
                 Some(Action::MoveDown) => self.help_scroll += 1,
                 Some(Action::MoveUp) => self.help_scroll = self.help_scroll.saturating_sub(1),
-                _ => self.show_help = false,
+                _ => {
+                    self.show_help = false;
+                    self.write_refused();
+                }
             }
             return;
         }
