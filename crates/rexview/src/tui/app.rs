@@ -497,16 +497,18 @@ impl App {
     /// the search stay.
     pub fn reload_details(&mut self, state: ReviewState) {
         let line = self.target_at(self.cursor, self.cursor_old);
-        // A row and how many rows like it come before it, since a thread's replies by one
-        // author read alike.
-        let kept = |rows: &[Row], at: usize| {
-            (rows[at].clone(), rows[..at].iter().filter(|row| same_row(row, &rows[at])).count())
-        };
-        // A code row doesn't say its file, so only a comment's row is looked for again.
-        let shown = Some(self.cursor)
-            .filter(|&at| line.is_none() && at < self.rows.rows.len())
-            .map(|at| kept(&self.rows.rows, at));
-        let header = self.header_of(self.cursor).map(|at| kept(&self.rows.rows, at));
+        // The header of the file or card the cursor is inside, which a new viewed mark may fold.
+        let header = self
+            .header_of(self.cursor)
+            .filter(|&at| at != self.cursor)
+            .map(|at| self.rows.rows[at].clone());
+        // The view a reader wheeled away from the cursor, such as into long prose, stays,
+        // down to the wrapped row it shows first.
+        let away = self.cursor_away.then(|| {
+            let rows = self.rows.rows.get(..=self.scroll).unwrap_or_default();
+            let wrapped = rows.last().is_some_and(|row| kept(row) == 0);
+            rows.iter().rev().skip(1).take_while(|row| wrapped && kept(row) == 0).count()
+        });
         let pull_request = state.pull_request.as_ref();
         if let Some(on_github) = pull_request.and_then(|pull_request| pull_request.viewed.as_ref())
         {
@@ -520,16 +522,20 @@ impl App {
         self.state = state;
         self.marks = self.marks();
         self.rebuild_keeping_lines();
-        // New comments above it move the rows, not the line or the comment the cursor is on,
-        // and a file a new viewed mark folds keeps the cursor on its header.
+        let scroll = self.scroll;
+        // New comments above it move the rows, not the line, and a file or card a new viewed
+        // mark folds keeps the cursor on its header. Anything else stays where it was put back.
         if !line.is_some_and(|line| self.go_to(&line))
-            && let Some(row) = [shown, header].into_iter().flatten().find_map(|(kept, before)| {
-                let mut alike =
-                    (0..self.rows.rows.len()).filter(|&row| same_row(&self.rows.rows[row], &kept));
-                alike.nth(before)
-            })
+            && let Some(header) = header
+            && let Some(row) = self.rows.rows.iter().position(|row| same_row(row, &header))
+            && fold_key(&self.rows, &self.state.files, &self.marks, row)
+                .is_some_and(|(path, hunks, viewed)| self.folds.folded(path, hunks, viewed))
         {
             self.move_cursor(row);
+        }
+        if let Some(wrapped) = away {
+            self.scroll = (scroll + wrapped).min(self.max_scroll());
+            self.cursor_away = !(self.scroll..self.scroll + self.page()).contains(&self.cursor);
         }
     }
 

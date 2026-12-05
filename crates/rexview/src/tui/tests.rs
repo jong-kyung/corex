@@ -1772,6 +1772,24 @@ fn the_wheel_reads_prose_taller_than_the_screen() {
 }
 
 #[test]
+fn new_details_leave_the_wheel_in_prose_taller_than_the_screen() {
+    let mut app = long_prose_app();
+    render(&mut app, 110, 12);
+    for _ in 0..10 {
+        app.handle_mouse(MouseEvent {
+            kind: MouseEventKind::ScrollDown,
+            column: 60,
+            row: 5,
+            modifiers: KeyModifiers::NONE,
+        });
+        render(&mut app, 110, 12);
+    }
+    let screen = render(&mut app, 110, 12);
+    app.reload_details(app.state.clone());
+    assert_eq!(render(&mut app, 110, 12), screen);
+}
+
+#[test]
 fn narrowing_keeps_the_cursor_in_its_stop() {
     let mut app = walkthrough_app();
     render(&mut app, 110, 40);
