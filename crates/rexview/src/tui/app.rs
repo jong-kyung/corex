@@ -1966,6 +1966,10 @@ impl App {
                 }
                 _ => {}
             },
+            Action::ToggleDiffStyle => self.set_style(match self.style {
+                DiffStyle::Split => DiffStyle::Unified,
+                DiffStyle::Unified => DiffStyle::Split,
+            }),
             Action::SwitchSide => {
                 if self.style == DiffStyle::Split {
                     self.cursor_old = !self.cursor_old;

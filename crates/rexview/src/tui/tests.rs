@@ -151,6 +151,17 @@ fn b_hides_the_sidebar_and_the_diff_takes_its_room() {
 }
 
 #[test]
+fn s_switches_split_and_unified() {
+    let mut app = app(DiffStyle::Split);
+    render(&mut app, 110, 30);
+    press(&mut app, KeyCode::Char('s'));
+    assert_eq!(app.style, DiffStyle::Unified);
+    assert!(render(&mut app, 110, 30).contains("unified"));
+    press(&mut app, KeyCode::Char('s'));
+    assert_eq!(app.style, DiffStyle::Split);
+}
+
+#[test]
 fn empty_review() {
     let state = ReviewState {
         pull_request: None,
@@ -1101,7 +1112,7 @@ fn the_sidebar_follows_the_cursor_to_the_last_file() {
 }
 
 #[test]
-fn s_moves_the_cursor_between_sides_of_a_split_diff() {
+fn o_moves_the_cursor_between_sides_of_a_split_diff() {
     let mut app = app(DiffStyle::Split);
     render(&mut app, 120, 30);
     press(&mut app, KeyCode::Char('n'));
@@ -1114,7 +1125,7 @@ fn s_moves_the_cursor_between_sides_of_a_split_diff() {
         "src/lib.rs:1",
         "new by default"
     );
-    press(&mut app, KeyCode::Char('s'));
+    press(&mut app, KeyCode::Char('o'));
     press(&mut app, KeyCode::Char('a'));
     assert_eq!(
         app.composer.take().unwrap().target().unwrap().label(),
@@ -2250,7 +2261,7 @@ fn a_card_in_split_style_shows_in_its_lines_half() {
         .find(|line| line.contains("· draft"))
         .unwrap();
     assert_eq!(column(both, '▌'), divider + 1, "{screen}");
-    press(&mut app, KeyCode::Char('s'));
+    press(&mut app, KeyCode::Char('o'));
     press(&mut app, KeyCode::Char('d'));
     let screen = render(&mut app, width, 40);
     assert!(
