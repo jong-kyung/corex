@@ -537,7 +537,7 @@ impl App {
     }
 
     /// Shows `state` in place of the review, with no walkthrough. The diff style, focus,
-    /// keys, and viewed marks stay, and so does the selected file in the tree.
+    /// sidebar, keys, and viewed marks stay, and so does the selected file in the tree.
     pub fn reload(&mut self, state: ReviewState) {
         let selected = (self.view == View::Tree)
             .then_some(self.selected)
@@ -548,6 +548,7 @@ impl App {
         let label = std::mem::take(&mut self.label);
         let mut next = App::new(state, label, self.style, keymap, self.mode, None, viewed);
         next.focus = self.focus;
+        next.sidebar_hidden = self.sidebar_hidden;
         next.can_regenerate = self.can_regenerate;
         next.regenerate = self.regenerate;
         // A refresh asked for while this one was being read still runs, and a change found
@@ -1870,12 +1871,12 @@ impl App {
                 self.help_scroll = 0;
             }
             Action::ToggleFocus => {
-                self.focus = if self.focus == Focus::Diff {
+                if self.focus == Focus::Diff {
+                    self.focus = Focus::Files;
                     self.sidebar_hidden = false;
-                    Focus::Files
                 } else {
-                    Focus::Diff
-                };
+                    self.focus = Focus::Diff;
+                }
             }
             Action::ToggleSidebar => {
                 self.sidebar_hidden = !self.sidebar_hidden;
