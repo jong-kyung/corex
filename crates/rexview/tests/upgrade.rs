@@ -48,15 +48,8 @@ fn upgrade_replaces_rexview_with_the_latest_release() {
 
     let output = upgrade(&rexview, &server, &["--check"]);
     assert!(output.status.success(), "{output:?}");
-    assert!(
-        stdout(&output).contains("rexview 9.9.9 is out"),
-        "{output:?}"
-    );
-    assert_eq!(
-        *server.asked.lock().unwrap(),
-        ["/releases/latest"],
-        "a check downloads nothing"
-    );
+    assert!(stdout(&output).contains("rexview 9.9.9 is out"), "{output:?}");
+    assert_eq!(*server.asked.lock().unwrap(), ["/releases/latest"], "a check downloads nothing");
 
     let output = upgrade(&rexview, &server, &[]);
     assert!(output.status.success(), "{output:?}");
@@ -64,10 +57,7 @@ fn upgrade_replaces_rexview_with_the_latest_release() {
     let version = Command::new(&rexview).arg("--version").output().unwrap();
     assert_eq!(stdout(&version), "rexview 9.9.9\n");
     // Only rexview is left in the directory, with no staged file beside it.
-    assert_eq!(
-        std::fs::read_dir(dir.path().join("bin")).unwrap().count(),
-        1
-    );
+    assert_eq!(std::fs::read_dir(dir.path().join("bin")).unwrap().count(), 1);
 }
 
 #[test]
@@ -105,10 +95,7 @@ fn upgrade_leaves_homebrews_rexview_and_builds_alone() {
     let rexview = copy_rexview(dir.path(), "Cellar/rexview/0.1.0/bin/rexview");
     let output = upgrade(&rexview, &server, &[]);
     assert!(output.status.success(), "{output:?}");
-    assert!(
-        stdout(&output).contains("brew upgrade jong-kyung/tap/rexview"),
-        "{output:?}"
-    );
+    assert!(stdout(&output).contains("brew upgrade jong-kyung/tap/rexview"), "{output:?}");
     let same =
         std::fs::read(&rexview).unwrap() == std::fs::read(env!("CARGO_BIN_EXE_rexview")).unwrap();
     assert!(same, "Homebrew's rexview stays");
@@ -139,10 +126,7 @@ fn upgrade_without_a_version_never_goes_back() {
     for args in [&[][..], &["--check"]] {
         let output = upgrade(&rexview, &server, args);
         assert!(output.status.success(), "{output:?}");
-        assert!(
-            stdout(&output).contains("No release is newer than rexview"),
-            "{output:?}"
-        );
+        assert!(stdout(&output).contains("No release is newer than rexview"), "{output:?}");
     }
     let same =
         std::fs::read(&rexview).unwrap() == std::fs::read(env!("CARGO_BIN_EXE_rexview")).unwrap();
@@ -157,15 +141,9 @@ fn upgrade_points_homebrew_and_builds_elsewhere_without_asking_github() {
     let rexview = copy_rexview(dir.path(), "Cellar/rexview/0.1.0/bin/rexview");
     let output = upgrade(&rexview, &server, &[]);
     assert!(output.status.success(), "{output:?}");
-    assert!(
-        stdout(&output).contains("brew upgrade jong-kyung/tap/rexview"),
-        "{output:?}"
-    );
+    assert!(stdout(&output).contains("brew upgrade jong-kyung/tap/rexview"), "{output:?}");
     let output = upgrade(Path::new(env!("CARGO_BIN_EXE_rexview")), &server, &[]);
-    assert!(
-        String::from_utf8_lossy(&output.stderr).contains("is a build"),
-        "{output:?}"
-    );
+    assert!(String::from_utf8_lossy(&output.stderr).contains("is a build"), "{output:?}");
     assert!(server.asked.lock().unwrap().is_empty());
 }
 
@@ -177,15 +155,9 @@ fn upgrade_leaves_rexview_when_the_release_holds_another_version() {
     let rexview = copy_rexview(dir.path(), "bin/rexview");
     let output = upgrade(&rexview, &server, &[]);
     assert!(!output.status.success(), "{output:?}");
-    assert!(
-        String::from_utf8_lossy(&output.stderr).contains("9.9.8"),
-        "{output:?}"
-    );
+    assert!(String::from_utf8_lossy(&output.stderr).contains("9.9.8"), "{output:?}");
     let version = Command::new(&rexview).arg("--version").output().unwrap();
-    assert_eq!(
-        stdout(&version),
-        format!("rexview {}\n", env!("CARGO_PKG_VERSION"))
-    );
+    assert_eq!(stdout(&version), format!("rexview {}\n", env!("CARGO_PKG_VERSION")));
 }
 
 #[test]
@@ -201,10 +173,7 @@ fn upgrade_help_says_how_to_use_it() {
             "{output:?}"
         );
     }
-    assert!(
-        server.asked.lock().unwrap().is_empty(),
-        "help asks GitHub nothing"
-    );
+    assert!(server.asked.lock().unwrap().is_empty(), "help asks GitHub nothing");
 }
 
 #[test]
@@ -219,15 +188,9 @@ fn upgrade_leaves_rexview_when_the_checksums_name_no_archive_for_it() {
     let rexview = copy_rexview(dir.path(), "bin/rexview");
     let output = upgrade(&rexview, &server, &[]);
     assert!(!output.status.success(), "{output:?}");
-    assert!(
-        String::from_utf8_lossy(&output.stderr).contains("have none of"),
-        "{output:?}"
-    );
+    assert!(String::from_utf8_lossy(&output.stderr).contains("have none of"), "{output:?}");
     let version = Command::new(&rexview).arg("--version").output().unwrap();
-    assert_eq!(
-        stdout(&version),
-        format!("rexview {}\n", env!("CARGO_PKG_VERSION"))
-    );
+    assert_eq!(stdout(&version), format!("rexview {}\n", env!("CARGO_PKG_VERSION")));
 }
 
 #[test]
@@ -254,8 +217,5 @@ fn upgrade_takes_only_the_version_asked_for() {
         );
     }
     let version = Command::new(&rexview).arg("--version").output().unwrap();
-    assert_eq!(
-        stdout(&version),
-        format!("rexview {}\n", env!("CARGO_PKG_VERSION"))
-    );
+    assert_eq!(stdout(&version), format!("rexview {}\n", env!("CARGO_PKG_VERSION")));
 }

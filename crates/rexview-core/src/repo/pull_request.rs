@@ -63,28 +63,18 @@ pub async fn read(
     root: &Path,
     reference: &PullRequestRef,
 ) -> Result<(Vec<ChangedFile>, PullRequest)> {
-    let base = format!(
-        "repos/{}/{}/pulls/{}",
-        reference.owner, reference.repo, reference.number
-    );
+    let base = format!("repos/{}/{}/pulls/{}", reference.owner, reference.repo, reference.number);
     let files_path = format!("{base}/files?per_page=100");
     let metadata = async {
         let metadata = read_metadata(root, reference).await?;
-        let head_sha = metadata["head"]["sha"]
-            .as_str()
-            .unwrap_or_default()
-            .to_owned();
+        let head_sha = metadata["head"]["sha"].as_str().unwrap_or_default().to_owned();
         check_remote(root, reference, &head_sha).await?;
         Ok((metadata, head_sha))
     };
     // Viewing a pull request works even when GitHub can't say what was viewed.
     let viewed = async { Ok(read_viewed(root, reference).await.ok()) };
     let files_args = ["--paginate", "--slurp", files_path.as_str()];
-    let diff_args = [
-        "-H",
-        "Accept: application/vnd.github.v3.diff",
-        base.as_str(),
-    ];
+    let diff_args = ["-H", "Accept: application/vnd.github.v3.diff", base.as_str()];
     // The first failure stops the other readings, as Promise.all lets go of them in Codiff.
     let ((metadata, head_sha), pages, diff, viewed, comments) = tokio::try_join!(
         metadata,
@@ -108,19 +98,13 @@ pub async fn read(
 
     let description = metadata["body"]
         .as_str()
-        .map(|body| {
-            body.trim_start_matches(['\r', '\n', ' ', '\t'])
-                .trim_end()
-                .to_owned()
-        })
+        .map(|body| body.trim_start_matches(['\r', '\n', ' ', '\t']).trim_end().to_owned())
         .filter(|body| !body.is_empty());
     let pull_request = PullRequest {
         reference: reference.clone(),
         title: metadata["title"].as_str().unwrap_or_default().to_owned(),
         description,
-        viewed: viewed
-            .filter(|(head, _)| *head == head_sha)
-            .map(|(_, paths)| paths),
+        viewed: viewed.filter(|(head, _)| *head == head_sha).map(|(_, paths)| paths),
         head_sha,
         author: metadata["user"]["login"].as_str().map(str::to_owned),
         node_id: metadata["node_id"].as_str().unwrap_or_default().to_owned(),
@@ -130,17 +114,9 @@ pub async fn read(
 }
 
 async fn read_metadata(root: &Path, reference: &PullRequestRef) -> Result<Value> {
-    let path = format!(
-        "repos/{}/{}/pulls/{}",
-        reference.owner, reference.repo, reference.number
-    );
+    let path = format!("repos/{}/{}/pulls/{}", reference.owner, reference.repo, reference.number);
     serde_json::from_slice(
-        &gh(
-            root,
-            &["-H", "Accept: application/vnd.github.full+json", &path],
-            None,
-        )
-        .await?,
+        &gh(root, &["-H", "Accept: application/vnd.github.full+json", &path], None).await?,
     )
     .context("gh returned pull request details that aren't JSON")
 }
@@ -155,11 +131,7 @@ async fn read_comments(root: &Path, reference: &PullRequestRef) -> Result<Vec<Re
     let args = ["--paginate", "--slurp", path.as_str()];
     // Without the resolved threads, every comment shows, which is better than none, so
     // only the comments can fail, and that stops the other reading.
-    let resolved = async {
-        Ok(resolved_comment_ids(root, reference)
-            .await
-            .unwrap_or_default())
-    };
+    let resolved = async { Ok(resolved_comment_ids(root, reference).await.unwrap_or_default()) };
     let (pages, resolved) = tokio::try_join!(gh(root, &args, None), resolved)?;
     let pages: Value =
         serde_json::from_slice(&pages).context("gh returned review comments that aren't JSON")?;
@@ -184,14 +156,8 @@ fn unresolved_comments(pages: &Value, resolved: &BTreeSet<u64>) -> Vec<ReviewCom
             Some(ReviewComment {
                 id,
                 in_reply_to: comment["in_reply_to_id"].as_u64(),
-                author: comment["user"]["login"]
-                    .as_str()
-                    .unwrap_or("GitHub user")
-                    .to_owned(),
-                body: comment["body"]
-                    .as_str()
-                    .filter(|body| !body.is_empty())?
-                    .to_owned(),
+                author: comment["user"]["login"].as_str().unwrap_or("GitHub user").to_owned(),
+                body: comment["body"].as_str().filter(|body| !body.is_empty())?.to_owned(),
                 path: comment["path"].as_str()?.to_owned(),
                 line: u32::try_from(comment["line"].as_u64()?).ok()?,
                 old_side: comment["side"] == "LEFT",
@@ -298,16 +264,12 @@ async fn read_viewed(
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
         let response: Value = serde_json::from_slice(&gh(root, &args, None).await?)?;
         let pull_request = &response["data"]["repository"]["pullRequest"];
-        let (Some(nodes), Some(page_head)) = (
-            pull_request["files"]["nodes"].as_array(),
-            pull_request["headRefOid"].as_str(),
-        ) else {
+        let (Some(nodes), Some(page_head)) =
+            (pull_request["files"]["nodes"].as_array(), pull_request["headRefOid"].as_str())
+        else {
             bail!("GitHub did not return file viewed states.");
         };
-        if response["errors"]
-            .as_array()
-            .is_some_and(|errors| !errors.is_empty())
-        {
+        if response["errors"].as_array().is_some_and(|errors| !errors.is_empty()) {
             bail!("GitHub did not return file viewed states.");
         }
         if head.as_deref().is_some_and(|head| head != page_head) {
@@ -410,16 +372,11 @@ pub async fn send_comment(
     let metadata = read_metadata(root, reference).await?;
     let mut payload = comment_payload(comment);
     payload["commit_id"] = metadata["head"]["sha"].clone();
-    let path = format!(
-        "repos/{}/{}/pulls/{}/comments",
-        reference.owner, reference.repo, reference.number
-    );
-    let sent = gh(
-        root,
-        &["-X", "POST", &path, "--input", "-"],
-        Some(payload.to_string().as_bytes()),
-    )
-    .await;
+    let path =
+        format!("repos/{}/{}/pulls/{}/comments", reference.owner, reference.repo, reference.number);
+    let sent =
+        gh(root, &["-X", "POST", &path, "--input", "-"], Some(payload.to_string().as_bytes()))
+            .await;
     match sent {
         Ok(_) => Ok(()),
         Err(error)
@@ -443,16 +400,9 @@ pub async fn submit_review(
 ) -> Result<()> {
     let payload = review_payload(event, body, comments)?;
     let reference = &pull_request.reference;
-    let path = format!(
-        "repos/{}/{}/pulls/{}/reviews",
-        reference.owner, reference.repo, reference.number
-    );
-    gh(
-        root,
-        &["-X", "POST", &path, "--input", "-"],
-        Some(payload.to_string().as_bytes()),
-    )
-    .await?;
+    let path =
+        format!("repos/{}/{}/pulls/{}/reviews", reference.owner, reference.repo, reference.number);
+    gh(root, &["-X", "POST", &path, "--input", "-"], Some(payload.to_string().as_bytes())).await?;
     Ok(())
 }
 
@@ -486,9 +436,8 @@ pub async fn set_viewed(
     viewed: bool,
 ) -> Result<()> {
     let metadata = read_metadata(root, reference).await?;
-    let node_id = metadata["node_id"]
-        .as_str()
-        .context("GitHub did not return the pull request ID.")?;
+    let node_id =
+        metadata["node_id"].as_str().context("GitHub did not return the pull request ID.")?;
     if viewed && metadata["head"]["sha"].as_str() != Some(head_sha) {
         bail!("The pull request has new changes. Refresh before marking files as Viewed.");
     }
@@ -501,22 +450,12 @@ pub async fn set_viewed(
         "variables": { "input": { "path": path, "pullRequestId": node_id } },
     });
     let response: Value = serde_json::from_slice(
-        &gh(
-            root,
-            &["graphql", "--input", "-"],
-            Some(request.to_string().as_bytes()),
-        )
-        .await?,
+        &gh(root, &["graphql", "--input", "-"], Some(request.to_string().as_bytes())).await?,
     )?;
-    if let Some(error) = response["errors"]
-        .as_array()
-        .and_then(|errors| errors.first())
-    {
+    if let Some(error) = response["errors"].as_array().and_then(|errors| errors.first()) {
         bail!(
             "{}",
-            error["message"]
-                .as_str()
-                .unwrap_or("GitHub did not save the file viewed state.")
+            error["message"].as_str().unwrap_or("GitHub did not save the file viewed state.")
         );
     }
     if response["data"][mutation].is_null() {
@@ -574,16 +513,10 @@ fn changed_file(reference: &PullRequestRef, file: &Value, patches: &Chunks) -> O
     let new = format!("b/{path}");
     // Git quotes a path with unusual characters, and non-ASCII ones unless told not to.
     let headers = [true, false].map(|non_ascii| {
-        format!(
-            "diff --git {} {}",
-            quote_path(&old, non_ascii),
-            quote_path(&new, non_ascii)
-        )
+        format!("diff --git {} {}", quote_path(&old, non_ascii), quote_path(&new, non_ascii))
     });
-    let by_header = headers
-        .iter()
-        .filter_map(|header| patches.by_header.get(header).copied())
-        .max();
+    let by_header =
+        headers.iter().filter_map(|header| patches.by_header.get(header).copied()).max();
     // The later of the two, since a chunk that names no path, such as a binary file
     // replacing a link, can come after one that does.
     let patch = named
@@ -594,24 +527,14 @@ fn changed_file(reference: &PullRequestRef, file: &Value, patches: &Chunks) -> O
     let section = Section {
         id: format!("{path}:pull-request:{}", reference.number),
         kind: SectionKind::PullRequest,
-        load_state: if binary {
-            LoadState::Binary
-        } else {
-            LoadState::Ready
-        },
+        load_state: if binary { LoadState::Binary } else { LoadState::Ready },
         summary: binary.then(|| "Binary file changed.".to_owned()),
         // A binary patch names the blobs, which tell one version from another.
         identity: binary.then(|| patch.clone()),
         patch: if binary { String::new() } else { patch },
         binary,
     };
-    Some(ChangedFile {
-        path,
-        old_path,
-        status,
-        generated: false,
-        sections: vec![section],
-    })
+    Some(ChangedFile { path, old_path, status, generated: false, sections: vec![section] })
 }
 
 /// Splits a whole pull request diff into each file's chunk, named by the file's new
@@ -638,17 +561,12 @@ fn split_diff(diff: &str) -> Vec<(Option<String>, String)> {
         let header: Vec<&str> = header.collect();
         // A quoted path names no file here, and the header's first line finds it.
         let line = |prefix: &str| {
-            header
-                .iter()
-                .find_map(|line| line.strip_prefix(prefix))
-                .map(|path| (*path).to_owned())
+            header.iter().find_map(|line| line.strip_prefix(prefix)).map(|path| (*path).to_owned())
         };
         let new_path = line("+++ b/");
         let old_path = line("--- a/");
-        let path = new_path
-            .filter(|path| path != "/dev/null")
-            .or_else(|| line("rename to "))
-            .or(old_path);
+        let path =
+            new_path.filter(|path| path != "/dev/null").or_else(|| line("rename to ")).or(old_path);
         chunks.push((path, format!("{chunk}\n")));
     }
     chunks
@@ -706,11 +624,7 @@ fn patch_from_file(file: &Value, path: &str, old_path: &str) -> String {
         "removed" => "+++ /dev/null".to_owned(),
         _ => format!("+++ b/{}", quote(path)),
     };
-    format!(
-        "diff --git a/{} b/{}\n{old}\n{new}\n{hunks}\n",
-        quote(old_path),
-        quote(path)
-    )
+    format!("diff --git a/{} b/{}\n{old}\n{new}\n{hunks}\n", quote(old_path), quote(path))
 }
 
 /// Fails unless a remote of the repository is the pull request's repository: a
@@ -723,11 +637,7 @@ async fn check_remote(root: &Path, reference: &PullRequestRef, head_sha: &str) -
     let mut remotes: Vec<(String, String)> = Vec::new();
     for name in names.lines().filter(|name| !name.trim().is_empty()) {
         for key in ["url", "pushurl"] {
-            let urls = git(
-                root,
-                &["config", "--get-all", &format!("remote.{name}.{key}")],
-            )
-            .await;
+            let urls = git(root, &["config", "--get-all", &format!("remote.{name}.{key}")]).await;
             remotes.extend(
                 urls.unwrap_or_default()
                     .lines()
@@ -754,14 +664,10 @@ async fn check_remote(root: &Path, reference: &PullRequestRef, head_sha: &str) -
         if !same(&owner, &repo) || head_sha.is_empty() {
             continue;
         }
-        let listed = git(root, &["ls-remote", "--refs", name, &head_ref])
-            .await
-            .unwrap_or_default();
+        let listed = git(root, &["ls-remote", "--refs", name, &head_ref]).await.unwrap_or_default();
         if listed.lines().any(|line| {
             let mut fields = line.split_whitespace();
-            fields
-                .next()
-                .is_some_and(|sha| sha.eq_ignore_ascii_case(head_sha))
+            fields.next().is_some_and(|sha| sha.eq_ignore_ascii_case(head_sha))
                 && fields.next() == Some(head_ref.as_str())
         }) {
             return Ok(());
@@ -813,11 +719,7 @@ async fn run_gh(
         .args(["api", "--hostname", "github.com"])
         .args(args)
         .current_dir(root)
-        .stdin(if input.is_some() {
-            Stdio::piped()
-        } else {
-            Stdio::null()
-        })
+        .stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     let (mut child, group) = process::spawn(&mut command).map_err(|error| match error.kind() {
@@ -885,11 +787,7 @@ mod tests {
 
     #[test]
     fn sections_are_named_like_codiff() {
-        let reference = PullRequestRef {
-            owner: "o".into(),
-            repo: "r".into(),
-            number: 7,
-        };
+        let reference = PullRequestRef { owner: "o".into(), repo: "r".into(), number: 7 };
         let file = serde_json::json!({ "filename": "a.rs", "status": "modified", "patch": "@@ -1 +1 @@\n-a\n+b" });
         let changed = changed_file(&reference, &file, &Chunks::new(Vec::new())).unwrap();
         assert_eq!(changed.sections[0].id, "a.rs:pull-request:7");
@@ -906,17 +804,12 @@ mod tests {
 
     #[test]
     fn a_binary_change_keeps_its_blobs() {
-        let reference = PullRequestRef {
-            owner: "o".into(),
-            repo: "r".into(),
-            number: 7,
-        };
+        let reference = PullRequestRef { owner: "o".into(), repo: "r".into(), number: 7 };
         // A binary change has no +++ or --- lines, and the files list has no patch for it.
         let diff = "diff --git a/logo.png b/logo.png\nindex 1111111..2222222 100644\nBinary files a/logo.png and b/logo.png differ\n";
         let file = serde_json::json!({ "filename": "logo.png", "status": "modified" });
-        let section = &changed_file(&reference, &file, &Chunks::new(split_diff(diff)))
-            .unwrap()
-            .sections[0];
+        let section =
+            &changed_file(&reference, &file, &Chunks::new(split_diff(diff))).unwrap().sections[0];
         assert!(section.binary);
         assert!(
             section
@@ -929,49 +822,25 @@ mod tests {
 
     #[test]
     fn a_mode_change_is_not_binary_and_keeps_codiffs_hunk_id() {
-        let reference = PullRequestRef {
-            owner: "o".into(),
-            repo: "r".into(),
-            number: 7,
-        };
+        let reference = PullRequestRef { owner: "o".into(), repo: "r".into(), number: 7 };
         let diff = "diff --git a/run.sh b/run.sh\nold mode 100644\nnew mode 100755\n";
         let file = serde_json::json!({ "filename": "run.sh", "status": "modified" });
         let changed = changed_file(&reference, &file, &Chunks::new(split_diff(diff))).unwrap();
         let section = &changed.sections[0];
-        assert!(
-            !section.binary && section.patch.contains("new mode 100755"),
-            "{section:?}"
-        );
+        assert!(!section.binary && section.patch.contains("new mode 100755"), "{section:?}");
         let hunks = crate::hunks::section_hunks(&changed, section);
         let ids: Vec<&str> = hunks.iter().map(|hunk| hunk.id.as_str()).collect();
-        assert_eq!(
-            ids,
-            ["run.sh:pull-request:7:h1"],
-            "one synthetic hunk, as Codiff has"
-        );
+        assert_eq!(ids, ["run.sh:pull-request:7:h1"], "one synthetic hunk, as Codiff has");
     }
 
     #[test]
     fn headers_with_quoted_paths_still_match() {
-        let reference = PullRequestRef {
-            owner: "o".into(),
-            repo: "r".into(),
-            number: 7,
-        };
+        let reference = PullRequestRef { owner: "o".into(), repo: "r".into(), number: 7 };
         for (name, header) in [
-            (
-                "quote\"run.sh",
-                r#"diff --git "a/quote\"run.sh" "b/quote\"run.sh""#,
-            ),
-            (
-                "café.sh",
-                r#"diff --git "a/caf\303\251.sh" "b/caf\303\251.sh""#,
-            ),
+            ("quote\"run.sh", r#"diff --git "a/quote\"run.sh" "b/quote\"run.sh""#),
+            ("café.sh", r#"diff --git "a/caf\303\251.sh" "b/caf\303\251.sh""#),
             ("café.sh", "diff --git a/café.sh b/café.sh"),
-            (
-                "tab\there.sh",
-                r#"diff --git "a/tab\there.sh" "b/tab\there.sh""#,
-            ),
+            ("tab\there.sh", r#"diff --git "a/tab\there.sh" "b/tab\there.sh""#),
         ] {
             let diff = format!("{header}\nold mode 100644\nnew mode 100755\n");
             let file = serde_json::json!({ "filename": name, "status": "modified" });
@@ -984,44 +853,30 @@ mod tests {
 
     #[test]
     fn a_rename_to_a_quoted_name_still_matches() {
-        let reference = PullRequestRef {
-            owner: "o".into(),
-            repo: "r".into(),
-            number: 7,
-        };
+        let reference = PullRequestRef { owner: "o".into(), repo: "r".into(), number: 7 };
         let diff = "diff --git a/old b/\"quote\\\"new\"\nsimilarity index 100%\nrename from old\nrename to \"quote\\\"new\"\n";
         let diff = diff.replace("b/\"quote", "\"b/quote");
         let file = serde_json::json!({ "filename": "quote\"new", "previous_filename": "old", "status": "renamed" });
-        let section = &changed_file(&reference, &file, &Chunks::new(split_diff(&diff)))
-            .unwrap()
-            .sections[0];
+        let section =
+            &changed_file(&reference, &file, &Chunks::new(split_diff(&diff))).unwrap().sections[0];
         assert!(!section.binary, "{diff}");
     }
 
     #[test]
     fn chunks_keep_trailing_whitespace() {
         let diff = "diff --git a/a.rs b/a.rs\n--- a/a.rs\n+++ b/a.rs\n@@ -1,2 +1,2 @@\n-before\n+after   \n \n";
-        assert!(
-            split_diff(diff)[0].1.ends_with("+after   \n \n"),
-            "{:?}",
-            split_diff(diff)[0].1
-        );
+        assert!(split_diff(diff)[0].1.ends_with("+after   \n \n"), "{:?}", split_diff(diff)[0].1);
     }
 
     #[test]
     fn a_type_change_keeps_its_last_block_as_codiff_does() {
-        let reference = PullRequestRef {
-            owner: "o".into(),
-            repo: "r".into(),
-            number: 7,
-        };
+        let reference = PullRequestRef { owner: "o".into(), repo: "r".into(), number: 7 };
         let diff = "diff --git a/link b/link\ndeleted file mode 100644\n--- a/link\n+++ /dev/null\n@@ -1 +0,0 @@\n-text\n\
             diff --git a/link b/link\nnew file mode 120000\n--- /dev/null\n+++ b/link\n@@ -0,0 +1 @@\n+target\n";
         let file = serde_json::json!({ "filename": "link", "status": "modified" });
-        let patch = &changed_file(&reference, &file, &Chunks::new(split_diff(diff)))
-            .unwrap()
-            .sections[0]
-            .patch;
+        let patch =
+            &changed_file(&reference, &file, &Chunks::new(split_diff(diff))).unwrap().sections[0]
+                .patch;
         assert!(
             patch.contains("new file mode 120000") && !patch.contains("deleted file mode"),
             "{patch}"
@@ -1047,40 +902,14 @@ mod tests {
             unsafe { std::env::remove_var(key) };
         }
         let git = |args: &[&str]| {
-            assert!(
-                Command::new("git")
-                    .arg("-C")
-                    .arg(root)
-                    .args(args)
-                    .status()
-                    .unwrap()
-                    .success()
-            )
+            assert!(Command::new("git").arg("-C").arg(root).args(args).status().unwrap().success())
         };
         git(&["init", "-q"]);
-        git(&[
-            "remote",
-            "add",
-            "origin",
-            "https://gitlab.com/company/mirror.git",
-        ]);
-        git(&[
-            "remote",
-            "set-url",
-            "--push",
-            "origin",
-            "https://github.com/owner/project.git",
-        ]);
-        let reference = PullRequestRef {
-            owner: "owner".into(),
-            repo: "project".into(),
-            number: 3,
-        };
+        git(&["remote", "add", "origin", "https://gitlab.com/company/mirror.git"]);
+        git(&["remote", "set-url", "--push", "origin", "https://github.com/owner/project.git"]);
+        let reference = PullRequestRef { owner: "owner".into(), repo: "project".into(), number: 3 };
         check_remote(root, &reference, "").await.unwrap();
-        let other = PullRequestRef {
-            owner: "someone".into(),
-            ..reference
-        };
+        let other = PullRequestRef { owner: "someone".into(), ..reference };
         assert!(check_remote(root, &other, "").await.is_err());
     }
 
@@ -1096,10 +925,8 @@ mod tests {
             comment(6, Some(5))
         ]]);
         let resolved: BTreeSet<u64> = [1, 101].into_iter().collect();
-        let ids: Vec<u64> = unresolved_comments(&pages, &resolved)
-            .iter()
-            .map(|comment| comment.id)
-            .collect();
+        let ids: Vec<u64> =
+            unresolved_comments(&pages, &resolved).iter().map(|comment| comment.id).collect();
         assert_eq!(ids, [5, 6]);
     }
 
@@ -1116,11 +943,7 @@ mod tests {
             comment_payload(&comment),
             serde_json::json!({ "body": "Why?", "line": 9, "path": "a.rs", "side": "RIGHT", "start_line": 7, "start_side": "LEFT" })
         );
-        let one_line = NewComment {
-            start: Some((9, false)),
-            old_side: true,
-            ..comment.clone()
-        };
+        let one_line = NewComment { start: Some((9, false)), old_side: true, ..comment.clone() };
         assert_eq!(comment_payload(&one_line)["side"], "LEFT");
         assert!(
             comment_payload(&one_line).get("start_line").is_none(),
@@ -1132,12 +955,8 @@ mod tests {
             review,
             serde_json::json!({ "body": "Requesting changes.", "comments": [], "event": "REQUEST_CHANGES" })
         );
-        let review = review_payload(
-            ReviewEvent::Approve,
-            " Nice ",
-            std::slice::from_ref(&comment),
-        )
-        .unwrap();
+        let review =
+            review_payload(ReviewEvent::Approve, " Nice ", std::slice::from_ref(&comment)).unwrap();
         assert_eq!(review["body"], "Nice");
         assert_eq!(review["comments"][0]["start_line"], 7);
         assert!(review_payload(ReviewEvent::Comment, "", &[]).is_err());
@@ -1149,18 +968,9 @@ mod tests {
             repository_path("git@github-work:Owner/Repo.git"),
             Some(("Owner".into(), "Repo".into()))
         );
-        assert_eq!(
-            repository_path("ssh://git@host:22/o/r"),
-            Some(("o".into(), "r".into()))
-        );
-        assert_eq!(
-            github_repository("https://github.com/o/r.git"),
-            Some(("o".into(), "r".into()))
-        );
-        assert_eq!(
-            github_repository("git@github.com:o/r.git"),
-            Some(("o".into(), "r".into()))
-        );
+        assert_eq!(repository_path("ssh://git@host:22/o/r"), Some(("o".into(), "r".into())));
+        assert_eq!(github_repository("https://github.com/o/r.git"), Some(("o".into(), "r".into())));
+        assert_eq!(github_repository("git@github.com:o/r.git"), Some(("o".into(), "r".into())));
         assert_eq!(github_repository("git@gitlab.com:o/r.git"), None);
     }
 
@@ -1174,11 +984,8 @@ mod tests {
             format!("#!/bin/sh\necho $$ > '{}'\nexec sleep 30\n", pid.display()),
         )
         .unwrap();
-        std::fs::set_permissions(
-            &program,
-            std::os::unix::fs::PermissionsExt::from_mode(0o755),
-        )
-        .unwrap();
+        std::fs::set_permissions(&program, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+            .unwrap();
         let started = Instant::now();
         let error = run_gh(
             program.to_str().unwrap(),
@@ -1190,16 +997,10 @@ mod tests {
         .await
         .unwrap_err();
         assert!(started.elapsed() < Duration::from_secs(10));
-        assert!(
-            error.to_string().contains("took longer than 1 seconds"),
-            "{error}"
-        );
+        assert!(error.to_string().contains("took longer than 1 seconds"), "{error}");
         // It doesn't run on.
         let pid = std::fs::read_to_string(pid).unwrap();
-        let alive = Command::new("kill")
-            .args(["-0", pid.trim()])
-            .status()
-            .unwrap();
+        let alive = Command::new("kill").args(["-0", pid.trim()]).status().unwrap();
         assert!(!alive.success());
     }
 
@@ -1211,17 +1012,11 @@ mod tests {
         // A wrapper that runs the request without exec, as a script around gh may.
         std::fs::write(
             &program,
-            format!(
-                "#!/bin/sh\nsleep 30 &\necho $! > '{}'\nwait\n",
-                pid.display()
-            ),
+            format!("#!/bin/sh\nsleep 30 &\necho $! > '{}'\nwait\n", pid.display()),
         )
         .unwrap();
-        std::fs::set_permissions(
-            &program,
-            std::os::unix::fs::PermissionsExt::from_mode(0o755),
-        )
-        .unwrap();
+        std::fs::set_permissions(&program, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+            .unwrap();
         let error = run_gh(
             program.to_str().unwrap(),
             directory.path(),
@@ -1235,14 +1030,8 @@ mod tests {
         let pid = std::fs::read_to_string(pid).unwrap();
         // The request it started is gone too, after a moment for the signal.
         std::thread::sleep(Duration::from_millis(200));
-        let alive = Command::new("kill")
-            .args(["-0", pid.trim()])
-            .status()
-            .unwrap();
-        assert!(
-            !alive.success(),
-            "the request the wrapper started still runs"
-        );
+        let alive = Command::new("kill").args(["-0", pid.trim()]).status().unwrap();
+        assert!(!alive.success(), "the request the wrapper started still runs");
     }
 
     #[test]
@@ -1259,11 +1048,7 @@ mod tests {
 
     #[test]
     fn a_quoted_link_replaced_by_a_binary_file_keeps_its_last_chunk() {
-        let reference = PullRequestRef {
-            owner: "o".into(),
-            repo: "r".into(),
-            number: 7,
-        };
+        let reference = PullRequestRef { owner: "o".into(), repo: "r".into(), number: 7 };
         // The link's deletion names its path, and the binary file after it doesn't.
         let header = "diff --git \"a/quo\\\"te\" \"b/quo\\\"te\"\n";
         let diff = format!(
@@ -1281,11 +1066,8 @@ mod tests {
         let program = directory.path().join("gh");
         // A process left behind holds gh's output open, as a helper gh starts may.
         std::fs::write(&program, "#!/bin/sh\nsleep 30 &\necho '{}'\n").unwrap();
-        std::fs::set_permissions(
-            &program,
-            std::os::unix::fs::PermissionsExt::from_mode(0o755),
-        )
-        .unwrap();
+        std::fs::set_permissions(&program, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+            .unwrap();
         let started = Instant::now();
         let output = run_gh(
             program.to_str().unwrap(),
@@ -1297,11 +1079,7 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(output, b"{}\n");
-        assert!(
-            started.elapsed() < Duration::from_secs(2),
-            "{:?}",
-            started.elapsed()
-        );
+        assert!(started.elapsed() < Duration::from_secs(2), "{:?}", started.elapsed());
     }
 
     #[tokio::test]
@@ -1312,17 +1090,11 @@ mod tests {
         // A wrapper that runs the request without exec, as a script around gh may.
         std::fs::write(
             &program,
-            format!(
-                "#!/bin/sh\nsleep 30 &\necho $! > '{}'\nwait\n",
-                pid.display()
-            ),
+            format!("#!/bin/sh\nsleep 30 &\necho $! > '{}'\nwait\n", pid.display()),
         )
         .unwrap();
-        std::fs::set_permissions(
-            &program,
-            std::os::unix::fs::PermissionsExt::from_mode(0o755),
-        )
-        .unwrap();
+        std::fs::set_permissions(&program, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+            .unwrap();
         // Dropped before gh answers, as when another part of a review fails first.
         let reading = run_gh(
             program.to_str().unwrap(),
@@ -1331,20 +1103,10 @@ mod tests {
             None,
             Duration::from_secs(60),
         );
-        assert!(
-            tokio::time::timeout(Duration::from_millis(500), reading)
-                .await
-                .is_err()
-        );
+        assert!(tokio::time::timeout(Duration::from_millis(500), reading).await.is_err());
         let pid = std::fs::read_to_string(pid).unwrap();
         std::thread::sleep(Duration::from_millis(200));
-        let alive = Command::new("kill")
-            .args(["-0", pid.trim()])
-            .status()
-            .unwrap();
-        assert!(
-            !alive.success(),
-            "the request the wrapper started still runs"
-        );
+        let alive = Command::new("kill").args(["-0", pid.trim()]).status().unwrap();
+        assert!(!alive.success(), "the request the wrapper started still runs");
     }
 }

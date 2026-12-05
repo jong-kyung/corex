@@ -52,10 +52,7 @@ impl Server {
     }
 
     pub fn serve(&self, path: &str, body: impl Into<Vec<u8>>) {
-        self.files
-            .lock()
-            .unwrap()
-            .insert(path.to_owned(), body.into());
+        self.files.lock().unwrap().insert(path.to_owned(), body.into());
     }
 }
 
@@ -86,11 +83,8 @@ pub fn serve_release_reporting(
     let dir = tempfile::TempDir::new().unwrap();
     let rexview = dir.path().join("rexview");
     std::fs::write(&rexview, format!("#!/bin/sh\necho rexview {reports}\n")).unwrap();
-    std::fs::set_permissions(
-        &rexview,
-        std::os::unix::fs::PermissionsExt::from_mode(0o755),
-    )
-    .unwrap();
+    std::fs::set_permissions(&rexview, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+        .unwrap();
     let packed = std::process::Command::new("tar")
         .args(["-czf", "archive.tar.gz", "rexview"])
         .current_dir(dir.path())

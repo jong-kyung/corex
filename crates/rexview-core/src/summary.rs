@@ -103,15 +103,8 @@ pub fn category(path: &str) -> Category {
 /// Added and deleted lines across every section of a file.
 pub fn line_count(file: &ChangedFile) -> LineCount {
     let mut count = LineCount::default();
-    for hunk in file
-        .sections
-        .iter()
-        .flat_map(|section| section_hunks(file, section))
-    {
-        count += LineCount {
-            added: hunk.added,
-            deleted: hunk.deleted,
-        };
+    for hunk in file.sections.iter().flat_map(|section| section_hunks(file, section)) {
+        count += LineCount { added: hunk.added, deleted: hunk.deleted };
     }
     count
 }

@@ -14,10 +14,7 @@ fn review() -> Repo {
     repo.write("c.txt", "c\n");
     repo.write("Cargo.lock", "version = 1\n");
     repo.commit_all("base");
-    repo.write(
-        "a.txt",
-        replace_line(&replace_line(&lines(40), 2, "top"), 38, "bottom"),
-    );
+    repo.write("a.txt", replace_line(&replace_line(&lines(40), 2, "top"), 38, "bottom"));
     repo.write("b.txt", "b2\n");
     repo.write("c.txt", "c2\n");
     repo.write("Cargo.lock", "version = 2\n");
@@ -34,11 +31,7 @@ fn rexview(repo: &Repo, args: &[&str]) -> (bool, String, String) {
         .output()
         .unwrap();
     let text = |bytes: Vec<u8>| String::from_utf8(bytes).unwrap();
-    (
-        output.status.success(),
-        text(output.stdout),
-        text(output.stderr),
-    )
+    (output.status.success(), text(output.stdout), text(output.stderr))
 }
 
 #[test]
@@ -106,22 +99,12 @@ fn an_empty_diff_says_where_the_walkthroughs_changes_went() {
     repo.git(&["checkout", "--", "."]);
     std::fs::write(&file, document("a.txt:unstaged:h1", "2999-01-01T00:00:00Z")).unwrap();
     let (_, _, stderr) = rexview(&repo, &["--walkthrough-file", path]);
-    assert!(
-        stderr.contains("they appear to have been stashed or reverted"),
-        "{stderr}"
-    );
+    assert!(stderr.contains("they appear to have been stashed or reverted"), "{stderr}");
 
     // Never committed at all.
-    std::fs::write(
-        &file,
-        document("new.txt:unstaged:h1", "2999-01-01T00:00:00Z"),
-    )
-    .unwrap();
+    std::fs::write(&file, document("new.txt:unstaged:h1", "2999-01-01T00:00:00Z")).unwrap();
     let (_, _, stderr) = rexview(&repo, &["--walkthrough-file", path]);
-    assert!(
-        stderr.contains("they appear to have been reverted or discarded"),
-        "{stderr}"
-    );
+    assert!(stderr.contains("they appear to have been reverted or discarded"), "{stderr}");
 }
 
 #[test]
@@ -160,12 +143,7 @@ fn the_guide_ends_with_the_schema_of_the_files_rexview_reads() {
     let (ok, guide, _) = rexview(&repo, &["--walkthrough-guide"]);
     assert!(ok);
     assert!(guide.contains("--check"));
-    let schema = guide
-        .split("```json\n")
-        .nth(1)
-        .unwrap()
-        .trim_end()
-        .trim_end_matches("```");
+    let schema = guide.split("```json\n").nth(1).unwrap().trim_end().trim_end_matches("```");
     let schema: serde_json::Value = serde_json::from_str(schema).unwrap();
     assert!(schema["properties"].get("commit").is_none());
     // The limits and choices are the ones an agent asked by rexview gets.
@@ -183,11 +161,7 @@ fn the_guide_ends_with_the_schema_of_the_files_rexview_reads() {
         format!("{stop}/hunkIds"),
     ] {
         assert!(answer.pointer(&pointer).is_some(), "{pointer}");
-        assert_eq!(
-            schema.pointer(&pointer),
-            answer.pointer(&pointer),
-            "{pointer}"
-        );
+        assert_eq!(schema.pointer(&pointer), answer.pointer(&pointer), "{pointer}");
     }
 
     let (ok, _, stderr) = rexview(&repo, &["--walkthrough-guide", "HEAD"]);

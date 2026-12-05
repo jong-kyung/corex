@@ -19,14 +19,7 @@ pub async fn signature(root: &Path) -> Result<u64> {
     // Polling must not take `index.lock`, or a Git command the user runs meanwhile fails.
     let status = git_bytes(
         root,
-        &[
-            "--no-optional-locks",
-            "status",
-            "--porcelain=v2",
-            "--branch",
-            "-z",
-            "-uall",
-        ],
+        &["--no-optional-locks", "status", "--porcelain=v2", "--branch", "-z", "-uall"],
         None,
     )
     .await?;
@@ -75,10 +68,7 @@ pub async fn signature(root: &Path) -> Result<u64> {
     // now, so a second commit inside it would go unnoticed.
     for path in submodules {
         let full = root.join(String::from_utf8_lossy(&path).as_ref());
-        git_bytes(&full, &["rev-parse", "HEAD"], None)
-            .await
-            .unwrap_or_default()
-            .hash(&mut hasher);
+        git_bytes(&full, &["rev-parse", "HEAD"], None).await.unwrap_or_default().hash(&mut hasher);
     }
     Ok(hasher.finish())
 }

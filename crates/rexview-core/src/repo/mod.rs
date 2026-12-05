@@ -114,11 +114,7 @@ pub async fn read_state(
             generated::annotate(&root, files, Some(&comparison.new_ref)).await
         }
     };
-    Ok(ReviewState {
-        root,
-        files,
-        pull_request,
-    })
+    Ok(ReviewState { root, files, pull_request })
 }
 
 /// Like [`read_state`], but an implicit source reviews local changes when there are
@@ -132,10 +128,7 @@ pub async fn read_walkthrough_state(
         return Ok((read_state(repo, source, options).await?, source.cloned()));
     }
     let root = repo_root(repo).await?;
-    if !git(&root, &["status", "--porcelain=v1", "-z", "-uall"])
-        .await?
-        .is_empty()
-    {
+    if !git(&root, &["status", "--porcelain=v1", "-z", "-uall"]).await?.is_empty() {
         return Ok((read_state(&root, None, options).await?, None));
     }
     match git(&root, &["rev-parse", "--verify", "HEAD^{commit}"]).await {
@@ -143,14 +136,7 @@ pub async fn read_walkthrough_state(
             let head = Source::Commit(head.trim().to_owned());
             Ok((read_state(&root, Some(&head), options).await?, Some(head)))
         }
-        Err(_) => Ok((
-            ReviewState {
-                pull_request: None,
-                root,
-                files: Vec::new(),
-            },
-            None,
-        )),
+        Err(_) => Ok((ReviewState { pull_request: None, root, files: Vec::new() }, None)),
     }
 }
 
@@ -162,10 +148,8 @@ async fn repo_root(repo: &Path) -> Result<PathBuf> {
 
 /// Joins branch commit sections and local sections per path, branch sections first.
 fn merge_files(branch: Vec<ChangedFile>, local: Vec<ChangedFile>) -> Vec<ChangedFile> {
-    let mut local: HashMap<String, ChangedFile> = local
-        .into_iter()
-        .map(|file| (file.path.clone(), file))
-        .collect();
+    let mut local: HashMap<String, ChangedFile> =
+        local.into_iter().map(|file| (file.path.clone(), file)).collect();
     let mut files: Vec<ChangedFile> = branch
         .into_iter()
         .map(|mut file| {
@@ -201,13 +185,8 @@ pub fn file_sort(left: &str, right: &str) -> Ordering {
 
 /// Flags for every patch command. User config can turn on color or change the `a/` and `b/`
 /// prefixes, and the patch parser relies on neither.
-const PATCH_FLAGS: [&str; 5] = [
-    "--patch",
-    "--no-ext-diff",
-    "--no-color",
-    "--src-prefix=a/",
-    "--dst-prefix=b/",
-];
+const PATCH_FLAGS: [&str; 5] =
+    ["--patch", "--no-ext-diff", "--no-color", "--src-prefix=a/", "--dst-prefix=b/"];
 
 const EAGER_TEXT_FILE_LIMIT: u64 = 1024 * 1024;
 const MANUAL_TEXT_FILE_LIMIT: u64 = 2 * 1024 * 1024;
@@ -244,12 +223,9 @@ impl Content {
     fn classify(bytes: &[u8]) -> Self {
         match bytes.contains(&0) {
             true => Self::unavailable(LoadState::Binary, "Binary file changed.".into(), true),
-            false => Self {
-                binary: false,
-                load_state: LoadState::Ready,
-                summary: None,
-                text: None,
-            },
+            false => {
+                Self { binary: false, load_state: LoadState::Ready, summary: None, text: None }
+            }
         }
     }
 
@@ -267,27 +243,18 @@ impl Content {
 
     fn large(size: u64, subject: &str) -> Self {
         if size > MANUAL_TEXT_FILE_LIMIT {
-            let reason = format!(
-                "{subject} is {}, so rexview skipped rendering it.",
-                format_bytes(size)
-            );
+            let reason =
+                format!("{subject} is {}, so rexview skipped rendering it.", format_bytes(size));
             Self::unavailable(LoadState::TooLarge, reason, false)
         } else {
-            let reason = format!(
-                "{subject} is {} and will be loaded on demand.",
-                format_bytes(size)
-            );
+            let reason =
+                format!("{subject} is {} and will be loaded on demand.", format_bytes(size));
             Self::unavailable(LoadState::Deferred, reason, false)
         }
     }
 
     fn unavailable(load_state: LoadState, reason: String, binary: bool) -> Self {
-        Self {
-            binary,
-            load_state,
-            summary: Some(reason),
-            text: None,
-        }
+        Self { binary, load_state, summary: Some(reason), text: None }
     }
 
     /// Combines both sides of a file into one load state, binary first.
@@ -295,10 +262,7 @@ impl Content {
         if sides.iter().any(|side| side.binary) {
             return (true, LoadState::Binary, Some("Binary file changed.".into()));
         }
-        match sides
-            .iter()
-            .find(|side| side.load_state != LoadState::Ready)
-        {
+        match sides.iter().find(|side| side.load_state != LoadState::Ready) {
             Some(side) => (false, side.load_state, side.summary.clone()),
             None => (false, LoadState::Ready, None),
         }
@@ -369,9 +333,7 @@ fn new_path_from_patch(patch: &str) -> Option<String> {
     let mut lines = patch.lines();
     let header = lines.next()?.strip_prefix("diff --git ")?;
     for line in lines.take_while(|line| !line.starts_with("@@")) {
-        let renamed = line
-            .strip_prefix("rename to ")
-            .or_else(|| line.strip_prefix("copy to "));
+        let renamed = line.strip_prefix("rename to ").or_else(|| line.strip_prefix("copy to "));
         if let Some(path) = renamed {
             return Some(match path.starts_with('"') {
                 true => unquote_c_style(path)?.0,
@@ -407,12 +369,7 @@ fn new_path_from_quoted_header(mut rest: &str) -> Option<String> {
         }
     }
     let path = paths.get(1)?;
-    Some(
-        path.strip_prefix("a/")
-            .or_else(|| path.strip_prefix("b/"))
-            .unwrap_or(path)
-            .to_owned(),
-    )
+    Some(path.strip_prefix("a/").or_else(|| path.strip_prefix("b/")).unwrap_or(path).to_owned())
 }
 
 /// Decodes a Git C-style quoted path at the start of `value` and returns it with the rest.
@@ -423,10 +380,7 @@ fn unquote_c_style(value: &str) -> Option<(String, &str)> {
     while index < bytes.len() {
         match bytes[index] {
             b'"' => {
-                return Some((
-                    String::from_utf8_lossy(&decoded).into_owned(),
-                    &value[index + 1..],
-                ));
+                return Some((String::from_utf8_lossy(&decoded).into_owned(), &value[index + 1..]));
             }
             b'\\' => {
                 let escaped = *bytes.get(index + 1)?;
@@ -463,14 +417,8 @@ mod tests {
     #[test]
     fn reads_new_paths_with_spaces_quotes_and_renames() {
         let path = |patch: &str| new_path_from_patch(patch);
-        assert_eq!(
-            path("diff --git a/src/a.rs b/src/a.rs\n").as_deref(),
-            Some("src/a.rs")
-        );
-        assert_eq!(
-            path("diff --git a/x b b/x b\n--- a/x b\t\n").as_deref(),
-            Some("x b")
-        );
+        assert_eq!(path("diff --git a/src/a.rs b/src/a.rs\n").as_deref(), Some("src/a.rs"));
+        assert_eq!(path("diff --git a/x b b/x b\n--- a/x b\t\n").as_deref(), Some("x b"));
         assert_eq!(
             path("diff --git a/a b b/c d\nsimilarity index 90%\nrename from a b\nrename to c d\n@@ -1 +1 @@\n")
                 .as_deref(),
@@ -480,20 +428,13 @@ mod tests {
             path(r#"diff --git "a/caf\303\251.txt" "b/caf\303\251.txt""#).as_deref(),
             Some("café.txt")
         );
-        assert_eq!(
-            path(r#"diff --git a/x "b/tab\there""#).as_deref(),
-            Some("tab\there")
-        );
+        assert_eq!(path(r#"diff --git a/x "b/tab\there""#).as_deref(), Some("tab\there"));
     }
 
     #[test]
     fn detects_only_git_binary_diagnostics() {
-        assert!(is_binary_patch(
-            "diff --git a/x b/x\nBinary files a/x and b/x differ\n"
-        ));
-        assert!(!is_binary_patch(
-            "@@ -1 +1 @@\n+Binary files a/foo and b/foo differ\n"
-        ));
+        assert!(is_binary_patch("diff --git a/x b/x\nBinary files a/x and b/x differ\n"));
+        assert!(!is_binary_patch("@@ -1 +1 @@\n+Binary files a/foo and b/foo differ\n"));
     }
 
     #[test]

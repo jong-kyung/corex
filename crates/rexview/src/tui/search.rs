@@ -32,9 +32,7 @@ impl Search {
 
     /// The query as it matches: without the spaces around it, and in lowercase.
     pub fn needle(&self) -> Vec<char> {
-        lowercase(self.query.trim())
-            .map(|(_, letter)| letter)
-            .collect()
+        lowercase(self.query.trim()).map(|(_, letter)| letter).collect()
     }
 
     /// Finds the matches in the rows on screen, keeping the current one in range. A line
@@ -60,9 +58,8 @@ impl Search {
                     Row::Prose(text) => take(&text.replace('`', ""), false),
                     Row::Line(line) => take(&line.line.text, line.line.kind == LineKind::Deleted),
                     Row::Pair(old, new) => {
-                        if let Some(old) = old
-                            .as_ref()
-                            .filter(|old| old.line.kind == LineKind::Deleted)
+                        if let Some(old) =
+                            old.as_ref().filter(|old| old.line.kind == LineKind::Deleted)
                         {
                             take(&old.line.text, true);
                         }
@@ -93,10 +90,7 @@ pub fn in_file(needle: &[char], file: &ChangedFile, code: &[Vec<Hunk>]) -> bool 
 }
 
 pub fn in_hunks<'a>(needle: &[char], hunks: impl IntoIterator<Item = &'a Hunk>) -> bool {
-    hunks
-        .into_iter()
-        .flat_map(|hunk| &hunk.lines)
-        .any(|line| contains(&line.line.text, needle))
+    hunks.into_iter().flat_map(|hunk| &hunk.lines).any(|line| contains(&line.line.text, needle))
 }
 
 fn contains(text: &str, needle: &[char]) -> bool {
@@ -110,8 +104,7 @@ fn contains(text: &str, needle: &[char]) -> bool {
 }
 
 fn lowercase(text: &str) -> impl Iterator<Item = (usize, char)> + '_ {
-    text.char_indices()
-        .map(|(at, letter)| (at, letter.to_lowercase().next().unwrap_or(letter)))
+    text.char_indices().map(|(at, letter)| (at, letter.to_lowercase().next().unwrap_or(letter)))
 }
 
 fn find(text: &str, needle: &[char]) -> Vec<Range<usize>> {
@@ -122,14 +115,8 @@ fn find(text: &str, needle: &[char]) -> Vec<Range<usize>> {
     let mut found = Vec::new();
     let mut at = 0;
     while at + needle.len() <= letters.len() {
-        if letters[at..at + needle.len()]
-            .iter()
-            .map(|(_, letter)| letter)
-            .eq(needle)
-        {
-            let end = letters
-                .get(at + needle.len())
-                .map_or(text.len(), |(end, _)| *end);
+        if letters[at..at + needle.len()].iter().map(|(_, letter)| letter).eq(needle) {
+            let end = letters.get(at + needle.len()).map_or(text.len(), |(end, _)| *end);
             found.push(letters[at].0..end);
             at += needle.len();
         } else {
@@ -147,10 +134,7 @@ mod tests {
     fn finds_every_match_ignoring_case_by_where_it_is() {
         let at = |text: &str, needle: &str| -> Vec<(usize, usize)> {
             let needle: Vec<char> = needle.chars().collect();
-            find(text, &needle)
-                .into_iter()
-                .map(|range| (range.start, range.end))
-                .collect()
+            find(text, &needle).into_iter().map(|range| (range.start, range.end)).collect()
         };
         assert_eq!(at("xAbabab", "ab"), [(1, 3), (3, 5), (5, 7)]);
         assert_eq!(at("éAB", "ab"), [(2, 4)], "by byte, after a letter of two");
@@ -158,6 +142,6 @@ mod tests {
         assert!(at("abc", "").is_empty());
         // A letter whose lowercase is two letters stays one, so ranges stay on the text.
         assert_eq!(at("İx", "i"), [(0, 2)]);
-        assert!(contains("xAbab", &['a', 'b']) && !contains("ba", &['a', 'b']));
+        assert!(contains("xAbab", &['a', 'b']) && !contains("bca", &['a', 'b']));
     }
 }

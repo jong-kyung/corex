@@ -13,11 +13,7 @@ pub enum Source {
     /// A single commit against its first parent.
     Commit(String),
     /// `base..head`, or `base...head` when `symmetric` diffs from the merge base.
-    Range {
-        base: String,
-        head: String,
-        symmetric: bool,
-    },
+    Range { base: String, head: String, symmetric: bool },
     /// The current branch against its merge base with `ref`, plus local changes.
     Branch(String),
     /// A GitHub pull request, read with `gh`.
@@ -34,10 +30,7 @@ pub struct PullRequestRef {
 
 impl PullRequestRef {
     pub fn url(&self) -> String {
-        format!(
-            "https://github.com/{}/{}/pull/{}",
-            self.owner, self.repo, self.number
-        )
+        format!("https://github.com/{}/{}/pull/{}", self.owner, self.repo, self.number)
     }
 }
 
@@ -129,11 +122,7 @@ pub async fn parse_target(args: &[String], cwd: &Path) -> Result<Target> {
         Some((_, (base, head, symmetric)))
             if is_commit_ref(&repo, &base).await && is_commit_ref(&repo, &head).await =>
         {
-            Some(Source::Range {
-                base,
-                head,
-                symmetric,
-            })
+            Some(Source::Range { base, head, symmetric })
         }
         // A directory can look like a range, such as `v1..v2`.
         Some((arg, _)) if requested_path.is_none() && cwd.join(arg).exists() => {
@@ -188,10 +177,7 @@ fn pull_request_number_in(arg: &str) -> Option<u32> {
 /// angle brackets of a Markdown link. GitLab merge requests are refused.
 pub fn parse_review_url(arg: &str) -> Result<Option<PullRequestRef>> {
     let text = arg.trim();
-    let text = text
-        .strip_prefix('<')
-        .and_then(|text| text.strip_suffix('>'))
-        .unwrap_or(text);
+    let text = text.strip_prefix('<').and_then(|text| text.strip_suffix('>')).unwrap_or(text);
     let rest = match text.split_once("://") {
         Some((scheme, rest))
             if scheme.eq_ignore_ascii_case("https") || scheme.eq_ignore_ascii_case("http") =>
@@ -235,9 +221,7 @@ pub fn parse_review_url(arg: &str) -> Result<Option<PullRequestRef>> {
 /// the GitHub CLI picks it: upstream, then github, then origin, then any other, so a
 /// fork's clone finds its upstream's pull requests.
 async fn resolve_pull_request(repo: &Path, number: u32) -> Result<PullRequestRef> {
-    let remotes = crate::git::git(repo, &["remote", "-v"])
-        .await
-        .unwrap_or_default();
+    let remotes = crate::git::git(repo, &["remote", "-v"]).await.unwrap_or_default();
     let mut candidates: Vec<((u8, bool), String, String)> = Vec::new();
     for line in remotes.lines() {
         let mut fields = line.split_whitespace();
@@ -258,11 +242,7 @@ async fn resolve_pull_request(repo: &Path, number: u32) -> Result<PullRequestRef
             "could not resolve PR #{number} from this repository's GitHub remotes; pass the pull request's URL"
         );
     };
-    Ok(PullRequestRef {
-        owner,
-        repo: repo_name,
-        number,
-    })
+    Ok(PullRequestRef { owner, repo: repo_name, number })
 }
 
 /// How early a remote comes when picking one, as the GitHub CLI picks it.
@@ -309,11 +289,7 @@ fn parse_range(arg: &str) -> Option<(String, String, bool)> {
         return None;
     }
     let captures = RANGE.captures(arg)?;
-    Some((
-        captures[1].to_owned(),
-        captures[3].to_owned(),
-        &captures[2] == "...",
-    ))
+    Some((captures[1].to_owned(), captures[3].to_owned(), &captures[2] == "..."))
 }
 
 fn looks_like_commit_ref(arg: &str, cwd: &Path) -> bool {
@@ -324,25 +300,14 @@ fn looks_like_commit_ref(arg: &str, cwd: &Path) -> bool {
 }
 
 async fn is_commit_ref(repo: &Path, reference: &str) -> bool {
-    git_ok(
-        repo,
-        &["rev-parse", "--verify", &format!("{reference}^{{commit}}")],
-    )
-    .await
+    git_ok(repo, &["rev-parse", "--verify", &format!("{reference}^{{commit}}")]).await
 }
 
 async fn is_branch_ref(repo: &Path, reference: &str) -> bool {
     for prefix in ["refs/heads/", "refs/remotes/"] {
-        let found = git_ok(
-            repo,
-            &[
-                "show-ref",
-                "--verify",
-                "--quiet",
-                &format!("{prefix}{reference}"),
-            ],
-        )
-        .await;
+        let found =
+            git_ok(repo, &["show-ref", "--verify", "--quiet", &format!("{prefix}{reference}")])
+                .await;
         if found {
             return true;
         }

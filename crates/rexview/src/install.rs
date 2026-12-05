@@ -38,15 +38,11 @@ fn skill_text(in_rex: bool) -> String {
             SKILL_OPEN,
         ),
     };
-    SKILL
-        .replace("{description}", description)
-        .replace("{open}", open)
+    SKILL.replace("{description}", description).replace("{open}", open)
 }
 
 fn is_our_skill(text: &str) -> bool {
-    [SKILL_MARK, BETA4_SKILL_MARK]
-        .iter()
-        .any(|mark| text.contains(mark))
+    [SKILL_MARK, BETA4_SKILL_MARK].iter().any(|mark| text.contains(mark))
 }
 
 fn installed_in_rex() -> Result<bool> {
@@ -141,10 +137,7 @@ pub fn write(path: &Path, text: &str) -> Result<()> {
     let permissions = std::fs::metadata(path)
         .map(|metadata| metadata.permissions())
         .unwrap_or_else(|_| std::os::unix::fs::PermissionsExt::from_mode(0o644));
-    staged
-        .as_file()
-        .set_permissions(permissions)
-        .with_context(failed)?;
+    staged.as_file().set_permissions(permissions).with_context(failed)?;
     staged.persist(path).with_context(failed)?;
     Ok(())
 }
@@ -204,10 +197,7 @@ pub fn install() -> Result<()> {
     let bin = invoked_path()?;
     let init = init_path()?;
     // Everything is checked before anything is written.
-    if init
-        .file_name()
-        .is_some_and(|name| name == SETTINGS || name == ACTION)
-    {
+    if init.file_name().is_some_and(|name| name == SETTINGS || name == ACTION) {
         bail!(
             "REX_CONFIG names {}, which rexview install writes itself. Point REX_CONFIG at Rex's own configuration file.",
             init.display()
@@ -240,10 +230,7 @@ pub fn install() -> Result<()> {
         .with_context(|| format!("Could not create {}", directory.display()))?;
 
     let header = format!("{ACTION_MARK} Do not edit it. Your settings are in rexview.lua.\n");
-    let code = format!(
-        "{header}local BIN = {}\n{ACTION_LUA}",
-        quote(&bin.to_string_lossy())
-    );
+    let code = format!("{header}local BIN = {}\n{ACTION_LUA}", quote(&bin.to_string_lossy()));
     write(&action, &code)?;
     println!("wrote {}", action.display());
 
@@ -328,12 +315,7 @@ fn install_skills(in_rex: bool) -> Result<()> {
     };
     let skill = directory.join("SKILL.md");
     let text = read(&skill)?;
-    let names = and_list(
-        &installed
-            .iter()
-            .map(|agent| agent.label())
-            .collect::<Vec<_>>(),
-    );
+    let names = and_list(&installed.iter().map(|agent| agent.label()).collect::<Vec<_>>());
     if is_our_skill(&text) {
         update_skill(&skill, &text, in_rex)?;
         println!("updated the rexview skill in {}", skill.display());
@@ -349,10 +331,7 @@ fn install_skills(in_rex: bool) -> Result<()> {
         let question = format!(
             "Add the rexview skill for {names}, which writes their walkthroughs for rexview? [Y/n] "
         );
-        if !matches!(
-            ask(&question)?.as_deref(),
-            Some("" | "y" | "Y" | "yes" | "Yes")
-        ) {
+        if !matches!(ask(&question)?.as_deref(), Some("" | "y" | "Y" | "yes" | "Yes")) {
             println!("left {names} without the rexview skill");
             return Ok(());
         }
@@ -411,13 +390,8 @@ fn link_for_claude(link: &Path, directory: &Path) -> Result<()> {
         std::fs::create_dir_all(parent)
             .with_context(|| format!("Could not create {}", parent.display()))?;
     }
-    std::os::unix::fs::symlink(directory, link).with_context(|| {
-        format!(
-            "Could not link {} to {}",
-            link.display(),
-            directory.display()
-        )
-    })?;
+    std::os::unix::fs::symlink(directory, link)
+        .with_context(|| format!("Could not link {} to {}", link.display(), directory.display()))?;
     println!("linked {} to the skill for Claude Code", link.display());
     Ok(())
 }
@@ -479,8 +453,7 @@ fn remove_from_rex(init: &Path) -> Result<Vec<PathBuf>> {
 /// Whether `path` is a build of rexview, in a profile directory of Cargo's, such as
 /// `target/debug`, which Cargo marks with a lock file whatever the directory is called.
 fn is_build(path: &Path) -> bool {
-    path.parent()
-        .is_some_and(|profile| profile.join(".cargo-lock").exists())
+    path.parent().is_some_and(|profile| profile.join(".cargo-lock").exists())
 }
 
 /// The command that removes rexview when Homebrew installed it, which keeps its files in
@@ -516,11 +489,7 @@ pub fn running() -> Result<Running> {
     } else {
         Origin::Direct
     };
-    Ok(Running {
-        invoked,
-        file,
-        origin,
-    })
+    Ok(Running { invoked, file, origin })
 }
 
 /// Removes rexview from Rex and everything rexview keeps, and rexview itself unless it is a
@@ -528,43 +497,28 @@ pub fn running() -> Result<Running> {
 pub fn implode(yes: bool) -> Result<()> {
     let init = init_path()?;
     let in_rex = read(&init)?.lines().any(is_require)
-        || [SETTINGS, ACTION]
-            .iter()
-            .any(|name| beside(&init, name).exists());
+        || [SETTINGS, ACTION].iter().any(|name| beside(&init, name).exists());
     let directory = |file: Option<PathBuf>| {
         file.and_then(|file| file.parent().map(Path::to_path_buf))
             .filter(|directory| directory.exists())
     };
     let directories: Vec<(String, PathBuf)> = [
         ("settings", directory(crate::config::location())),
-        (
-            "viewed marks",
-            directory(crate::tui::viewed::Viewed::default_store()),
-        ),
-        (
-            "walkthroughs",
-            directory(crate::generation::default_cache()),
-        ),
+        ("viewed marks", directory(crate::tui::viewed::Viewed::default_store())),
+        ("walkthroughs", directory(crate::generation::default_cache())),
     ]
     .into_iter()
     .filter_map(|(what, directory)| Some((what, directory?)))
     // The XDG directories may be one, which makes these one `rexview` directory.
     .fold(Vec::new(), |mut directories, (what, directory)| {
-        match directories
-            .iter_mut()
-            .find(|(_, seen): &&mut (String, PathBuf)| *seen == directory)
-        {
+        match directories.iter_mut().find(|(_, seen): &&mut (String, PathBuf)| *seen == directory) {
             Some((whats, _)) => *whats = format!("{whats}, and {what}"),
             None => directories.push((what.to_owned(), directory)),
         }
         directories
     });
     let skill = rexview_skill()?;
-    let Running {
-        invoked,
-        file: running,
-        origin,
-    } = running()?;
+    let Running { invoked, file: running, origin } = running()?;
     let (build, brewed) = (origin == Origin::Build, origin == Origin::Homebrew);
 
     println!("rexview implode removes:");
@@ -581,10 +535,7 @@ pub fn implode(yes: bool) -> Result<()> {
         }
     }
     if build {
-        println!(
-            "rexview itself stays, since it is a build: {}",
-            running.display()
-        );
+        println!("rexview itself stays, since it is a build: {}", running.display());
     } else if brewed {
         println!("rexview itself stays for Homebrew to remove: {BREW_UNINSTALL}");
     } else {
@@ -634,9 +585,7 @@ pub fn implode(yes: bool) -> Result<()> {
 
 /// Asks Rex to read its configuration again, or says how to.
 fn reload() {
-    let reloaded = Command::new(crate::rex::program())
-        .args(["config", "reload"])
-        .output();
+    let reloaded = Command::new(crate::rex::program()).args(["config", "reload"]).output();
     match reloaded {
         Ok(output) if output.status.success() => println!("reloaded Rex's configuration"),
         Ok(output) => eprintln!(

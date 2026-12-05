@@ -45,16 +45,12 @@ pub fn send(to: &AgentTerminal, text: &str) -> Result<()> {
 
 /// The Rex block this rexview runs in, when it runs in Rex.
 pub fn own_block() -> Option<String> {
-    std::env::var("REX_BLOCK")
-        .ok()
-        .filter(|block| !block.is_empty())
+    std::env::var("REX_BLOCK").ok().filter(|block| !block.is_empty())
 }
 
 pub fn open_review(cwd: &Path) -> Result<()> {
-    let args: Option<Vec<String>> = std::env::args_os()
-        .skip(1)
-        .map(|arg| arg.into_string().ok())
-        .collect();
+    let args: Option<Vec<String>> =
+        std::env::args_os().skip(1).map(|arg| arg.into_string().ok()).collect();
     let Some(args) = args else {
         bail!("an argument isn't UTF-8");
     };
@@ -111,18 +107,14 @@ pub fn open_settings(path: &Path) -> Result<()> {
 /// The text without terminal controls, as an escape in the reviewed code could end the
 /// paste early and have the rest typed into the agent, Enter and all.
 fn pasteable(text: &str) -> String {
-    text.chars()
-        .filter(|c| matches!(c, '\n' | '\t') || !c.is_control())
-        .collect()
+    text.chars().filter(|c| matches!(c, '\n' | '\t') || !c.is_control()).collect()
 }
 
 /// Runs an action of the script, which `rex do` takes only from a file, under a name
 /// nobody can guess or have made first.
 fn run(action: &str, args: &Value) -> Result<Value> {
-    let mut script = tempfile::Builder::new()
-        .prefix("rexview-actions-")
-        .suffix(".lua")
-        .tempfile()?;
+    let mut script =
+        tempfile::Builder::new().prefix("rexview-actions-").suffix(".lua").tempfile()?;
     script.write_all(ACTIONS.as_bytes())?;
     script.flush()?;
     let mut child = Command::new(program())

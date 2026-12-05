@@ -42,8 +42,7 @@ impl Ledger {
         let pending = self.pending.entry(change.path.clone()).or_default();
         // With nothing on its way, GitHub has what the file showed before this change.
         if *pending == 0 {
-            self.confirmed
-                .insert(change.path.clone(), change.before.clone());
+            self.confirmed.insert(change.path.clone(), change.before.clone());
         }
         *pending += 1;
     }
@@ -54,15 +53,11 @@ impl Ledger {
         let pending = self.pending.entry(change.path.clone()).or_default();
         *pending = pending.saturating_sub(1);
         if saved {
-            self.confirmed
-                .insert(change.path.clone(), change.after.clone());
+            self.confirmed.insert(change.path.clone(), change.after.clone());
             return None;
         }
         (*pending == 0).then(|| {
-            self.confirmed
-                .get(&change.path)
-                .cloned()
-                .unwrap_or_else(|| change.before.clone())
+            self.confirmed.get(&change.path).cloned().unwrap_or_else(|| change.before.clone())
         })
     }
 
@@ -92,11 +87,7 @@ impl ViewedSync {
                 crate::tui::WAKE.notify_one();
             }
         });
-        Self {
-            jobs,
-            saved,
-            ledger: Ledger::default(),
-        }
+        Self { jobs, saved, ledger: Ledger::default() }
     }
 
     pub fn send(&mut self, root: PathBuf, pull_request: &PullRequest, change: Change) {
@@ -127,17 +118,9 @@ mod tests {
     use super::*;
 
     fn change(viewed: bool, before: &[&str], after: &[&str]) -> Change {
-        let marks = |keys: &[&str]| {
-            keys.iter()
-                .map(|key| ((*key).to_owned(), "f".to_owned()))
-                .collect()
-        };
-        Change {
-            path: "a.rs".into(),
-            viewed,
-            before: marks(before),
-            after: marks(after),
-        }
+        let marks =
+            |keys: &[&str]| keys.iter().map(|key| ((*key).to_owned(), "f".to_owned())).collect();
+        Change { path: "a.rs".into(), viewed, before: marks(before), after: marks(after) }
     }
 
     #[test]
@@ -148,11 +131,7 @@ mod tests {
         let second = change(false, &["file:a.rs"], &[]);
         ledger.sent(&first);
         ledger.sent(&second);
-        assert_eq!(
-            ledger.answered(&first, false),
-            None,
-            "the second change decides"
-        );
+        assert_eq!(ledger.answered(&first, false), None, "the second change decides");
         assert_eq!(ledger.answered(&second, false), Some(first.before.clone()));
         assert!(!ledger.busy());
 

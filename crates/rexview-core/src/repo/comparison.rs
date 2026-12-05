@@ -37,11 +37,7 @@ pub(super) async fn resolve(root: &Path, source: &Source) -> Result<Comparison> 
             let first_parent = parents.split_whitespace().nth(1).map(str::to_owned);
             (commit, first_parent)
         }
-        Source::Range {
-            base,
-            head,
-            symmetric,
-        } => {
+        Source::Range { base, head, symmetric } => {
             let new_ref = resolve_range_endpoint(root, head).await?;
             let old_ref = if *symmetric {
                 merge_base(root, &resolve_range_endpoint(root, base).await?, &new_ref).await?
@@ -69,11 +65,7 @@ pub(super) async fn resolve_branch(root: &Path, reference: &str) -> Result<Compa
 async fn with_status(root: &Path, new_ref: String, old_ref: Option<String>) -> Result<Comparison> {
     let raw = match &old_ref {
         Some(old_ref) => {
-            git(
-                root,
-                &["diff", "--name-status", "-r", "-z", "-M", old_ref, &new_ref],
-            )
-            .await?
+            git(root, &["diff", "--name-status", "-r", "-z", "-M", old_ref, &new_ref]).await?
         }
         None => {
             git(
@@ -92,21 +84,14 @@ async fn with_status(root: &Path, new_ref: String, old_ref: Option<String>) -> R
             .await?
         }
     };
-    Ok(Comparison {
-        status: parse_name_status(&raw),
-        new_ref,
-        old_ref,
-    })
+    Ok(Comparison { status: parse_name_status(&raw), new_ref, old_ref })
 }
 
 async fn rev_parse_commit(root: &Path, reference: &str) -> Result<String> {
-    Ok(git(
-        root,
-        &["rev-parse", "--verify", &format!("{reference}^{{commit}}")],
-    )
-    .await?
-    .trim()
-    .to_owned())
+    Ok(git(root, &["rev-parse", "--verify", &format!("{reference}^{{commit}}")])
+        .await?
+        .trim()
+        .to_owned())
 }
 
 /// Prefers a local branch over a same-named tag or file, as Codiff does.
@@ -120,10 +105,7 @@ async fn resolve_range_endpoint(root: &Path, reference: &str) -> Result<String> 
 }
 
 async fn merge_base(root: &Path, left: &str, right: &str) -> Result<String> {
-    Ok(git(root, &["merge-base", left, right])
-        .await?
-        .trim()
-        .to_owned())
+    Ok(git(root, &["merge-base", left, right]).await?.trim().to_owned())
 }
 
 fn parse_name_status(raw: &str) -> Vec<NameStatus> {
@@ -153,11 +135,7 @@ fn parse_name_status(raw: &str) -> Vec<NameStatus> {
 }
 
 pub(super) async fn read(root: &Path, comparison: &Comparison) -> Result<Vec<ChangedFile>> {
-    let new_paths: Vec<&str> = comparison
-        .status
-        .iter()
-        .map(|item| item.path.as_str())
-        .collect();
+    let new_paths: Vec<&str> = comparison.status.iter().map(|item| item.path.as_str()).collect();
     let old_paths: Vec<&str> = comparison
         .status
         .iter()
@@ -169,10 +147,8 @@ pub(super) async fn read(root: &Path, comparison: &Comparison) -> Result<Vec<Cha
             None => Ok(HashMap::new()),
         }
     };
-    let (new_files, old_files) = tokio::try_join!(
-        read_git_files(root, &comparison.new_ref, &new_paths),
-        old_files
-    )?;
+    let (new_files, old_files) =
+        tokio::try_join!(read_git_files(root, &comparison.new_ref, &new_paths), old_files)?;
 
     let empty = Content::empty();
     let summaries: Vec<_> = comparison
@@ -261,15 +237,9 @@ async fn read_patches(
         let raw = git(root, &patch_args(comparison, chunk)).await?;
         // A batch can pair two of its paths into a rename that a single-path diff wouldn't,
         // which leaves fewer patches than paths. Read each path on its own then.
-        let file_count = raw
-            .lines()
-            .filter(|line| line.starts_with("diff --git "))
-            .count();
-        let mut split = if file_count == chunk.len() {
-            split_patch_by_path(&raw)
-        } else {
-            HashMap::new()
-        };
+        let file_count = raw.lines().filter(|line| line.starts_with("diff --git ")).count();
+        let mut split =
+            if file_count == chunk.len() { split_patch_by_path(&raw) } else { HashMap::new() };
         for &path in chunk {
             let patch = match split.remove(path) {
                 Some(patch) => patch,
@@ -298,12 +268,7 @@ async fn read_git_files(
     unique.sort_unstable();
     unique.dedup();
     for chunk in unique.chunks(PATH_CHUNK) {
-        let mut args = vec![
-            "ls-tree".to_owned(),
-            "-rz".into(),
-            reference.into(),
-            "--".into(),
-        ];
+        let mut args = vec!["ls-tree".to_owned(), "-rz".into(), reference.into(), "--".into()];
         args.extend(chunk.iter().map(|path| literal(path)));
         for record in git(root, &args).await?.split('\0') {
             let Some((meta, path)) = record.split_once('\t') else {
@@ -313,13 +278,7 @@ async fn read_git_files(
             if let (Some(_mode), Some(kind), Some(object)) =
                 (fields.next(), fields.next(), fields.next())
             {
-                entries.insert(
-                    path.into(),
-                    TreeEntry {
-                        object: object.into(),
-                        kind: kind.into(),
-                    },
-                );
+                entries.insert(path.into(), TreeEntry { object: object.into(), kind: kind.into() });
             }
         }
     }
@@ -346,10 +305,7 @@ async fn read_git_files(
                 .filter(|(_, (kind, _))| kind == "blob")
                 .map(|(entry, (_, size))| match *size > EAGER_TEXT_FILE_LIMIT {
                     true => Content::large(*size, "File"),
-                    false => contents
-                        .get(&entry.object)
-                        .cloned()
-                        .unwrap_or_else(Content::empty),
+                    false => contents.get(&entry.object).cloned().unwrap_or_else(Content::empty),
                 })
                 .unwrap_or_else(Content::empty);
             (path.to_owned(), content)
@@ -367,10 +323,7 @@ async fn read_object_sizes(
     let input = format!("{}\n", objects.join("\n"));
     let output = git_bytes(
         root,
-        &[
-            "cat-file",
-            "--batch-check=%(objectname) %(objecttype) %(objectsize)",
-        ],
+        &["cat-file", "--batch-check=%(objectname) %(objecttype) %(objectsize)"],
         Some(input.as_bytes()),
     )
     .await?;
@@ -396,9 +349,8 @@ async fn classify_objects(
     for (index, &(object, size)) in objects.iter().enumerate() {
         batch.push(object);
         batch_size += size;
-        let next_overflows = objects
-            .get(index + 1)
-            .is_some_and(|(_, next)| batch_size + next > CONTENT_BATCH_BYTES);
+        let next_overflows =
+            objects.get(index + 1).is_some_and(|(_, next)| batch_size + next > CONTENT_BATCH_BYTES);
         if next_overflows || index + 1 == objects.len() {
             read_content_batch(root, &batch, &mut contents).await?;
             batch.clear();
@@ -424,10 +376,8 @@ async fn read_content_batch(
                 .context("truncated cat-file output")?;
         let header = String::from_utf8_lossy(&output[offset..header_end]).into_owned();
         let mut fields = header.split(' ').skip(1);
-        let (kind, size) = (
-            fields.next(),
-            fields.next().and_then(|size| size.parse::<usize>().ok()),
-        );
+        let (kind, size) =
+            (fields.next(), fields.next().and_then(|size| size.parse::<usize>().ok()));
         let start = header_end + 1;
         let Some(size) = size else { break };
         if kind == Some("blob") {

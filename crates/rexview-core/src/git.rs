@@ -21,11 +21,7 @@ pub async fn git_bytes<S: AsRef<OsStr>>(
         .arg("-C")
         .arg(repo)
         .args(args)
-        .stdin(if input.is_some() {
-            Stdio::piped()
-        } else {
-            Stdio::null()
-        })
+        .stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true)
@@ -43,10 +39,7 @@ pub async fn git_bytes<S: AsRef<OsStr>>(
     let output = output.context("failed to wait for git")?;
 
     if !output.status.success() {
-        let command = args
-            .iter()
-            .map(|arg| arg.as_ref().to_string_lossy())
-            .collect::<Vec<_>>();
+        let command = args.iter().map(|arg| arg.as_ref().to_string_lossy()).collect::<Vec<_>>();
         bail!(
             "git {} failed: {}",
             command.join(" "),

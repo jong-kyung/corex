@@ -30,10 +30,7 @@ impl Agent {
     }
 
     pub fn first_available(available: impl Fn(Agent) -> bool) -> Agent {
-        Agent::PREFERRED
-            .into_iter()
-            .find(|&agent| available(agent))
-            .unwrap_or(Agent::Codex)
+        Agent::PREFERRED.into_iter().find(|&agent| available(agent)).unwrap_or(Agent::Codex)
     }
 
     /// How prompts and messages name the agent.
@@ -65,9 +62,7 @@ impl Agent {
     /// The effort levels the agent's CLI accepts.
     pub fn efforts(self) -> &'static [&'static str] {
         match self {
-            Agent::Codex => &[
-                "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra",
-            ],
+            Agent::Codex => &["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"],
             Agent::Claude => &["low", "medium", "high", "xhigh", "max"],
             Agent::Pi => &["off", "minimal", "low", "medium", "high", "xhigh", "max"],
         }
@@ -136,11 +131,7 @@ pub async fn run(
         }
         Agent::Claude => {
             command.args(["-p", "--output-format", "stream-json", "--verbose"]);
-            command.args([
-                "--include-partial-messages",
-                "--json-schema",
-                &schema.to_string(),
-            ]);
+            command.args(["--include-partial-messages", "--json-schema", &schema.to_string()]);
             command.args(["--permission-mode", "dontAsk", "--no-session-persistence"]);
             command.args(["--tools", ""]);
             if let Some(model) = &settings.model {
@@ -152,12 +143,7 @@ pub async fn run(
             prompt.to_owned()
         }
         Agent::Pi => {
-            command.args([
-                "--print",
-                "--no-session",
-                "--no-skills",
-                "--no-prompt-templates",
-            ]);
+            command.args(["--print", "--no-session", "--no-skills", "--no-prompt-templates"]);
             command.args(["--no-context-files", "--no-tools"]);
             if let Some(model) = &settings.model {
                 command.args(["--model", model]);
@@ -171,11 +157,7 @@ pub async fn run(
             )
         }
     };
-    command
-        .current_dir(root)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+    command.current_dir(root).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
     let (mut child, group) = process::spawn(&mut command).map_err(|error| match error.kind() {
             std::io::ErrorKind::NotFound => anyhow!(
                 "{label} CLI was not found. Install it and check that `{} --version` works, or set {} to its path.",
@@ -232,11 +214,7 @@ pub async fn run(
     };
     let status = status.with_context(|| format!("could not wait for {label}"))?;
     if !status.success() {
-        let detail = one_line(if stderr.trim().is_empty() {
-            &output
-        } else {
-            &stderr
-        });
+        let detail = one_line(if stderr.trim().is_empty() { &output } else { &stderr });
         bail!("{label} exited with {status}: {detail}");
     }
     match settings.agent {
@@ -251,13 +229,9 @@ pub async fn run(
 
 pub fn known_models(agent: Agent) -> &'static [&'static str] {
     match agent {
-        Agent::Codex => &[
-            "gpt-6.2-sol",
-            "gpt-6.2-astra",
-            "gpt-6.1-terra",
-            "gpt-6.1-sol",
-            "gpt-5.6-terra",
-        ],
+        Agent::Codex => {
+            &["gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.1-terra", "gpt-6.1-sol", "gpt-5.6-terra"]
+        }
         // Claude Code takes these for its latest models.
         Agent::Claude => &["fable", "opus", "sonnet", "haiku"],
         Agent::Pi => &[
@@ -412,9 +386,7 @@ impl ClaudeStream {
     }
 
     fn answer(self) -> Result<String> {
-        let result = self
-            .result
-            .context("Claude Code finished without a result.")?;
+        let result = self.result.context("Claude Code finished without a result.")?;
         let text = result["result"].as_str().unwrap_or_default();
         if result["is_error"] == Value::Bool(true) {
             let logged_out = regex::Regex::new(
@@ -475,9 +447,7 @@ fn pi_answer(output: &str) -> Result<String> {
         return Ok(text.to_owned());
     }
     let fence = regex::Regex::new(r"(?s)```(?:json)?\s*(.*?)```").unwrap();
-    if let Some(block) = fence
-        .captures(text)
-        .map(|captures| captures[1].trim().to_owned())
+    if let Some(block) = fence.captures(text).map(|captures| captures[1].trim().to_owned())
         && serde_json::from_str::<Value>(&block).is_ok()
     {
         return Ok(block);
@@ -547,10 +517,7 @@ mod tests {
         let table = "provider   model             context\n\
                      anthropic  claude-opus-5     1M\n\
                      openai     gpt-5.5           400K\n";
-        assert_eq!(
-            pi_models(table),
-            ["anthropic/claude-opus-5", "openai/gpt-5.5"]
-        );
+        assert_eq!(pi_models(table), ["anthropic/claude-opus-5", "openai/gpt-5.5"]);
     }
 
     #[test]
@@ -594,13 +561,7 @@ mod tests {
         stream.push(
             r#"{"type":"result","is_error":true,"result":"Not logged in · Please run /login"}"#,
         );
-        assert!(
-            stream
-                .answer()
-                .unwrap_err()
-                .to_string()
-                .contains("not logged in")
-        );
+        assert!(stream.answer().unwrap_err().to_string().contains("not logged in"));
         assert!(ClaudeStream::default().answer().is_err());
     }
 

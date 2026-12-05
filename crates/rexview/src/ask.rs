@@ -282,15 +282,9 @@ mod tests {
 
     #[test]
     fn reads_the_reply() {
-        assert_eq!(
-            reply(r#"{"version":1,"reply":" a\n\n\n\nb "}"#, "Pi"),
-            "a\n\nb"
-        );
+        assert_eq!(reply(r#"{"version":1,"reply":" a\n\n\n\nb "}"#, "Pi"), "a\n\nb");
         assert_eq!(reply("Sure: {\"version\":1,\"reply\":\"ok\"}", "Pi"), "ok");
         assert_eq!(reply("{}", "Pi"), "Pi could not produce a useful reply.");
-        assert_eq!(
-            truncate(&"x".repeat(24_001)).len(),
-            24_000 + "\n...[truncated]".len()
-        );
+        assert_eq!(truncate(&"x".repeat(24_001)).len(), 24_000 + "\n...[truncated]".len());
     }
 }

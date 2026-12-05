@@ -31,9 +31,7 @@ impl Place {
     /// The hunk's lines, unless it stands for a section without them.
     fn hunk<'a>(&self, code: &'a Code) -> Option<&'a Hunk> {
         let hunks = code.get(self.file)?.get(self.section)?;
-        hunks
-            .get(self.ordinal.checked_sub(1)?)
-            .filter(|_| self.patch)
+        hunks.get(self.ordinal.checked_sub(1)?).filter(|_| self.patch)
     }
 }
 
@@ -55,10 +53,7 @@ fn places(files: &[ChangedFile]) -> HashMap<String, Place> {
                     ordinal: hunk.index as usize,
                     patch: hunk.kind == HunkKind::Patch,
                     summary: hunk.summary.clone(),
-                    count: LineCount {
-                        added: hunk.added,
-                        deleted: hunk.deleted,
-                    },
+                    count: LineCount { added: hunk.added, deleted: hunk.deleted },
                 };
                 places.insert(hunk.id, place);
             }
@@ -88,10 +83,7 @@ pub fn build(
     folding: Folding,
 ) -> Rows {
     let places = places(files);
-    let mut out = Rows {
-        wrap_width,
-        ..Rows::default()
-    };
+    let mut out = Rows { wrap_width, ..Rows::default() };
     // Prose rows start with three spaces and notes with two, so each wraps to what is left.
     let prose_width = usize::from(wrap_width).saturating_sub(3).max(1);
     let mut builder = Builder {
@@ -108,16 +100,14 @@ pub fn build(
     for (index, (_, stop)) in stops(walkthrough).into_iter().enumerate() {
         out.item_starts.push(out.rows.len());
         out.rows.push(Row::StopTitle(index));
-        out.rows
-            .extend(wrap(&stop.prose, prose_width).into_iter().map(Row::Prose));
+        out.rows.extend(wrap(&stop.prose, prose_width).into_iter().map(Row::Prose));
         out.rows.push(Row::Spacer);
         builder.push_group(&mut out, &stop.group, None);
     }
     if !walkthrough.support.is_empty() {
         out.item_starts.push(out.rows.len());
         out.rows.push(Row::SupportTitle);
-        out.rows
-            .extend(wrap(SUPPORT_PROSE, prose_width).into_iter().map(Row::Prose));
+        out.rows.extend(wrap(SUPPORT_PROSE, prose_width).into_iter().map(Row::Prose));
         out.rows.push(Row::Spacer);
         for item in &walkthrough.support {
             let note = item.note.clone().unwrap_or_else(|| item.reason.clone());
@@ -144,8 +134,7 @@ struct Builder<'a> {
 impl Builder<'_> {
     /// Adds a note as wrapped rows, so a long one isn't cut off at the pane edge.
     fn push_note(&self, out: &mut Rows, note: &str) {
-        out.rows
-            .extend(wrap(note, self.note_width).into_iter().map(Row::Note));
+        out.rows.extend(wrap(note, self.note_width).into_iter().map(Row::Note));
     }
 
     /// Adds a card for each run of the group's hunks that share a file section, in the
@@ -177,19 +166,9 @@ impl Builder<'_> {
                 let code = run.iter().filter_map(|(_, place)| place.hunk(self.code));
                 search::in_hunks(needle, code)
             };
-            let folded = self
-                .folding
-                .folds
-                .folded(&self.files[file].path, &hunks, viewed)
+            let folded = self.folding.folds.folded(&self.files[file].path, &hunks, viewed)
                 && !self.folding.search.is_some_and(found);
-            out.rows.push(Row::Card {
-                file,
-                section,
-                count,
-                hunks,
-                viewed,
-                folded,
-            });
+            out.rows.push(Row::Card { file, section, count, hunks, viewed, folded });
             if folded {
                 out.rows.push(Row::Spacer);
                 continue;
@@ -206,10 +185,8 @@ impl Builder<'_> {
                     self.push_note(out, &note.body);
                 }
                 let Some(hunk) = place.hunk(self.code) else {
-                    let summary = place
-                        .summary
-                        .clone()
-                        .unwrap_or_else(|| "No textual changes.".to_owned());
+                    let summary =
+                        place.summary.clone().unwrap_or_else(|| "No textual changes.".to_owned());
                     self.push_note(out, &summary);
                     continue;
                 };
@@ -227,10 +204,8 @@ impl Builder<'_> {
                 for code_line in &hunk.lines {
                     let line = &code_line.line;
                     out.longest_line = out.longest_line.max(width(&sanitize(&line.text)));
-                    self.largest = [line.old, line.new]
-                        .into_iter()
-                        .flatten()
-                        .fold(self.largest, u32::max);
+                    self.largest =
+                        [line.old, line.new].into_iter().flatten().fold(self.largest, u32::max);
                 }
                 push_lines(&mut out.rows, hunk.lines.clone(), self.style);
             }
@@ -244,18 +219,9 @@ impl Builder<'_> {
 pub enum Outline {
     Heading(String),
     Text(String),
-    Stop {
-        item: usize,
-        title: String,
-    },
-    File {
-        item: usize,
-        name: String,
-        count: LineCount,
-    },
-    Support {
-        item: usize,
-    },
+    Stop { item: usize, title: String },
+    File { item: usize, name: String, count: LineCount },
+    Support { item: usize },
 }
 
 impl Outline {
@@ -277,12 +243,7 @@ pub fn first_files(files: &[ChangedFile], walkthrough: &Walkthrough) -> Vec<Stri
         .map(|(_, stop)| {
             let first = stop.group.hunk_ids.iter().find_map(|id| places.get(id));
             first.map_or_else(String::new, |place| {
-                files[place.file]
-                    .path
-                    .rsplit('/')
-                    .next()
-                    .unwrap_or_default()
-                    .to_owned()
+                files[place.file].path.rsplit('/').next().unwrap_or_default().to_owned()
             })
         })
         .collect()
@@ -293,21 +254,13 @@ pub fn first_files(files: &[ChangedFile], walkthrough: &Walkthrough) -> Vec<Stri
 pub fn outline(files: &[ChangedFile], walkthrough: &Walkthrough, width: usize) -> Vec<Outline> {
     let places = places(files);
     let mut lines = vec![Outline::Heading("REVIEW FOCUS".to_owned())];
-    lines.extend(
-        wrap(&walkthrough.focus, width)
-            .into_iter()
-            .map(Outline::Text),
-    );
+    lines.extend(wrap(&walkthrough.focus, width).into_iter().map(Outline::Text));
     let mut item = 0;
     for chapter in &walkthrough.chapters {
         lines.push(Outline::Text(String::new()));
         lines.push(Outline::Heading(chapter.title.to_uppercase()));
         for stop in &chapter.stops {
-            let title = stop
-                .group
-                .title
-                .clone()
-                .unwrap_or_else(|| stop.group.id.clone());
+            let title = stop.group.title.clone().unwrap_or_else(|| stop.group.id.clone());
             lines.push(Outline::Stop { item, title });
             // Each file once, in the order the stop shows it, with the lines it shows.
             let mut files_shown: Vec<(usize, LineCount)> = Vec::new();
@@ -318,12 +271,7 @@ pub fn outline(files: &[ChangedFile], walkthrough: &Walkthrough, width: usize) -
                 }
             }
             for (file, count) in files_shown {
-                let name = files[file]
-                    .path
-                    .rsplit('/')
-                    .next()
-                    .unwrap_or_default()
-                    .to_owned();
+                let name = files[file].path.rsplit('/').next().unwrap_or_default().to_owned();
                 lines.push(Outline::File { item, name, count });
             }
             item += 1;

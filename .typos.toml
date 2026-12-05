@@ -1,0 +1,9 @@
+[default.extend-words]
+edn = "edn" # Clojure's data notation, a file extension the change summary sorts
+styl = "styl" # Stylus, a file extension the change summary sorts
+
+[files]
+extend-exclude = [
+  # Snapshots hold screens cut at their edges, such as "Loca" for "Local".
+  "**/snapshots/*.snap",
+]

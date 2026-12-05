@@ -87,9 +87,7 @@ impl Highlighter {
             Mode::Dark => EmbeddedThemeName::OneHalfDark,
             Mode::Light => EmbeddedThemeName::Github,
         };
-        Self {
-            theme: THEMES.get(name),
-        }
+        Self { theme: THEMES.get(name) }
     }
 
     /// Colors consecutive lines of one file, carrying parser state from line to line so
@@ -178,19 +176,11 @@ mod tests {
     #[test]
     fn colors_known_languages_and_carries_state_across_lines() {
         let highlighter = Highlighter::new(Mode::Dark);
-        let rust = highlighter.lines(
-            "src/main.rs",
-            ["fn main() {", "    /* open", "    still a comment */", "}"],
-        );
-        assert!(
-            rust[0].len() > 1,
-            "a keyword and a name get different colors"
-        );
+        let rust = highlighter
+            .lines("src/main.rs", ["fn main() {", "    /* open", "    still a comment */", "}"]);
+        assert!(rust[0].len() > 1, "a keyword and a name get different colors");
         let comment = rust[1].last().unwrap().1;
-        assert_eq!(
-            rust[2][0].1, comment,
-            "the block comment keeps its color on the next line"
-        );
+        assert_eq!(rust[2][0].1, comment, "the block comment keeps its color on the next line");
 
         assert!(
             highlighter.lines("web/App.tsx", ["const a = <div />;"])[0].len() > 1,

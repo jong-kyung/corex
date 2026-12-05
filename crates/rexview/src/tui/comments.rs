@@ -58,9 +58,7 @@ pub struct Drafts {
 impl Drafts {
     /// The drafts with something in them, which are the ones to send.
     pub fn written(&self) -> impl Iterator<Item = &Draft> {
-        self.drafts
-            .iter()
-            .filter(|draft| !draft.body.trim().is_empty())
+        self.drafts.iter().filter(|draft| !draft.body.trim().is_empty())
     }
 
     pub fn get(&self, id: u64) -> Option<&Draft> {
@@ -121,17 +119,13 @@ pub fn threads(comments: &[ReviewComment]) -> Vec<Thread> {
     for (index, comment) in comments.iter().enumerate() {
         match comment.in_reply_to.filter(|id| ids.contains(id)) {
             Some(parent) => {
-                if let Some(thread) = threads
-                    .iter_mut()
-                    .find(|thread| comments[thread.first].id == parent)
+                if let Some(thread) =
+                    threads.iter_mut().find(|thread| comments[thread.first].id == parent)
                 {
                     thread.replies.push(index);
                 }
             }
-            None => threads.push(Thread {
-                first: index,
-                replies: Vec::new(),
-            }),
+            None => threads.push(Thread { first: index, replies: Vec::new() }),
         }
     }
     threads
@@ -173,11 +167,7 @@ pub fn card(cards: &Cards, reference: CommentRef, width: usize) -> Vec<(String, 
             .drafts
             .get(id)
             .map(|draft| {
-                let state = if cards.pull_request {
-                    "sending"
-                } else {
-                    "draft"
-                };
+                let state = if cards.pull_request { "sending" } else { "draft" };
                 said(&format!("{} · {state}", cards.author), &draft.body).collect()
             })
             .unwrap_or_default(),
@@ -186,11 +176,7 @@ pub fn card(cards: &Cards, reference: CommentRef, width: usize) -> Vec<(String, 
                 return Vec::new();
             };
             std::iter::once((cards.author.to_owned(), CardLine::Author))
-                .chain(
-                    break_lines(typed, width)
-                        .into_iter()
-                        .map(|line| (line, CardLine::Input)),
-                )
+                .chain(break_lines(typed, width).into_iter().map(|line| (line, CardLine::Input)))
                 .collect()
         }
         CommentRef::Answer(id) => {
@@ -202,20 +188,16 @@ pub fn card(cards: &Cards, reference: CommentRef, width: usize) -> Vec<(String, 
             if asked.draft.is_none() {
                 card.push((cards.author.to_owned(), CardLine::Author));
                 card.extend(
-                    wrap(&asked.question, width)
-                        .into_iter()
-                        .map(|line| (line, CardLine::Question)),
+                    wrap(&asked.question, width).into_iter().map(|line| (line, CardLine::Question)),
                 );
             }
             card.push((format!("◆ {}", cards.agent), CardLine::Agent));
             match &asked.answer {
                 None => card.push((format!("Waiting for {}…", cards.agent), CardLine::Waiting)),
                 Some(Ok(reply)) => card.extend(text(reply, SoftBreak::Space)),
-                Some(Err(error)) => card.extend(
-                    wrap(error, width)
-                        .into_iter()
-                        .map(|line| (line, CardLine::Failed)),
-                ),
+                Some(Err(error)) => {
+                    card.extend(wrap(error, width).into_iter().map(|line| (line, CardLine::Failed)))
+                }
             }
             card
         }
@@ -258,11 +240,9 @@ fn draft_hunks<'a>(
         .flatten()
         .enumerate()
         .filter(move |(index, _)| {
-            draft.section.is_none_or(|kind| {
-                sections
-                    .get(*index)
-                    .is_some_and(|section| section.kind == kind)
-            })
+            draft
+                .section
+                .is_none_or(|kind| sections.get(*index).is_some_and(|section| section.kind == kind))
         })
         .flat_map(|(_, hunks)| hunks)
 }
@@ -313,10 +293,7 @@ pub fn review_comments(
         (place, draft.line, draft.id)
     });
     let indent = |text: &str| {
-        text.split('\n')
-            .map(|line| format!("   {line}"))
-            .collect::<Vec<_>>()
-            .join("\n")
+        text.split('\n').map(|line| format!("   {line}")).collect::<Vec<_>>().join("\n")
     };
     let items: Vec<String> = written
         .iter()
@@ -357,10 +334,7 @@ fn location(draft: &Draft) -> String {
 fn excerpt(files: &[ChangedFile], code: &Code, draft: &Draft) -> String {
     const CONTEXT: usize = 3;
     let at = files.iter().position(|file| file.path == draft.path);
-    for hunk in at
-        .into_iter()
-        .flat_map(|at| draft_hunks(files, code, at, draft))
-    {
+    for hunk in at.into_iter().flat_map(|at| draft_hunks(files, code, at, draft)) {
         let lines = &hunk.lines;
         // A line whose code changed since the comment isn't what it was written on.
         let Some(at) = lines.iter().position(|code_line| {
@@ -382,16 +356,11 @@ fn excerpt(files: &[ChangedFile], code: &Code, draft: &Draft) -> String {
             format!("{sign}{number:>4} | {text}")
         });
         let header = Some(hunk.header.trim().to_owned()).filter(|header| !header.is_empty());
-        return header
-            .into_iter()
-            .chain(shown)
-            .collect::<Vec<_>>()
-            .join("\n");
+        return header.into_iter().chain(shown).collect::<Vec<_>>().join("\n");
     }
     let sections = at.map(|at| &files[at].sections[..]).unwrap_or_default();
-    let section = sections
-        .iter()
-        .find(|section| draft.section.is_none_or(|kind| section.kind == kind));
+    let section =
+        sections.iter().find(|section| draft.section.is_none_or(|kind| section.kind == kind));
     section
         .and_then(|section| section.summary.clone())
         .or_else(|| section.map(|section| section.patch.trim().to_owned()))
@@ -406,10 +375,7 @@ fn row_lines(row: &Row) -> Vec<(bool, u32, &str)> {
         anchors(&code.line, old).map(|(side, number)| (side, number, code.line.text.as_str()))
     }
     match row {
-        Row::Line(code) => [true, false]
-            .iter()
-            .filter_map(|old| line(code, *old))
-            .collect(),
+        Row::Line(code) => [true, false].iter().filter_map(|old| line(code, *old)).collect(),
         Row::Pair(left, right) => left
             .as_ref()
             .and_then(|code| line(code, true))
@@ -434,13 +400,7 @@ type SectionCard<'a> = (CommentRef, Option<&'a str>, SectionKind);
 /// a hidden line, such as in a collapsed file, hides with it. The item and hunk starts
 /// move with their rows.
 pub fn attach(rows: &mut Rows, files: &[ChangedFile], code: &Code, cards: &Cards, tree: bool) {
-    let Cards {
-        comments,
-        threads,
-        drafts,
-        answers,
-        ..
-    } = *cards;
+    let Cards { comments, threads, drafts, answers, .. } = *cards;
     if comments.is_empty()
         && drafts.drafts.is_empty()
         && answers.is_empty()
@@ -454,24 +414,17 @@ pub fn attach(rows: &mut Rows, files: &[ChangedFile], code: &Code, cards: &Cards
         width => usize::from(width),
     };
     let width = |old_side: Option<bool>| {
-        side_cells(full, old_side)
-            .saturating_sub(super::text::width(CARD_BAR))
-            .max(1)
+        side_cells(full, old_side).saturating_sub(super::text::width(CARD_BAR)).max(1)
     };
     // Whether each draft fits its lines, decided once, so a draft goes either under its
     // line or with its file as outdated, and sending it agrees.
-    let file_at: HashMap<&str, usize> = files
-        .iter()
-        .enumerate()
-        .map(|(at, file)| (file.path.as_str(), at))
-        .collect();
+    let file_at: HashMap<&str, usize> =
+        files.iter().enumerate().map(|(at, file)| (file.path.as_str(), at)).collect();
     let fitting: HashSet<u64> = drafts
         .drafts
         .iter()
         .filter(|draft| {
-            file_at
-                .get(draft.path.as_str())
-                .is_some_and(|&at| fits(files, code, at, draft))
+            file_at.get(draft.path.as_str()).is_some_and(|&at| fits(files, code, at, draft))
         })
         .map(|draft| draft.id)
         .collect();
@@ -488,31 +441,21 @@ pub fn attach(rows: &mut Rows, files: &[ChangedFile], code: &Code, cards: &Cards
     // A local review's drafts and a line's answers also go by section, since a staged and
     // an unstaged change may have the same line.
     let mut by_section: HashMap<LineOf, Vec<SectionCard>> = HashMap::new();
-    for draft in drafts
-        .drafts
-        .iter()
-        .filter(|draft| fitting.contains(&draft.id))
-    {
+    for draft in drafts.drafts.iter().filter(|draft| fitting.contains(&draft.id)) {
         let line = (draft.path.as_str(), draft.old_side, draft.line);
         let card = (CommentRef::Draft(draft.id), Some(draft.text.as_str()));
         match draft.section {
-            Some(kind) => by_section
-                .entry(line)
-                .or_default()
-                .push((card.0, card.1, kind)),
+            Some(kind) => by_section.entry(line).or_default().push((card.0, card.1, kind)),
             None => by_line.entry(line).or_default().push(card),
         }
     }
     for asked in answers.iter().filter(|asked| asked.draft.is_none()) {
         let target = &asked.target;
-        by_section
-            .entry((target.path.as_str(), target.old_side, target.line))
-            .or_default()
-            .push((
-                CommentRef::Answer(asked.id),
-                Some(target.text.as_str()),
-                asked.section,
-            ));
+        by_section.entry((target.path.as_str(), target.old_side, target.line)).or_default().push((
+            CommentRef::Answer(asked.id),
+            Some(target.text.as_str()),
+            asked.section,
+        ));
     }
     let composing = match cards.composing {
         Some((Purpose::Ask(target) | Purpose::NewDraft(target), _)) => Some(target),
@@ -522,10 +465,11 @@ pub fn attach(rows: &mut Rows, files: &[ChangedFile], code: &Code, cards: &Cards
         && let Some(&at) = file_at.get(target.path.as_str())
         && let Some(section) = files[at].sections.get(target.section)
     {
-        by_section
-            .entry((target.path.as_str(), target.old_side, target.line))
-            .or_default()
-            .push((CommentRef::Input, Some(target.text.as_str()), section.kind));
+        by_section.entry((target.path.as_str(), target.old_side, target.line)).or_default().push((
+            CommentRef::Input,
+            Some(target.text.as_str()),
+            section.kind,
+        ));
     }
 
     // Then where each card goes: under the first row with its line.
@@ -539,11 +483,7 @@ pub fn attach(rows: &mut Rows, files: &[ChangedFile], code: &Code, cards: &Cards
                 file = Some(*at);
                 section = files[*at].sections.first().map(|section| section.kind);
             }
-            Row::Card {
-                file: at,
-                section: of,
-                ..
-            } => {
+            Row::Card { file: at, section: of, .. } => {
                 file = Some(*at);
                 section = files[*at].sections.get(*of).map(|section| section.kind);
             }
@@ -622,18 +562,9 @@ pub fn attach(rows: &mut Rows, files: &[ChangedFile], code: &Code, cards: &Cards
     let mut moved = Vec::with_capacity(old_rows.len());
     if tree {
         let in_review: HashSet<&str> = files.iter().map(|file| file.path.as_str()).collect();
-        for draft in drafts
-            .drafts
-            .iter()
-            .filter(|draft| !in_review.contains(draft.path.as_str()))
-        {
+        for draft in drafts.drafts.iter().filter(|draft| !in_review.contains(draft.path.as_str())) {
             let note = format!("outdated, {}", draft.label());
-            push_card(
-                &mut rows.rows,
-                CommentRef::Draft(draft.id),
-                Some(note),
-                None,
-            );
+            push_card(&mut rows.rows, CommentRef::Draft(draft.id), Some(note), None);
         }
     }
     for (index, row) in old_rows.into_iter().enumerate() {
@@ -671,11 +602,7 @@ pub fn attach(rows: &mut Rows, files: &[ChangedFile], code: &Code, cards: &Cards
             });
         }
     }
-    for start in rows
-        .item_starts
-        .iter_mut()
-        .chain(rows.hunk_starts.iter_mut())
-    {
+    for start in rows.item_starts.iter_mut().chain(rows.hunk_starts.iter_mut()) {
         *start = moved.get(*start).copied().unwrap_or(rows.rows.len());
     }
 }
@@ -716,15 +643,11 @@ mod tests {
             author: "",
             pull_request: true,
         };
-        let card: Vec<String> = card(&cards, CommentRef::Thread(0), 80)
-            .into_iter()
-            .map(|(line, _)| line)
-            .collect();
+        let card: Vec<String> =
+            card(&cards, CommentRef::Thread(0), 80).into_iter().map(|(line, _)| line).collect();
         assert_eq!(
             card,
-            [
-                "user1", "one", "", "two", "three", "four", "", "user2", "agreed", "more"
-            ]
+            ["user1", "one", "", "two", "three", "four", "", "user2", "agreed", "more"]
         );
     }
 }

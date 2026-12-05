@@ -125,9 +125,8 @@ impl Generator {
 
 /// `$XDG_CACHE_HOME/rexview/walkthroughs`, or `~/.cache/rexview/walkthroughs`.
 pub fn default_cache() -> Option<PathBuf> {
-    let xdg = std::env::var_os("XDG_CACHE_HOME")
-        .map(PathBuf::from)
-        .filter(|path| path.is_absolute());
+    let xdg =
+        std::env::var_os("XDG_CACHE_HOME").map(PathBuf::from).filter(|path| path.is_absolute());
     let home = std::env::var_os("HOME")
         .filter(|home| !home.is_empty())
         .map(|home| Path::new(&home).join(".cache"));
@@ -173,9 +172,7 @@ fn resolve_aliases(input: &mut serde_json::Value, aliases: &HashMap<String, Stri
                 }
             }
         }
-        Value::Array(items) => items
-            .iter_mut()
-            .for_each(|item| resolve_aliases(item, aliases)),
+        Value::Array(items) => items.iter_mut().for_each(|item| resolve_aliases(item, aliases)),
         _ => {}
     }
 }
@@ -216,22 +213,14 @@ mod tests {
             generated: false,
             sections: vec![section],
         };
-        ReviewState {
-            pull_request: None,
-            root: "/repo".into(),
-            files: vec![file],
-        }
+        ReviewState { pull_request: None, root: "/repo".into(), files: vec![file] }
     }
 
     #[test]
     fn the_cache_key_sees_changes_past_the_prompt_excerpts() {
         let generator = Generator {
             source: None,
-            settings: Settings {
-                agent: Agent::Claude,
-                model: None,
-                effort: None,
-            },
+            settings: Settings { agent: Agent::Claude, model: None, effort: None },
             custom_prompt: None,
             cache: Some("/cache".into()),
         };
@@ -239,15 +228,9 @@ mod tests {
         // differs only past the excerpt.
         let patch = |last: &str| format!("@@ -1,2 +1,2 @@\n-{}\n+{last}\n", "x".repeat(9_000));
         let (before, after) = (state(&patch("one")), state(&patch("two")));
-        let (first, second) = (
-            generator.request(&before, None),
-            generator.request(&after, None),
-        );
+        let (first, second) = (generator.request(&before, None), generator.request(&after, None));
         assert_eq!(first.prompt, second.prompt);
-        assert_ne!(
-            generator.cache_path(&before, &first),
-            generator.cache_path(&after, &second)
-        );
+        assert_ne!(generator.cache_path(&before, &first), generator.cache_path(&after, &second));
     }
 
     #[test]

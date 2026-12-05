@@ -67,9 +67,7 @@ pub fn is_generated_path(path: &str) -> bool {
     let Some(basename) = parts.last() else {
         return false;
     };
-    parts
-        .iter()
-        .any(|part| DIRECTORY_NAMES.contains(&part.as_str()))
+    parts.iter().any(|part| DIRECTORY_NAMES.contains(&part.as_str()))
         || BASENAMES.contains(&basename.as_str())
         || SUFFIXES.iter().any(|suffix| basename.ends_with(suffix))
         || (basename.ends_with(".map") && !basename.ends_with(".importmap"))
@@ -101,10 +99,8 @@ pub(super) async fn annotate(
     let paths: Vec<&str> = files.iter().map(|file| file.path.as_str()).collect();
     let attributes = read_attribute_states(root, &paths, source).await;
     for file in &mut files {
-        file.generated = attributes
-            .get(&file.path)
-            .copied()
-            .unwrap_or_else(|| is_generated_path(&file.path));
+        file.generated =
+            attributes.get(&file.path).copied().unwrap_or_else(|| is_generated_path(&file.path));
     }
     files
 }
@@ -154,13 +150,9 @@ mod tests {
 
     #[test]
     fn detects_generated_paths() {
-        for path in [
-            "Cargo.lock",
-            "web/__snapshots__/a.txt",
-            "dist/app.min.js",
-            "api/x.pb.go",
-            "a.js.map",
-        ] {
+        for path in
+            ["Cargo.lock", "web/__snapshots__/a.txt", "dist/app.min.js", "api/x.pb.go", "a.js.map"]
+        {
             assert!(is_generated_path(path), "{path}");
         }
         for path in ["src/main.rs", "web/import.importmap", "generated/real.ts"] {

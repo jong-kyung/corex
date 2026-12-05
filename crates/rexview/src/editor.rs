@@ -5,11 +5,7 @@ use anyhow::{Result, bail};
 pub fn edit(path: &Path) -> Result<()> {
     let editor = ["VISUAL", "EDITOR"]
         .iter()
-        .find_map(|name| {
-            std::env::var(name)
-                .ok()
-                .filter(|editor| !editor.trim().is_empty())
-        })
+        .find_map(|name| std::env::var(name).ok().filter(|editor| !editor.trim().is_empty()))
         .unwrap_or_else(|| "vi".to_owned());
     // The shell splits an editor with arguments, such as `code --wait`.
     let status = std::process::Command::new("sh")
