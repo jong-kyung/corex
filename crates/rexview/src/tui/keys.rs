@@ -28,6 +28,7 @@ pub enum Action {
     ToggleCollapse,
     Refresh,
     Ask,
+    ToggleDiffStyle,
     SwitchSide,
     Comment,
     DeleteComment,
@@ -41,7 +42,7 @@ pub enum Action {
 }
 
 impl Action {
-    pub const ALL: [Action; 29] = [
+    pub const ALL: [Action; 30] = [
         Action::MoveDown,
         Action::MoveUp,
         Action::ScrollLeft,
@@ -61,6 +62,7 @@ impl Action {
         Action::ToggleCollapse,
         Action::Refresh,
         Action::Ask,
+        Action::ToggleDiffStyle,
         Action::SwitchSide,
         Action::Comment,
         Action::DeleteComment,
@@ -115,7 +117,8 @@ impl Action {
             ),
             Action::Refresh => ("refresh", &["r"], "read the changes again"),
             Action::Ask => ("ask", &["a"], "ask the agent about the cursor's line"),
-            Action::SwitchSide => ("switch_side", &["s"], "move the cursor to the other side"),
+            Action::ToggleDiffStyle => ("toggle_diff_style", &["s"], "switch split and unified"),
+            Action::SwitchSide => ("switch_side", &["o"], "move the cursor to the other side"),
             Action::Comment => ("comment", &["c"], "comment on the cursor's line"),
             Action::DeleteComment => ("delete_comment", &["d"], "delete the draft or answer"),
             Action::SubmitReview => (

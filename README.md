@@ -66,7 +66,8 @@ A cursor marks one row of the diff, and the view follows it with a few rows to s
 | `/` | Find text in the paths and the changed lines, ignoring case, and in a walkthrough's prose too. Folded files and cards with matches open, and in the file tree only the files with matches show. Esc leaves the one with the cursor open. The bottom bar counts the lines with matches, such as `3/12`. Enter goes to the next line with matches, Shift+Enter or Alt+Enter to the previous one, and Esc closes the search with the cursor on the last one |
 | `]`, `[` | Go to the next or previous hunk |
 | `h`, `l` | Scroll long lines left or right |
-| `s` | Move the cursor to the other side of a split diff |
+| `s` | Switch between the split and unified diff for this review, where the `diff_style` setting picks the one it starts with |
+| `o` | Move the cursor to the other side of a split diff |
 | `tab` | Move the focus between the tree and the diff |
 | `b` | Hide the sidebar so the diff takes its room, or show it again, which `tab` does too |
 | `,` | Change the [settings](#settings) |

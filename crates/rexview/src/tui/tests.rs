@@ -151,6 +151,54 @@ fn b_hides_the_sidebar_and_the_diff_takes_its_room() {
 }
 
 #[test]
+fn s_switches_split_and_unified_and_keeps_the_cursors_line() {
+    let mut app = app(DiffStyle::Split);
+    render(&mut app, 110, 30);
+    press(&mut app, KeyCode::Char('s'));
+    assert_eq!(
+        render(&mut app, 110, 30),
+        render(&mut self::app(DiffStyle::Unified), 110, 30)
+    );
+    press(&mut app, KeyCode::Char('s'));
+    assert_eq!(
+        render(&mut app, 110, 30),
+        render(&mut self::app(DiffStyle::Split), 110, 30)
+    );
+
+    let label = |app: &App| {
+        app.target_at(app.cursor, app.cursor_old)
+            .map(|line| line.label())
+    };
+    let done = (0..app.rows.rows.len())
+        .find(|&row| {
+            app.target_at(row, false).map(|line| line.label()) == Some("src/main.rs:42".into())
+        })
+        .unwrap();
+    move_to(&mut app, done);
+    for _ in 0..2 {
+        press(&mut app, KeyCode::Char('s'));
+        assert_eq!(
+            label(&app).as_deref(),
+            Some("src/main.rs:42"),
+            "{:?}",
+            app.style
+        );
+    }
+    // From the old side, the unchanged line keeps its place too.
+    press(&mut app, KeyCode::Char('o'));
+    assert_eq!(label(&app).as_deref(), Some("src/main.rs:42 (old)"));
+    press(&mut app, KeyCode::Char('s'));
+    assert_eq!(label(&app).as_deref(), Some("src/main.rs:42"));
+    // A deleted line stays on the old side.
+    press(&mut app, KeyCode::Char('s'));
+    press(&mut app, KeyCode::Char('k'));
+    press(&mut app, KeyCode::Char('o'));
+    assert_eq!(label(&app).as_deref(), Some("src/main.rs:41 (old)"));
+    press(&mut app, KeyCode::Char('s'));
+    assert_eq!(label(&app).as_deref(), Some("src/main.rs:41 (old)"));
+}
+
+#[test]
 fn empty_review() {
     let state = ReviewState {
         pull_request: None,
@@ -1101,7 +1149,7 @@ fn the_sidebar_follows_the_cursor_to_the_last_file() {
 }
 
 #[test]
-fn s_moves_the_cursor_between_sides_of_a_split_diff() {
+fn o_moves_the_cursor_between_sides_of_a_split_diff() {
     let mut app = app(DiffStyle::Split);
     render(&mut app, 120, 30);
     press(&mut app, KeyCode::Char('n'));
@@ -1114,7 +1162,7 @@ fn s_moves_the_cursor_between_sides_of_a_split_diff() {
         "src/lib.rs:1",
         "new by default"
     );
-    press(&mut app, KeyCode::Char('s'));
+    press(&mut app, KeyCode::Char('o'));
     press(&mut app, KeyCode::Char('a'));
     assert_eq!(
         app.composer.take().unwrap().target().unwrap().label(),
@@ -2250,7 +2298,7 @@ fn a_card_in_split_style_shows_in_its_lines_half() {
         .find(|line| line.contains("· draft"))
         .unwrap();
     assert_eq!(column(both, '▌'), divider + 1, "{screen}");
-    press(&mut app, KeyCode::Char('s'));
+    press(&mut app, KeyCode::Char('o'));
     press(&mut app, KeyCode::Char('d'));
     let screen = render(&mut app, width, 40);
     assert!(

@@ -2134,6 +2134,23 @@ fn rexview_says_where_comments_went_when_it_quits_first() {
 }
 
 #[test]
+fn a_style_switched_with_s_stays_when_other_settings_change() {
+    let repo = review();
+    let mut session = Session::start(&repo, &[], Some(r#""theme": "dark""#));
+    session.wait_for("fn top() {}");
+    session.send(b"s");
+    session.wait_for("unified");
+    std::fs::write(session.config_file(), r#"{"theme": "light"}"#).unwrap();
+    let screen = session.wait_for("Settings applied.");
+    assert!(
+        screen.lines().next().unwrap().contains("unified"),
+        "{screen}"
+    );
+    session.send(b"q");
+    assert!(session.wait_exit().success());
+}
+
+#[test]
 fn settings_open_in_place_outside_rex_and_change_the_review() {
     let repo = review();
     let mut session = Session::start(&repo, &[], None);

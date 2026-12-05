@@ -190,10 +190,15 @@
           "description": "Ask the agent about the cursor's line.",
           "default": "a"
         },
+        "toggle_diff_style": {
+          "$ref": "#/definitions/binding",
+          "description": "Switch split and unified.",
+          "default": "s"
+        },
         "switch_side": {
           "$ref": "#/definitions/binding",
           "description": "Move the cursor to the other side.",
-          "default": "s"
+          "default": "o"
         },
         "comment": {
           "$ref": "#/definitions/binding",

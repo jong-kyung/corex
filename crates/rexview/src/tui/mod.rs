@@ -145,6 +145,7 @@ pub async fn run(
                 options: Options {
                     show_whitespace: config.show_whitespace,
                 },
+                diff_style: config.diff_style,
                 narrative,
                 generation: None,
                 settings,
@@ -180,6 +181,8 @@ struct Session {
     linked: Vec<view::ShownLink>,
     source: Option<Source>,
     options: Options,
+    /// The `diff_style` setting as last applied, so `s` holds until the setting changes.
+    diff_style: DiffStyle,
     narrative: Narrative,
     generation: Option<Generation>,
     watcher: Option<Watcher>,
@@ -259,7 +262,10 @@ impl Session {
             generator.custom_prompt = config.walkthrough_prompt;
         }
         self.settings = settings;
-        app.set_style(config.diff_style);
+        if config.diff_style != self.diff_style {
+            self.diff_style = config.diff_style;
+            app.set_style(config.diff_style);
+        }
         if config.show_whitespace != self.options.show_whitespace {
             self.options.show_whitespace = config.show_whitespace;
             app.refresh = true;
