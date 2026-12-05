@@ -117,7 +117,7 @@ pub async fn run(
         let _ = release_input();
         hook(info);
     }));
-    let result = match capture_input() {
+    let (result, failed) = match capture_input() {
         Ok(()) => {
             let mut app = App::new(state, label, style, keymap, mode, None, viewed);
             app.notice = app.keymap.left_off();
@@ -149,14 +149,15 @@ pub async fn run(
             session.narrate(&mut app, None, true).await;
             event_loop(&mut terminal, app, session).await
         }
-        Err(error) => Err(error.into()),
+        Err(error) => (Err(error.into()), Vec::new()),
     };
     let _ = release_input();
     ratatui::restore();
-    for failure in result? {
+    // What didn't reach GitHub or the agent shows even when the terminal failed.
+    for failure in failed {
         eprintln!("rexview: {}", text::printable(&failure));
     }
-    Ok(())
+    result
 }
 
 /// What the event loop keeps besides the app: how to read the review again, and the
@@ -376,7 +377,7 @@ impl Session {
 
     /// Takes GitHub's answer to what was sent, waiting for it when `wait` is set.
     /// Returns why it failed, when it did, which a failure before may have said too.
-    async fn take_sent(&mut self, app: &mut App, wait: bool) -> Option<(String, Option<Draft>)> {
+    async fn take_sent(&mut self, app: &mut App, wait: bool) -> Option<String> {
         let (_, _, sent) = self.sending.as_mut()?;
         let result = match wait {
             true => sent.await.ok(),
@@ -395,7 +396,7 @@ impl Session {
             }
             Err(error) => {
                 app.send_failed(send, draft.as_ref(), error.clone());
-                Some((error, draft))
+                Some(error)
             }
         }
     }
@@ -536,7 +537,7 @@ async fn event_loop(
     terminal: &mut DefaultTerminal,
     mut app: App,
     mut session: Session,
-) -> Result<Vec<String>> {
+) -> (Result<()>, Vec<String>) {
     // What is on its way to GitHub is settled even when the review stops on an error.
     let reviewed = review(terminal, &mut app, &mut session).await;
     // A mark GitHub refuses after the reviewer quit is still undone, so it isn't saved.
@@ -544,21 +545,15 @@ async fn event_loop(
     // What waits for GitHub still goes, one at a time, and a comment GitHub refuses is
     // printed, as it would be gone otherwise.
     loop {
-        if let Some((error, draft)) = session.take_sent(&mut app, true).await {
-            failed.push(match draft {
-                Some(draft) => {
-                    format!("Could not send to GitHub: {error}. The comment was:\n{}", draft.body)
-                }
-                None => format!("Could not send to GitHub: {error}."),
-            });
+        // The comment itself comes back to be written again, which `unsent` prints.
+        if let Some(error) = session.take_sent(&mut app, true).await {
+            failed.push(format!("Could not send to GitHub: {error}."));
         }
         if !session.start_send(&mut app) {
             break;
         }
     }
-    for text in app.unsent() {
-        failed.push(format!("A comment wasn't sent to GitHub:\n{text}"));
-    }
+    failed.extend(app.unsent());
     // A review's own comments are gone once rexview quits, so the reviewer learns whether
     // those on their way got to the agent.
     failed.extend(session.settle_delivery(&mut app));
@@ -566,7 +561,7 @@ async fn event_loop(
     if session.generation.is_some() {
         report("idle", "Walkthrough stopped");
     }
-    reviewed.map(|()| failed)
+    (reviewed, failed)
 }
 
 /// Shows the review and takes its keys until the reviewer quits.
