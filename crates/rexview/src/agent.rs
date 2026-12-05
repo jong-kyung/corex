@@ -342,9 +342,19 @@ fn locate(agent: Agent) -> Option<PathBuf> {
     if on_path {
         return Some(PathBuf::from(agent.name()));
     }
-    if agent != Agent::Codex {
-        return None;
+    match agent {
+        Agent::Codex => bundled_codex(),
+        Agent::Claude => None,
+        // Pi's installer keeps its launcher in its own directory, which the PATH of a
+        // login shell, such as a pane Rex opens, may lack.
+        Agent::Pi => {
+            let pi = crate::install::pi_settings()?.join("bin/pi");
+            pi.is_file().then_some(pi)
+        }
     }
+}
+
+fn bundled_codex() -> Option<PathBuf> {
     let home = std::env::home_dir().unwrap_or_default();
     let bundled = [
         "Codex.app/Contents/Resources/codex",

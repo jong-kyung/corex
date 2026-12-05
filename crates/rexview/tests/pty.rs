@@ -104,6 +104,7 @@ impl Session {
         // stand-in for GitHub, whatever the developer's own setting.
         command.env_remove("REXVIEW_NO_UPDATE_CHECK");
         command.env_remove("VISUAL");
+        command.env_remove("REXVIEW_PI_PATH");
         // Comments go to an agent in Rex only in the tests that stand in for Rex.
         command.env_remove("REX_BLOCK");
         // Walkthroughs are cached under the config home unless a test shares a cache.
@@ -464,6 +465,39 @@ fn fake_claude(body: &str) -> TempDir {
     std::fs::write(&script, record).unwrap();
     std::fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     dir
+}
+
+#[test]
+fn pi_is_found_where_its_installer_put_it_off_the_path() {
+    let repo = review();
+    let pi_home = TempDir::new().unwrap();
+    std::fs::create_dir(pi_home.path().join("bin")).unwrap();
+    let pi = pi_home.path().join("bin/pi");
+    std::fs::write(
+        &pi,
+        format!(
+            "#!/bin/sh\ntouch '{}'\nexit 1\n",
+            pi_home.path().join("ran").display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&pi, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let login_shell_path = "/usr/bin:/bin:/usr/sbin:/sbin";
+    let env = [
+        ("PATH", login_shell_path),
+        ("PI_CODING_AGENT_DIR", pi_home.path().to_str().unwrap()),
+    ];
+    let mut session = Session::start_with(
+        &repo,
+        &["-w"],
+        Some(r#""agent": "pi""#),
+        &TempDir::new().unwrap(),
+        &env,
+    );
+    session.wait_for("Walkthrough failed");
+    assert!(pi_home.path().join("ran").exists());
+    session.send(b"q");
+    assert!(session.wait_exit().success());
 }
 
 /// The pid a program writes to `path`, once it has.
