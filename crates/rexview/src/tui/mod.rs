@@ -377,7 +377,7 @@ impl Session {
 
     /// Takes GitHub's answer to what was sent, waiting for it when `wait` is set.
     /// Returns why it failed, when it did, which a failure before may have said too.
-    async fn take_sent(&mut self, app: &mut App, wait: bool) -> Option<(String, Option<Draft>)> {
+    async fn take_sent(&mut self, app: &mut App, wait: bool) -> Option<String> {
         let (_, _, sent) = self.sending.as_mut()?;
         let result = match wait {
             true => sent.await.ok(),
@@ -396,7 +396,7 @@ impl Session {
             }
             Err(error) => {
                 app.send_failed(send, draft.as_ref(), error.clone());
-                Some((error, draft))
+                Some(error)
             }
         }
     }
@@ -545,13 +545,9 @@ async fn event_loop(
     // What waits for GitHub still goes, one at a time, and a comment GitHub refuses is
     // printed, as it would be gone otherwise.
     loop {
-        if let Some((error, draft)) = session.take_sent(&mut app, true).await {
-            failed.push(match draft {
-                Some(draft) => {
-                    format!("Could not send to GitHub: {error}. The comment was:\n{}", draft.body)
-                }
-                None => format!("Could not send to GitHub: {error}."),
-            });
+        // The comment itself comes back to be written again, which `unsent` prints.
+        if let Some(error) = session.take_sent(&mut app, true).await {
+            failed.push(format!("Could not send to GitHub: {error}."));
         }
         if !session.start_send(&mut app) {
             break;

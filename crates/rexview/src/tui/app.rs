@@ -1275,8 +1275,8 @@ impl App {
     }
 
     /// The pull request's comments GitHub refused that haven't gone again, with one being
-    /// written, and a review's summary it refused, which rexview prints on quitting since
-    /// they are gone otherwise.
+    /// written, and a review's summary it refused or one being written, which rexview
+    /// prints on quitting since they are gone otherwise.
     pub fn unsent(&self) -> Vec<String> {
         let writing = self
             .composer
@@ -1287,9 +1287,14 @@ impl App {
             .filter(|text| !text.is_empty());
         let refused = self.refused.iter().map(|(draft, _)| draft.body.clone());
         let comments = writing.into_iter().chain(refused);
-        let review = (!self.review_summary.is_empty()).then(|| {
-            format!("A review wasn't sent to GitHub. Its summary was:\n{}", self.review_summary)
-        });
+        let summary = match &self.composer {
+            Some(composer) if matches!(composer.purpose, Purpose::ReviewBody(_)) => {
+                composer.text.trim()
+            }
+            _ => self.review_summary.as_str(),
+        };
+        let review = (!summary.is_empty())
+            .then(|| format!("A review wasn't sent to GitHub. Its summary was:\n{summary}"));
         comments
             .map(|text| format!("A comment wasn't sent to GitHub:\n{text}"))
             .chain(review)

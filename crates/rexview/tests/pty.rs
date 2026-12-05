@@ -1320,6 +1320,41 @@ fn the_review_of_a_commit_shows_a_newer_rexview_without_a_key() {
 }
 
 #[test]
+fn a_comment_being_written_shows_when_the_terminal_fails() {
+    let repo = review();
+    repo.git(&["remote", "add", "origin", "git@github.com:owner/repo.git"]);
+    let gh = fake_gh();
+    let gh_program = gh.path().join("gh");
+    let dir = TempDir::new().unwrap();
+    let (said, pid) = (dir.path().join("said"), dir.path().join("pid"));
+    // rexview draws through a pipe whose reader the test can stop, which fails the next
+    // frame as a terminal gone away would.
+    let script = r#""$REXVIEW" '#7' 2>"$SAID" | sh -c 'echo $$ > "$PID"; exec cat'"#;
+    let env = [
+        ("REXVIEW", env!("CARGO_BIN_EXE_rexview")),
+        ("REXVIEW_GH_PATH", gh_program.to_str().unwrap()),
+        ("SAID", said.to_str().unwrap()),
+        ("PID", pid.to_str().unwrap()),
+    ];
+    let state_home = TempDir::new().unwrap();
+    let shell = std::path::Path::new("/bin/sh");
+    let mut session =
+        Session::start_program(shell, &repo, &["-c", script], None, &state_home, &env);
+    session.wait_for("fn pr() {}");
+    session.send(b"jc");
+    session.wait_for("Comment on src/app.rs:1");
+    session.send(b"Why?");
+    session.wait_for("Why?");
+    let reader = written_pid(&pid);
+    std::process::Command::new("kill").arg(&reader).status().unwrap();
+    assert!(stops(&reader));
+    session.send(b"!");
+    session.wait_exit();
+    let said = std::fs::read_to_string(&said).unwrap();
+    assert!(said.contains("A comment wasn't sent to GitHub:\nWhy?"), "{said:?}");
+}
+
+#[test]
 fn quitting_says_when_a_comment_on_its_way_fails() {
     let repo = review();
     repo.git(&["remote", "add", "origin", "git@github.com:owner/repo.git"]);
@@ -1341,8 +1376,8 @@ fn quitting_says_when_a_comment_on_its_way_fails() {
     let said = &output[restored..];
     assert!(
         said.contains("Could not send to GitHub")
-            && said.contains("The comment was:")
-            && said.contains("Why?"),
+            && said.contains("A comment wasn't sent to GitHub")
+            && said.matches("Why?").count() == 1,
         "{said:?}"
     );
 }

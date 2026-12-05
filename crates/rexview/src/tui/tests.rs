@@ -1480,13 +1480,18 @@ fn a_refused_reviews_summary_outlasts_a_comment_sent_and_shows_on_quitting() {
     let review = super::app::Send::Review { event: ReviewEvent::Comment, body: "Looks off".into() };
     app.send_failed(review, None, "HTTP 502".into());
     app.sent(super::app::Send::Comment(1), None);
-    assert_eq!(app.review_summary, "Looks off");
-    assert!(app.unsent().iter().any(|text| text.contains("Looks off")), "{:?}", app.unsent());
+    assert_eq!(app.unsent(), ["A review wasn't sent to GitHub. Its summary was:\nLooks off"]);
+    // What is being written over it is what shows.
+    press(&mut app, KeyCode::Char('S'));
+    press(&mut app, KeyCode::Char('c'));
+    press(&mut app, KeyCode::Char('!'));
+    assert_eq!(app.unsent(), ["A review wasn't sent to GitHub. Its summary was:\nLooks off!"]);
+    press(&mut app, KeyCode::Esc);
     app.sent(
         super::app::Send::Review { event: ReviewEvent::Comment, body: "Looks off".into() },
         None,
     );
-    assert!(app.review_summary.is_empty());
+    assert!(app.unsent().is_empty());
 }
 
 /// A walkthrough whose second stop has prose taller than a short screen.
