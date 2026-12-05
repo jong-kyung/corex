@@ -48,7 +48,10 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         Constraint::Length(1),
     ])
     .areas(frame.area());
-    let sidebar_width = SIDEBAR_WIDTH.min(body.width / 3);
+    let sidebar_width = match app.sidebar_hidden {
+        true => 0,
+        false => SIDEBAR_WIDTH.min(body.width / 3),
+    };
     let [sidebar, main] =
         Layout::horizontal([Constraint::Length(sidebar_width), Constraint::Fill(1)]).areas(body);
     let [diff, next] = Layout::vertical([
@@ -63,7 +66,11 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         draw_stepper(frame, app, stepper);
         draw_next(frame, app, next);
     }
-    draw_sidebar(frame, app, sidebar);
+    if app.sidebar_hidden {
+        app.files_area = Rect::default();
+    } else {
+        draw_sidebar(frame, app, sidebar);
+    }
     app.diff_area = diff;
     // A resize or a style switch can shrink how far the code may scroll.
     app.scroll_x = app.scroll_x.min(app.max_scroll_x());

@@ -228,6 +228,11 @@
             "shift+tab"
           ]
         },
+        "toggle_sidebar": {
+          "$ref": "#/definitions/binding",
+          "description": "Show or hide the sidebar.",
+          "default": "b"
+        },
         "help": {
           "$ref": "#/definitions/binding",
           "description": "Show this help.",

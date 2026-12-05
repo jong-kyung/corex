@@ -35,12 +35,13 @@ pub enum Action {
     SendComments,
     OpenSettings,
     ToggleFocus,
+    ToggleSidebar,
     Help,
     Quit,
 }
 
 impl Action {
-    pub const ALL: [Action; 28] = [
+    pub const ALL: [Action; 29] = [
         Action::MoveDown,
         Action::MoveUp,
         Action::ScrollLeft,
@@ -67,6 +68,7 @@ impl Action {
         Action::SendComments,
         Action::OpenSettings,
         Action::ToggleFocus,
+        Action::ToggleSidebar,
         Action::Help,
         Action::Quit,
     ];
@@ -128,6 +130,7 @@ impl Action {
                 &["tab", "shift+tab"],
                 "move between files and diff",
             ),
+            Action::ToggleSidebar => ("toggle_sidebar", &["b"], "show or hide the sidebar"),
             Action::Help => ("help", &["?"], "show this help"),
             Action::Quit => ("quit", &["q"], "quit"),
         }

@@ -132,6 +132,23 @@ fn file_focus_and_help() {
 }
 
 #[test]
+fn b_hides_the_sidebar_and_the_diff_takes_its_room() {
+    let mut app = app(DiffStyle::Split);
+    let shown = render(&mut app, 110, 30);
+    press(&mut app, KeyCode::Tab);
+    press(&mut app, KeyCode::Char('b'));
+    let hidden = render(&mut app, 110, 30);
+    assert_eq!(app.focus, Focus::Diff);
+    // The sidebar ends with the change totals.
+    assert!(shown.contains("Total"));
+    assert!(!hidden.contains("Total"), "{hidden}");
+    // Tab goes to the files, so it brings them back.
+    press(&mut app, KeyCode::Tab);
+    assert_eq!(app.focus, Focus::Files);
+    assert!(render(&mut app, 110, 30).contains("Total"));
+}
+
+#[test]
 fn empty_review() {
     let state = ReviewState {
         pull_request: None,

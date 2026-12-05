@@ -68,6 +68,7 @@ A cursor marks one row of the diff, and the view follows it with a few rows to s
 | `h`, `l` | Scroll long lines left or right |
 | `s` | Move the cursor to the other side of a split diff |
 | `tab` | Move the focus between the tree and the diff |
+| `b` | Hide the sidebar so the diff takes its room, or show it again, which `tab` does too |
 | `,` | Change the [settings](#settings) |
 | `?` | Show every key |
 | `q` | Quit |

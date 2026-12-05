@@ -201,6 +201,7 @@ pub struct App {
     /// The item highlighted in the sidebar: a file in the tree, a stop in the walkthrough.
     pub selected: usize,
     pub focus: Focus,
+    pub sidebar_hidden: bool,
     pub show_help: bool,
     /// The first help line on screen, for terminals too short to show all of it.
     pub help_scroll: usize,
@@ -471,6 +472,7 @@ impl App {
             scroll_x: 0,
             selected: 0,
             focus: Focus::Diff,
+            sidebar_hidden: false,
             show_help: false,
             help_scroll: 0,
             quit: false,
@@ -1869,10 +1871,17 @@ impl App {
             }
             Action::ToggleFocus => {
                 self.focus = if self.focus == Focus::Diff {
+                    self.sidebar_hidden = false;
                     Focus::Files
                 } else {
                     Focus::Diff
                 };
+            }
+            Action::ToggleSidebar => {
+                self.sidebar_hidden = !self.sidebar_hidden;
+                if self.sidebar_hidden {
+                    self.focus = Focus::Diff;
+                }
             }
             Action::ToggleViewed => self.toggle_viewed(),
             Action::ToggleCollapse => self.toggle_fold(),
