@@ -1972,7 +1972,13 @@ impl App {
                 _ => {}
             },
             Action::ToggleDiffStyle => {
-                let line = self.target_at(self.cursor, self.cursor_old);
+                // Unified knows an unchanged line by its new number, whichever side split
+                // had the cursor on.
+                let deleted = matches!(
+                    self.rows.rows.get(self.cursor),
+                    Some(Row::Pair(Some(left), _)) if left.line.kind == LineKind::Deleted
+                );
+                let line = self.target_at(self.cursor, self.cursor_old && deleted);
                 self.set_style(match self.style {
                     DiffStyle::Split => DiffStyle::Unified,
                     DiffStyle::Unified => DiffStyle::Split,

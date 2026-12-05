@@ -184,6 +184,18 @@ fn s_switches_split_and_unified_and_keeps_the_cursors_line() {
             app.style
         );
     }
+    // From the old side, the unchanged line keeps its place too.
+    press(&mut app, KeyCode::Char('o'));
+    assert_eq!(label(&app).as_deref(), Some("src/main.rs:42 (old)"));
+    press(&mut app, KeyCode::Char('s'));
+    assert_eq!(label(&app).as_deref(), Some("src/main.rs:42"));
+    // A deleted line stays on the old side.
+    press(&mut app, KeyCode::Char('s'));
+    press(&mut app, KeyCode::Char('k'));
+    press(&mut app, KeyCode::Char('o'));
+    assert_eq!(label(&app).as_deref(), Some("src/main.rs:41 (old)"));
+    press(&mut app, KeyCode::Char('s'));
+    assert_eq!(label(&app).as_deref(), Some("src/main.rs:41 (old)"));
 }
 
 #[test]
