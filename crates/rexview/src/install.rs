@@ -53,11 +53,15 @@ fn installed_in_rex() -> Result<bool> {
     Ok(read(&beside(&init_path()?, ACTION))?.starts_with(ACTION_MARK))
 }
 
-pub(crate) fn env_or_home(variable: &str, default: &str) -> Option<PathBuf> {
+fn env_or_home(variable: &str, default: &str) -> Option<PathBuf> {
     std::env::var_os(variable)
         .filter(|directory| !directory.is_empty())
         .map(PathBuf::from)
         .or_else(|| std::env::home_dir().map(|home| home.join(default)))
+}
+
+pub(crate) fn pi_settings() -> Option<PathBuf> {
+    env_or_home("PI_CODING_AGENT_DIR", ".pi/agent")
 }
 
 fn claude_settings() -> Option<PathBuf> {
@@ -67,7 +71,7 @@ fn claude_settings() -> Option<PathBuf> {
 /// The agents that are installed, as each keeps a directory of its settings.
 fn installed_agents() -> Vec<Agent> {
     [
-        (Agent::Pi, env_or_home("PI_CODING_AGENT_DIR", ".pi/agent")),
+        (Agent::Pi, pi_settings()),
         (Agent::Claude, claude_settings()),
         (Agent::Codex, env_or_home("CODEX_HOME", ".codex")),
     ]

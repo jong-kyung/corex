@@ -104,6 +104,7 @@ impl Session {
         // stand-in for GitHub, whatever the developer's own setting.
         command.env_remove("REXVIEW_NO_UPDATE_CHECK");
         command.env_remove("VISUAL");
+        command.env_remove("REXVIEW_PI_PATH");
         // Comments go to an agent in Rex only in the tests that stand in for Rex.
         command.env_remove("REX_BLOCK");
         // Walkthroughs are cached under the config home unless a test shares a cache.
@@ -481,9 +482,9 @@ fn pi_is_found_where_its_installer_put_it_off_the_path() {
     )
     .unwrap();
     std::fs::set_permissions(&pi, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
-    // A login shell's PATH, as Rex gives a pane, which lacks Pi's own directory.
+    let login_shell_path = "/usr/bin:/bin:/usr/sbin:/sbin";
     let env = [
-        ("PATH", "/usr/bin:/bin:/usr/sbin:/sbin"),
+        ("PATH", login_shell_path),
         ("PI_CODING_AGENT_DIR", pi_home.path().to_str().unwrap()),
     ];
     let mut session = Session::start_with(
