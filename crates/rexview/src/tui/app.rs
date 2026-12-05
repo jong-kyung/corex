@@ -1263,10 +1263,11 @@ impl App {
             (Send::Comment(_), Some(draft)) => {
                 self.drafts.remove(draft.id);
                 self.refused.push_back((draft.clone(), error.clone()));
-                // Text being written stays, and the comment comes back once it is done.
-                match self.composer {
-                    Some(_) => self.rebuild_keeping_lines(),
-                    None => self.write_refused(),
+                // Text being written, a search, or a choice stays, and the comment comes back
+                // once it is done, so the keys meant for it don't go to the comment.
+                match self.taking_input() {
+                    true => self.rebuild_keeping_lines(),
+                    false => self.write_refused(),
                 }
             }
             (Send::Comment(_), None) => {}
@@ -1301,8 +1302,15 @@ impl App {
             .collect()
     }
 
+    fn taking_input(&self) -> bool {
+        self.composer.is_some() || self.search.is_some() || self.chooser.is_some()
+    }
+
     /// Writes the next comment GitHub refused under its line again, to send with Enter.
     fn write_refused(&mut self) {
+        if self.taking_input() {
+            return;
+        }
         let Some((draft, error)) = self.refused.pop_front() else {
             return;
         };
@@ -1704,6 +1712,7 @@ impl App {
         }
         if self.search.is_some() {
             self.type_search(key);
+            self.write_refused();
             return;
         }
         if let Some(chooser) = &self.chooser {
@@ -1721,6 +1730,7 @@ impl App {
             if let Some(chosen) = chosen {
                 self.finish_pick(chosen);
             }
+            self.write_refused();
             return;
         }
         if self.show_help {
@@ -1902,7 +1912,8 @@ impl App {
             }
             return;
         }
-        if self.composer.is_some() || self.search.is_some() {
+        // A choice takes no clicks, so nothing under it is pressed.
+        if self.taking_input() {
             return;
         }
         let position = Position::new(mouse.column, mouse.row);
