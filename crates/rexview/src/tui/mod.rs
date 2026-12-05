@@ -509,7 +509,7 @@ impl Session {
         // an agent still writing one, as in Codiff. A new title, description, comment, or
         // viewed mark only shows.
         if state.files == app.state.files {
-            app.reload_keeping_walkthrough(state);
+            app.reload_details(state);
             self.reread_file(app).await;
             if let Some(generator) = agent {
                 let previous = app.walkthrough.clone();

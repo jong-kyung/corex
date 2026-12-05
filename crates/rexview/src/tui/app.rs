@@ -486,16 +486,34 @@ impl App {
             return;
         }
         self.mode = mode;
-        self.reload_keeping_walkthrough(self.state.clone());
+        // Only the colors change, so the marks, the place, and the search stay as they are.
+        self.palette = Palette::new(mode);
+        self.code = rows::highlight(&self.state.files, &Highlighter::new(mode));
+        self.rebuild_keeping_lines();
     }
 
-    pub fn reload_keeping_walkthrough(&mut self, state: ReviewState) {
-        let (walkthrough, status) = (self.walkthrough.take(), self.status.take());
-        self.reload(state);
-        if let Some(walkthrough) = walkthrough {
-            self.open_walkthrough(walkthrough);
+    /// Shows `state`, whose files are the ones on screen, with its new details: a pull
+    /// request's title, description, comments, and viewed marks. The view, its place, and
+    /// the search stay.
+    pub fn reload_details(&mut self, state: ReviewState) {
+        let line = self.target_at(self.cursor, self.cursor_old);
+        let pull_request = state.pull_request.as_ref();
+        if let Some(on_github) = pull_request.and_then(|pull_request| pull_request.viewed.as_ref())
+        {
+            for (file, fingerprint) in state.files.iter().zip(&self.fingerprints) {
+                self.viewed.set_file(file, fingerprint, on_github.contains(&file.path));
+            }
         }
-        self.status = status;
+        self.threads = comments::threads(
+            pull_request.map_or(&[][..], |pull_request| &pull_request.comments[..]),
+        );
+        self.state = state;
+        self.marks = self.marks();
+        self.rebuild_keeping_lines();
+        // New comments above it move the rows, not the line.
+        if let Some(line) = line {
+            self.go_to(&line);
+        }
     }
 
     /// Shows `state` in place of the review, with no walkthrough. The diff style, focus,
