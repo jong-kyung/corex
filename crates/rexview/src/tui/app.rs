@@ -565,6 +565,8 @@ impl App {
         // A search open through the refresh goes back to its current match.
         next.show_found();
         *self = next;
+        // A refresh closes the help, which a refused comment may wait for.
+        self.write_refused();
     }
 
     /// Shows `walkthrough` in place of the file tree.
@@ -584,6 +586,8 @@ impl App {
         (self.scroll, self.scroll_x, self.selected, self.tree_scroll) = (0, 0, 0, 0);
         self.cursor = self.snap(0, true);
         self.reveal_selection = true;
+        // The search a refused comment waited for is gone.
+        self.write_refused();
     }
 
     /// Whether an agent may start on the walkthrough again: one is set up, there are
@@ -663,9 +667,7 @@ impl App {
             _ => return,
         }
         self.rebuild_if_inline(inline);
-        if self.composer.is_none() {
-            self.write_refused();
-        }
+        self.write_refused();
     }
 
     /// Takes the answer to question `id`, unless a newer question replaced it or its card
@@ -1263,10 +1265,11 @@ impl App {
             (Send::Comment(_), Some(draft)) => {
                 self.drafts.remove(draft.id);
                 self.refused.push_back((draft.clone(), error.clone()));
-                // Text being written stays, and the comment comes back once it is done.
-                match self.composer {
-                    Some(_) => self.rebuild_keeping_lines(),
-                    None => self.write_refused(),
+                // Text being written, a search, or a choice stays, and the comment comes back
+                // once it is done, so the keys meant for it don't go to the comment.
+                match self.taking_input() {
+                    true => self.rebuild_keeping_lines(),
+                    false => self.write_refused(),
                 }
             }
             (Send::Comment(_), None) => {}
@@ -1301,8 +1304,15 @@ impl App {
             .collect()
     }
 
+    fn taking_input(&self) -> bool {
+        self.composer.is_some() || self.search.is_some() || self.chooser.is_some() || self.show_help
+    }
+
     /// Writes the next comment GitHub refused under its line again, to send with Enter.
     fn write_refused(&mut self) {
+        if self.taking_input() {
+            return;
+        }
         let Some((draft, error)) = self.refused.pop_front() else {
             return;
         };
@@ -1704,6 +1714,7 @@ impl App {
         }
         if self.search.is_some() {
             self.type_search(key);
+            self.write_refused();
             return;
         }
         if let Some(chooser) = &self.chooser {
@@ -1721,6 +1732,7 @@ impl App {
             if let Some(chosen) = chosen {
                 self.finish_pick(chosen);
             }
+            self.write_refused();
             return;
         }
         if self.show_help {
@@ -1728,7 +1740,10 @@ impl App {
             match self.keymap.action(key) {
                 Some(Action::MoveDown) => self.help_scroll += 1,
                 Some(Action::MoveUp) => self.help_scroll = self.help_scroll.saturating_sub(1),
-                _ => self.show_help = false,
+                _ => {
+                    self.show_help = false;
+                    self.write_refused();
+                }
             }
             return;
         }
@@ -1902,7 +1917,8 @@ impl App {
             }
             return;
         }
-        if self.composer.is_some() || self.search.is_some() {
+        // A choice takes no clicks, so nothing under it is pressed.
+        if self.taking_input() {
             return;
         }
         let position = Position::new(mouse.column, mouse.row);
