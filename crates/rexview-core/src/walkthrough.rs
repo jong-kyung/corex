@@ -282,7 +282,7 @@ fn walkthrough_paths(input: &Value) -> Vec<String> {
 /// `generatedAt` holds. A time without an offset counts as UTC.
 fn parse_timestamp(text: &str) -> Option<i64> {
     static ISO: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"^(\d{4})-(\d{2})-(\d{2})(?:T(\d{2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?(Z|[+-]\d{2}:\d{2})?)?$").unwrap()
+        Regex::new(r"^([0-9]{4})-([0-9]{2})-([0-9]{2})(?:T([0-9]{2}):([0-9]{2})(?::([0-9]{2})(?:\.[0-9]+)?)?(Z|[+-][0-9]{2}:[0-9]{2})?)?$").unwrap()
     });
     let captures = ISO.captures(text.trim())?;
     let number =
@@ -581,6 +581,9 @@ mod tests {
         assert_eq!(parse_timestamp("2000-03-01"), Some(951_868_800));
         assert_eq!(parse_timestamp("yesterday"), None);
         assert_eq!(parse_timestamp("2026-13-01"), None);
+        // Digits of another script are no date, rather than cut through.
+        assert_eq!(parse_timestamp("2026-11-27T19:42:15+\u{96f}\u{96f}:00"), None);
+        assert_eq!(parse_timestamp("\u{967}\u{967}\u{967}\u{967}-01-01"), None);
     }
 
     #[test]

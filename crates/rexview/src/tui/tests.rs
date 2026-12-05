@@ -175,6 +175,30 @@ fn s_switches_split_and_unified_and_keeps_the_cursors_line() {
 }
 
 #[test]
+fn a_terminal_with_no_width_or_height_draws_nothing_and_comes_back() {
+    // The test backend can't print a buffer with no width, so these frames are only drawn.
+    let draw = |app: &mut App, width: u16, height: u16| {
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+        terminal.draw(|frame| view::draw(frame, app)).unwrap();
+    };
+    let sizes = [(0, 30), (110, 0), (0, 0), (1, 1), (3, 2)];
+    for style in [DiffStyle::Split, DiffStyle::Unified] {
+        let mut app = walkthrough_app();
+        app.style = style;
+        for (width, height) in sizes {
+            draw(&mut app, width, height);
+        }
+        assert!(render(&mut app, 110, 30).contains("Greet louder"));
+        let mut app = self::app(style);
+        press(&mut app, KeyCode::Char('/'));
+        for (width, height) in sizes {
+            draw(&mut app, width, height);
+        }
+        assert!(render(&mut app, 110, 30).contains("lib.rs"));
+    }
+}
+
+#[test]
 fn empty_review() {
     let state =
         ReviewState { pull_request: None, root: PathBuf::from("/work/rexview"), files: Vec::new() };

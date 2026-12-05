@@ -40,6 +40,11 @@ const ADDED: Color = Color::Green;
 const DELETED: Color = Color::Red;
 
 pub fn draw(frame: &mut Frame, app: &mut App) {
+    // A terminal with no room, such as a pane squeezed shut, gets nothing until it has some.
+    if frame.area().is_empty() {
+        app.links.clear();
+        return;
+    }
     let walkthrough = app.view == View::Walkthrough;
     let [top, stepper, body, bottom] = Layout::vertical([
         Constraint::Length(1),
