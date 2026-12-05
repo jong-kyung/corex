@@ -1214,6 +1214,99 @@ fn a_mark_on_its_way_to_github_outlasts_a_theme_switch() {
 }
 
 #[test]
+fn a_file_github_marks_viewed_folds_with_the_cursor_on_its_header() {
+    let mut app = pull_request_app(Vec::new());
+    app.state.pull_request.as_mut().unwrap().viewed = Some(Default::default());
+    render(&mut app, 110, 40);
+    move_on_text(&mut app, "hello");
+    let mut details = app.state.clone();
+    details.pull_request.as_mut().unwrap().viewed = Some(["src/main.rs".to_owned()].into());
+    app.reload_details(details);
+    render(&mut app, 110, 40);
+    assert!(
+        matches!(app.rows.rows[app.cursor], Row::File(file) if app.state.files[file].path == "src/main.rs"),
+        "{:?}",
+        app.rows.rows.get(app.cursor)
+    );
+}
+
+#[test]
+fn a_folded_files_cursor_goes_to_its_header_even_with_the_same_line_elsewhere() {
+    let mut app = pull_request_app(Vec::new());
+    // Another file with the same change, so its rows read the same.
+    let mut twin = app.state.files.iter().find(|file| file.path == "README.md").unwrap().clone();
+    twin.path = "docs/README.md".into();
+    app.state.files.push(twin);
+    app.reload(app.state.clone());
+    app.state.pull_request.as_mut().unwrap().viewed = Some(Default::default());
+    render(&mut app, 110, 40);
+    move_on_text(&mut app, "# rexview");
+    let Row::File(file) = app.rows.rows[app.header_of(app.cursor).unwrap()] else {
+        panic!("the cursor is in a file");
+    };
+    let mut details = app.state.clone();
+    let path = app.state.files[file].path.clone();
+    details.pull_request.as_mut().unwrap().viewed = Some([path.clone()].into());
+    app.reload_details(details);
+    assert!(
+        matches!(app.rows.rows[app.cursor], Row::File(at) if app.state.files[at].path == path),
+        "{:?}",
+        app.rows.rows.get(app.cursor)
+    );
+}
+
+#[test]
+fn new_details_leave_the_cursor_on_a_later_comment_by_the_same_author() {
+    let mut app = pull_request_app(vec![
+        review_comment(1, None, "alice", "Why louder?"),
+        review_comment(2, Some(1), "alice", "Why louder?"),
+    ]);
+    render(&mut app, 110, 40);
+    let alice = |app: &App| {
+        (0..app.rows.rows.len())
+            .filter(
+                |&row| matches!(&app.rows.rows[row], Row::Comment { text, .. } if text == "alice"),
+            )
+            .collect::<Vec<_>>()
+    };
+    let second = alice(&app)[1];
+    move_to(&mut app, second);
+    let at = app.cursor;
+    let mut details = app.state.clone();
+    details.pull_request.as_mut().unwrap().title = "A new title".into();
+    app.reload_details(details);
+    assert_eq!(app.cursor, at);
+}
+
+#[test]
+fn new_details_leave_the_cursor_on_a_comment() {
+    let mut app = pull_request_app(vec![review_comment(1, None, "alice", "Why louder?")]);
+    render(&mut app, 110, 40);
+    let card = app.rows.rows.iter().position(|row| matches!(row, Row::Comment { .. })).unwrap();
+    move_to(&mut app, card);
+    assert!(matches!(app.rows.rows[app.cursor], Row::Comment { .. }));
+    let shown = app.rows.rows[app.cursor].clone();
+    let mut details = app.state.clone();
+    details.pull_request.as_mut().unwrap().title = "A new title".into();
+    app.reload_details(details);
+    assert_eq!(app.rows.rows[app.cursor], shown);
+}
+
+#[test]
+fn new_details_alone_leave_the_screen_where_it_is() {
+    let mut app = pull_request_app(Vec::new());
+    render(&mut app, 110, 14);
+    move_on_text(&mut app, "hello");
+    // The top of the screen shows the file above the cursor's.
+    app.scroll = app.header_of(app.cursor).unwrap() - 5;
+    let screen = render(&mut app, 110, 14);
+    let mut details = app.state.clone();
+    details.pull_request.as_mut().unwrap().title = "A new title".into();
+    app.reload_details(details);
+    assert_eq!(render(&mut app, 110, 14), screen);
+}
+
+#[test]
 fn new_details_of_a_pull_request_keep_the_cursors_line_and_the_search() {
     let mut app = pull_request_app(Vec::new());
     render(&mut app, 110, 40);
@@ -1676,6 +1769,24 @@ fn the_wheel_reads_prose_taller_than_the_screen() {
     press(&mut app, KeyCode::Char('z'));
     render(&mut app, 110, 12);
     assert!((app.scroll..app.scroll + usize::from(app.diff_area.height)).contains(&app.cursor));
+}
+
+#[test]
+fn new_details_leave_the_wheel_in_prose_taller_than_the_screen() {
+    let mut app = long_prose_app();
+    render(&mut app, 110, 12);
+    for _ in 0..10 {
+        app.handle_mouse(MouseEvent {
+            kind: MouseEventKind::ScrollDown,
+            column: 60,
+            row: 5,
+            modifiers: KeyModifiers::NONE,
+        });
+        render(&mut app, 110, 12);
+    }
+    let screen = render(&mut app, 110, 12);
+    app.reload_details(app.state.clone());
+    assert_eq!(render(&mut app, 110, 12), screen);
 }
 
 #[test]
