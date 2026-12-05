@@ -497,6 +497,7 @@ impl App {
     /// the search stay.
     pub fn reload_details(&mut self, state: ReviewState) {
         let line = self.target_at(self.cursor, self.cursor_old);
+        let header = self.header_of(self.cursor).map(|row| self.rows.rows[row].clone());
         let pull_request = state.pull_request.as_ref();
         if let Some(on_github) = pull_request.and_then(|pull_request| pull_request.viewed.as_ref())
         {
@@ -509,11 +510,14 @@ impl App {
         );
         self.state = state;
         self.marks = self.marks();
-        // The rows keep to the file or stop on screen, which a new viewed mark may fold.
-        self.rebuild();
-        // New comments above it move the rows, not the line.
-        if let Some(line) = line {
-            self.go_to(&line);
+        self.rebuild_keeping_lines();
+        // New comments above it move the rows, not the line, and a file a new viewed mark
+        // folds keeps the cursor on its header.
+        if !line.is_some_and(|line| self.go_to(&line))
+            && let Some(header) = header
+            && let Some(row) = self.rows.rows.iter().position(|row| same_row(row, &header))
+        {
+            self.move_cursor(row);
         }
     }
 
@@ -1345,13 +1349,15 @@ impl App {
     }
 
     /// Moves the cursor to `target`'s line, when the diff shows it.
-    fn go_to(&mut self, target: &Target) {
+    /// Moves the cursor to `target`'s line, when the diff shows it, and says whether it did.
+    fn go_to(&mut self, target: &Target) -> bool {
         let line = (0..self.rows.rows.len())
             .find(|&row| self.target_at(row, target.old_side).as_ref() == Some(target));
         if let Some(row) = line {
             self.cursor_old = self.style == DiffStyle::Split && target.old_side;
             self.move_cursor(row);
         }
+        line.is_some()
     }
 
     /// The line `draft` is on, as the cursor would have it.

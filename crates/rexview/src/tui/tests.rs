@@ -1231,6 +1231,20 @@ fn a_file_github_marks_viewed_folds_with_the_cursor_on_its_header() {
 }
 
 #[test]
+fn new_details_alone_leave_the_screen_where_it_is() {
+    let mut app = pull_request_app(Vec::new());
+    render(&mut app, 110, 14);
+    move_on_text(&mut app, "hello");
+    // The top of the screen shows the file above the cursor's.
+    app.scroll = app.header_of(app.cursor).unwrap() - 5;
+    let screen = render(&mut app, 110, 14);
+    let mut details = app.state.clone();
+    details.pull_request.as_mut().unwrap().title = "A new title".into();
+    app.reload_details(details);
+    assert_eq!(render(&mut app, 110, 14), screen);
+}
+
+#[test]
 fn new_details_of_a_pull_request_keep_the_cursors_line_and_the_search() {
     let mut app = pull_request_app(Vec::new());
     render(&mut app, 110, 40);
